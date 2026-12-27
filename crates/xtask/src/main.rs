@@ -1,0 +1,156 @@
+mod check;
+mod config;
+mod engine;
+mod sha256;
+#[cfg(test)]
+mod test_support;
+
+use crate::check::run_check;
+use crate::config::{compute_engine_key, default_repo_root};
+use std::path::{Path, PathBuf};
+
+const USAGE: &str = "\
+usage:
+  cargo xtask engine status
+  cargo xtask engine fetch
+  cargo xtask engine build
+  cargo xtask check
+";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Command {
+    EngineStatus,
+    EngineFetch,
+    EngineBuild,
+    Check,
+    Help,
+}
+
+fn parse_args(args: &[String]) -> Result<Command, String> {
+    match args {
+        [flag] if matches!(flag.as_str(), "-h" | "--help" | "help") => Ok(Command::Help),
+        [group, action] if group == "engine" => match action.as_str() {
+            "status" => Ok(Command::EngineStatus),
+            "fetch" => Ok(Command::EngineFetch),
+            "build" => Ok(Command::EngineBuild),
+            other => Err(format!("unknown engine command `{other}`")),
+        },
+        [command] if command == "check" => Ok(Command::Check),
+        [] => Err("missing command".to_string()),
+        _ => Err(format!("unknown command: {}", args.join(" "))),
+    }
+}
+
+fn home_dir() -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME")
+        .ok_or_else(|| "HOME is not set; cannot locate the engine SDK cache".to_string())?;
+    if home.is_empty() {
+        return Err("HOME is empty; cannot locate the engine SDK cache".to_string());
+    }
+    Ok(PathBuf::from(home))
+}
+
+fn execute(command: Command) -> Result<(), String> {
+    let root = default_repo_root();
+    match command {
+        Command::Help => {
+            print!("{USAGE}");
+            Ok(())
+        }
+        Command::Check => run_check(&root),
+        Command::EngineStatus => {
+            let home = home_dir()?;
+            let status = engine::collect_status(&root, &home)?;
+            print!("{}", engine::format_status(&status));
+            Ok(())
+        }
+        Command::EngineFetch => {
+            let home = home_dir()?;
+            let key = compute_engine_key(&root)?;
+            let cache_dir = engine::sdk_cache_dir(&home, &key);
+            let outcome = engine::fetch_sdk(&root, &key, &cache_dir)?;
+            match outcome {
+                engine::FetchOutcome::AlreadyCached => {
+                    println!("engine SDK already cached: {}", cache_dir.display());
+                }
+                engine::FetchOutcome::Fetched => {
+                    println!("engine SDK fetched: {}", cache_dir.display());
+                }
+            }
+            Ok(())
+        }
+        Command::EngineBuild => engine_build(&root),
+    }
+}
+
+fn engine_build(root: &Path) -> Result<(), String> {
+    let env_work = std::env::var_os("SOLENE_ENGINE_WORK");
+    let work_dir = engine::engine_work_dir(root, env_work.as_deref());
+    let free_bytes = engine::free_disk_bytes(&work_dir);
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut input = stdin.lock();
+    let mut output = stdout.lock();
+    let _decision = engine::run_engine_build_prompt(
+        root,
+        &work_dir,
+        free_bytes,
+        &mut input,
+        &mut output,
+        engine::run_build_script,
+    )?;
+    Ok(())
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let command = match parse_args(&args) {
+        Ok(command) => command,
+        Err(error) => {
+            eprintln!("error: {error}\n\n{USAGE}");
+            std::process::exit(2);
+        }
+    };
+    if let Err(error) = execute(command) {
+        eprintln!("error: {error}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_string()).collect()
+    }
+
+    #[test]
+    fn parses_supported_cli_commands() {
+        assert_eq!(
+            parse_args(&args(&["engine", "status"])),
+            Ok(Command::EngineStatus)
+        );
+        assert_eq!(
+            parse_args(&args(&["engine", "fetch"])),
+            Ok(Command::EngineFetch)
+        );
+        assert_eq!(
+            parse_args(&args(&["engine", "build"])),
+            Ok(Command::EngineBuild)
+        );
+        assert_eq!(parse_args(&args(&["check"])), Ok(Command::Check));
+        assert_eq!(parse_args(&args(&["--help"])), Ok(Command::Help));
+        assert_eq!(parse_args(&args(&["-h"])), Ok(Command::Help));
+        assert_eq!(parse_args(&args(&["help"])), Ok(Command::Help));
+    }
+
+    #[test]
+    fn rejects_invalid_cli_commands() {
+        assert!(parse_args(&args(&[])).is_err());
+        assert!(parse_args(&args(&["engine"])).is_err());
+        assert!(parse_args(&args(&["engine", "unknown"])).is_err());
+        assert!(parse_args(&args(&["engine", "status", "extra"])).is_err());
+        assert!(parse_args(&args(&["unknown"])).is_err());
+    }
+}
