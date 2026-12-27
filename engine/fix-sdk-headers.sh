@@ -81,7 +81,11 @@ find_source_candidate() {
             if [ -f "$candidate" ]; then
                 case "$candidate" in
                     "$SRC/Services/"*|"$BUILD/Services/"*)
-                        dest_rel="Services/$inc"
+                        if [[ "$inc" == Services/* ]]; then
+                            dest_rel="$inc"
+                        else
+                            dest_rel="Services/$inc"
+                        fi
                         ;;
                     *)
                         dest_rel="$inc"
@@ -138,7 +142,13 @@ find_source_candidate() {
         candidate="$(find "$BUILD" "$SRC" -type f -path "*/$inc" -print -quit 2>/dev/null || true)"
         if [ -n "$candidate" ]; then
             case "$candidate" in
-                */Services/*) dest_rel="Services/$inc" ;;
+                */Services/*)
+                    if [[ "$inc" == Services/* ]]; then
+                        dest_rel="$inc"
+                    else
+                        dest_rel="Services/$inc"
+                    fi
+                    ;;
                 *) dest_rel="$inc" ;;
             esac
             printf '%s\t%s\n' "$candidate" "$dest_rel"
@@ -190,6 +200,12 @@ while [ "${#queue[@]}" -gt 0 ]; do
         fi
 
         if ! is_project_include "$inc"; then
+            continue
+        fi
+
+        # Generated IPC headers use `#if __has_include(<LibX/Export.h>)` with a
+        # fallback macro; an absent optional Export.h is not an error.
+        if grep -Fq "__has_include(<$inc>)" "$file" || grep -Fq "__has_include(\"$inc\")" "$file"; then
             continue
         fi
 

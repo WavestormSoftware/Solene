@@ -317,9 +317,9 @@ PY
     mkdir -p "$STAGE_DIR"
     cmake --install "$BUILD_DIR" --prefix "$STAGE_DIR"
 
-    # The SDK is for embedding LibWebView; the Qt browser and WebDriver are not needed
-    # and would add Qt runtime dependencies to the SDK.
-    rm -f "$STAGE_DIR/bin/ladybird" "$STAGE_DIR/bin/WebDriver"
+    # The SDK is for embedding LibWebView; the browser, WebDriver and CLI utilities
+    # are not needed and would add Qt/system runtime dependencies to the SDK.
+    rm -rf "$STAGE_DIR/bin"
     mkdir -p "$STAGE_DIR/bin"
 
     log "Fixing SDK headers"
