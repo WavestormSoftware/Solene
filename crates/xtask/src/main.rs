@@ -112,6 +112,31 @@ fn execute(command: Command) -> Result<(), String> {
 }
 
 fn dev(root: &Path, args: &[String]) -> Result<(), String> {
+    // `rune dev` gives watch-and-restart (or dx hot patching when installed) for the
+    // interactive app. Headless snapshots pass extra args and exit immediately, so
+    // use a plain cargo run for those.
+    if args.is_empty() {
+        let manifest = root.join("crates/solene/Cargo.toml");
+        let mut rune = ProcessCommand::new("rune");
+        rune.current_dir(root)
+            .arg("dev")
+            .arg("--manifest-path")
+            .arg(&manifest)
+            .args(["--bin", "solene", "--", "--mock"]);
+        if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+            let socket = PathBuf::from(runtime_dir).join("solene-dev.sock");
+            rune.arg("--inspect-socket").arg(socket);
+        }
+        match rune.status() {
+            Ok(status) if status.success() => return Ok(()),
+            Ok(status) => return Err(format!("mock UI exited with {}", check_status(status))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // Fall through to cargo run when the Rune CLI is not installed.
+            }
+            Err(error) => return Err(format!("failed to run rune dev: {error}")),
+        }
+    }
+
     let mut command = ProcessCommand::new("cargo");
     command
         .current_dir(root)
