@@ -1,0 +1,339 @@
+name: engine
+
+on:
+  push:
+    branches:
+      - '**'
+    paths:
+      - 'engine/pin.toml'
+      - 'engine/build-sdk.sh'
+      - 'engine/fix-sdk-headers.sh'
+      - 'engine/patches/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  deps:
+    name: Engine dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    container:
+      image: docker.io/library/fedora:43@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5
+    env:
+      SOLENE_ENGINE_WORK: ${{ github.workspace }}/.engine-work
+    steps:
+      - name: Free disk space
+        shell: bash
+        run: |
+          rm -rf \
+            /opt/hostedtoolcache \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /opt/pipx \
+            /opt/az \
+            /usr/local/share/chromium \
+            /usr/local/share/boost \
+            2>/dev/null || true
+          df -h
+
+      # The pinned Fedora base image needs these before build-sdk.sh installs
+      # the full build dependency list.
+      - name: Install checkout and archive tools
+        shell: bash
+        run: dnf install -y --setopt=install_weak_deps=False ca-certificates git nodejs sed tar zstd
+
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Prepare cache directories
+        shell: bash
+        run: |
+          mkdir -p \
+            "$SOLENE_ENGINE_WORK/ladybird/Build/caches/vcpkg-binary-cache" \
+            /home/solene/.rustup \
+            /home/solene/.cargo \
+            /home/solene/.cache/ccache \
+            /home/solene/.cache/sccache
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        continue-on-error: true
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: ${{ github.workspace }}/.engine-work/ladybird/Build/caches/vcpkg-binary-cache
+          key: solene-vcpkg-binary-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            solene-vcpkg-binary-${{ github.job }}-
+            solene-vcpkg-binary-
+
+      - name: Restore Rust and compiler caches
+        id: toolchain-cache
+        continue-on-error: true
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: |
+            /home/solene/.rustup
+            /home/solene/.cargo
+            /home/solene/.cache/ccache
+            /home/solene/.cache/sccache
+          key: solene-toolchain-caches-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            solene-toolchain-caches-${{ github.job }}-
+            solene-toolchain-caches-
+
+      - name: Build engine dependencies
+        shell: bash
+        run: engine/build-sdk.sh deps
+
+      - name: Stage vcpkg state for the engine job
+        shell: bash
+        run: |
+          set -euo pipefail
+          build_dir="$SOLENE_ENGINE_WORK/ladybird/Build"
+          stage="$SOLENE_ENGINE_WORK/deps-artifact"
+          rm -rf "$stage"
+          mkdir -p "$stage/release"
+          for p in .git downloads buildtrees packages; do
+            rm -rf "$build_dir/vcpkg-release/$p"
+          done
+          mv "$build_dir/vcpkg-release" "$stage/vcpkg-release"
+          mv "$build_dir/release/vcpkg_installed" "$stage/release/vcpkg_installed"
+          mv "$build_dir/release/build-vcpkg-variables.cmake" "$stage/release/build-vcpkg-variables.cmake"
+          test -x "$stage/vcpkg-release/vcpkg"
+          test -f "$stage/vcpkg-release/scripts/buildsystems/vcpkg.cmake"
+          test -d "$stage/release/vcpkg_installed/x64-linux-dynamic"
+
+      - name: Upload vcpkg state
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: engine-vcpkg-state
+          path: ${{ github.workspace }}/.engine-work/deps-artifact
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Ensure cache directories exist
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p \
+            "$SOLENE_ENGINE_WORK/ladybird/Build/caches/vcpkg-binary-cache" \
+            /home/solene/.rustup \
+            /home/solene/.cargo \
+            /home/solene/.cache/ccache \
+            /home/solene/.cache/sccache
+
+      - name: Save vcpkg binary cache
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ github.workspace }}/.engine-work/ladybird/Build/caches/vcpkg-binary-cache
+          key: solene-vcpkg-binary-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Save Rust and compiler caches
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: |
+            /home/solene/.rustup
+            /home/solene/.cargo
+            /home/solene/.cache/ccache
+            /home/solene/.cache/sccache
+          key: solene-toolchain-caches-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+  engine:
+    name: Engine SDK
+    runs-on: ubuntu-latest
+    needs: deps
+    timeout-minutes: 360
+    container:
+      image: docker.io/library/fedora:43@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5
+    env:
+      SOLENE_ENGINE_WORK: ${{ github.workspace }}/.engine-work
+    steps:
+      - name: Free disk space
+        shell: bash
+        run: |
+          rm -rf \
+            /opt/hostedtoolcache \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /opt/pipx \
+            /opt/az \
+            /usr/local/share/chromium \
+            /usr/local/share/boost \
+            2>/dev/null || true
+          df -h
+
+      # The pinned Fedora base image needs these before build-sdk.sh installs
+      # the full build dependency list. gh is not in the base image; it is
+      # installed here so release publication can run inside the container.
+      - name: Install checkout, archive, and release tools
+        shell: bash
+        run: dnf install -y --setopt=install_weak_deps=False ca-certificates gh git nodejs sed tar zstd
+
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Prepare cache directories
+        shell: bash
+        run: |
+          mkdir -p \
+            "$SOLENE_ENGINE_WORK/ladybird/Build/caches/vcpkg-binary-cache" \
+            /home/solene/.rustup \
+            /home/solene/.cargo \
+            /home/solene/.cache/ccache \
+            /home/solene/.cache/sccache
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        continue-on-error: true
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: ${{ github.workspace }}/.engine-work/ladybird/Build/caches/vcpkg-binary-cache
+          key: solene-vcpkg-binary-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            solene-vcpkg-binary-${{ github.job }}-
+            solene-vcpkg-binary-
+
+      - name: Restore Rust and compiler caches
+        id: toolchain-cache
+        continue-on-error: true
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: |
+            /home/solene/.rustup
+            /home/solene/.cargo
+            /home/solene/.cache/ccache
+            /home/solene/.cache/sccache
+          key: solene-toolchain-caches-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            solene-toolchain-caches-${{ github.job }}-
+            solene-toolchain-caches-
+
+      - name: Download vcpkg state
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: engine-vcpkg-state
+          path: ${{ github.workspace }}/.engine-work/deps-artifact
+
+      - name: Restore vcpkg state into build tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$SOLENE_ENGINE_WORK/deps-artifact"
+          if [ ! -d "$stage/vcpkg-release" ] && [ -d "$stage/deps-artifact/vcpkg-release" ]; then
+            stage="$stage/deps-artifact"
+          fi
+          build_dir="$SOLENE_ENGINE_WORK/ladybird/Build"
+          mkdir -p "$build_dir/release"
+          mv "$stage/vcpkg-release" "$build_dir/vcpkg-release"
+          mv "$stage/release/vcpkg_installed" "$build_dir/release/vcpkg_installed"
+          mv "$stage/release/build-vcpkg-variables.cmake" "$build_dir/release/build-vcpkg-variables.cmake"
+          rm -rf "$stage"
+          test -x "$build_dir/vcpkg-release/vcpkg"
+          test -f "$build_dir/vcpkg-release/scripts/buildsystems/vcpkg.cmake"
+          test -d "$build_dir/release/vcpkg_installed/x64-linux-dynamic"
+
+      - name: Build engine SDK
+        id: build
+        env:
+          SOLENE_SKIP_DEPS: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          engine/build-sdk.sh build | tee "$log"
+          key="$(sed -n 's/^KEY=//p' "$log" | tail -n 1)"
+          tarball="$(sed -n 's/^TARBALL=//p' "$log" | tail -n 1)"
+          sha256="$(sed -n 's/^SHA256=//p' "$log" | tail -n 1)"
+          sdk_bytes="$(sed -n 's/^SDK_BYTES=//p' "$log" | tail -n 1)"
+          if [ -z "$key" ] || [ -z "$tarball" ] || [ -z "$sha256" ] || [ -z "$sdk_bytes" ]; then
+            echo "build-sdk.sh build did not print all expected outputs" >&2
+            exit 1
+          fi
+          {
+            echo "key=$key"
+            echo "tarball=$tarball"
+            echo "sha256=$sha256"
+            echo "sdk_bytes=$sdk_bytes"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Publish engine SDK release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SDK_KEY: ${{ steps.build.outputs.key }}
+          SDK_TARBALL: ${{ steps.build.outputs.tarball }}
+          SDK_SHA256: ${{ steps.build.outputs.sha256 }}
+          SDK_BYTES: ${{ steps.build.outputs.sdk_bytes }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f "$SDK_TARBALL" ] || [ ! -f "$SDK_TARBALL.sha256" ]; then
+            echo "missing built SDK tarball or checksum file" >&2
+            exit 1
+          fi
+          asset="solene-engine-${SDK_KEY}-linux-x86_64.tar.zst"
+          if [ "$(basename "$SDK_TARBALL")" != "$asset" ]; then
+            echo "unexpected tarball name: $SDK_TARBALL (expected $asset)" >&2
+            exit 1
+          fi
+          recorded="$(cut -d' ' -f1 "$SDK_TARBALL.sha256")"
+          if [ "$recorded" != "$SDK_SHA256" ]; then
+            echo "checksum file does not match reported SHA256" >&2
+            exit 1
+          fi
+          command -v gh >/dev/null 2>&1 || {
+            echo "gh is not installed" >&2
+            exit 1
+          }
+          tag="engine-sdk"
+          if ! gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release create "$tag" --repo "$GH_REPO" --title "Engine SDK" --notes "Solene engine SDK builds."
+          fi
+          gh release upload "$tag" "$SDK_TARBALL" "$SDK_TARBALL.sha256" --repo "$GH_REPO" --clobber
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "### Engine SDK"
+              echo "- Key: \`$SDK_KEY\`"
+              echo "- SHA-256: \`$SDK_SHA256\`"
+              echo "- SDK bytes: $SDK_BYTES"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Ensure cache directories exist
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p \
+            "$SOLENE_ENGINE_WORK/ladybird/Build/caches/vcpkg-binary-cache" \
+            /home/solene/.rustup \
+            /home/solene/.cargo \
+            /home/solene/.cache/ccache \
+            /home/solene/.cache/sccache
+
+      - name: Save vcpkg binary cache
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ github.workspace }}/.engine-work/ladybird/Build/caches/vcpkg-binary-cache
+          key: solene-vcpkg-binary-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Save Rust and compiler caches
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: |
+            /home/solene/.rustup
+            /home/solene/.cargo
+            /home/solene/.cache/ccache
+            /home/solene/.cache/sccache
+          key: solene-toolchain-caches-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
