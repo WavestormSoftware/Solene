@@ -3,12 +3,15 @@
 use solene_core::{FrameId, RequestId, ViewId};
 use solene_engine::real::{RealEngine, RealEngineMode, RealEngineOptions};
 use solene_engine::{
-    CreateViewOptions, Engine, EngineCommand, EngineError, EngineEvent, EngineReply, FrameData,
-    ViewportSize,
+    CreateViewOptions, DialogKind, Engine, EngineCommand, EngineError, EngineEvent, EngineReply,
+    FrameData, KeyEventType, KeyInput, KeyModifiers, MouseButton, MouseButtons, MouseEventType,
+    MouseInput, PointerType, ScrollGesturePhase, TextInputEvent, ViewportSize, WheelPrecision,
 };
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
+use std::fs;
+use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -114,6 +117,107 @@ impl Drop for SlowServer {
     }
 }
 
+struct FeatureServer {
+    port: u16,
+    stopped: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl FeatureServer {
+    fn start() -> std::io::Result<Self> {
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let port = listener.local_addr()?.port();
+        listener.set_nonblocking(true)?;
+        let stopped = Arc::new(AtomicBool::new(false));
+        let thread_stopped = stopped.clone();
+        let thread = thread::spawn(move || {
+            while !thread_stopped.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let mut request = Vec::new();
+                        let mut buffer = [0u8; 1024];
+                        while !request.windows(4).any(|window| window == b"\r\n\r\n")
+                            && request.len() < 16_384
+                        {
+                            match stream.read(&mut buffer) {
+                                Ok(0) => break,
+                                Ok(read) => request.extend_from_slice(&buffer[..read]),
+                                Err(error)
+                                    if error.kind() == std::io::ErrorKind::WouldBlock
+                                        || error.kind() == std::io::ErrorKind::Interrupted =>
+                                {
+                                    continue;
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        let first_line = request
+                            .split(|byte| *byte == b'\n')
+                            .next()
+                            .unwrap_or_default();
+                        let path = std::str::from_utf8(first_line)
+                            .ok()
+                            .and_then(|line| line.split_whitespace().nth(1))
+                            .unwrap_or("/");
+                        let body = match path {
+                            "/input" => {
+                                "<!doctype html><title>Feature Input</title><style>html,body{margin:0;padding:0}#f{position:fixed;left:0;top:0;width:240px;height:40px;box-sizing:border-box;border:0;margin:0;padding:2px;font:16px monospace}</style><input id=\"f\"><script>const f=document.getElementById('f');f.addEventListener('input',()=>{document.title='value:'+f.value;});document.addEventListener('visibilitychange',()=>{document.title='value:'+f.value+':vis:'+document.visibilityState;});</script>"
+                            }
+                            "/dialog" => {
+                                "<!doctype html><title>Feature Dialog</title><script>const v=prompt('real prompt','Ada');document.title='dialog:'+(v===null?'none':v);</script>"
+                            }
+                            "/alert" => {
+                                "<!doctype html><title>Alert Crash</title><script>alert('pending crash alert');</script>"
+                            }
+                            "/blank" => "<!doctype html><title>Blank Tab</title><p>blank</p>",
+                            _ => "<!doctype html><title>Not Found</title>",
+                        };
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes());
+                        let _ = stream.write_all(body.as_bytes());
+                        let _ = stream.flush();
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Ok(Self {
+            port,
+            stopped,
+            thread: Some(thread),
+        })
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{}", self.port, path)
+    }
+}
+
+impl Drop for FeatureServer {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[derive(Clone)]
+struct DialogInfo {
+    dialog_id: RequestId,
+    view_id: ViewId,
+    kind: DialogKind,
+    message: String,
+    default_text: String,
+}
+
 #[derive(Default)]
 struct ViewTracker {
     loaded: bool,
@@ -121,9 +225,14 @@ struct ViewTracker {
     closed: bool,
     started_urls: Vec<String>,
     finished_url: String,
+    finished_count: usize,
     frame_count: usize,
+    crash_count: usize,
     latest_dimensions: Option<(u32, u32)>,
     latest_frame_id: Option<FrameId>,
+    title: String,
+    ime_events: usize,
+    ime_enabled: bool,
 }
 
 struct SmokeContext {
@@ -134,6 +243,8 @@ struct SmokeContext {
     expected_error_replies: HashMap<RequestId, EngineError>,
     completed_requests: HashSet<RequestId>,
     views: HashMap<ViewId, ViewTracker>,
+    expected_crashes: HashSet<ViewId>,
+    dialogs: Vec<DialogInfo>,
 }
 
 impl SmokeContext {
@@ -146,6 +257,8 @@ impl SmokeContext {
             expected_error_replies: HashMap::new(),
             completed_requests: HashSet::new(),
             views: HashMap::new(),
+            expected_crashes: HashSet::new(),
+            dialogs: Vec::new(),
         }
     }
 
@@ -201,6 +314,7 @@ impl SmokeContext {
                 let view = self.view(view_id);
                 view.loaded = true;
                 view.finished_url = url;
+                view.finished_count += 1;
             }
             EngineEvent::LoadFailed {
                 view_id, message, ..
@@ -230,10 +344,37 @@ impl SmokeContext {
                 }
             }
             EngineEvent::Crashed { view_id, reason } => {
+                self.view(view_id).crash_count += 1;
+                if self.expected_crashes.remove(&view_id) {
+                    return Ok(());
+                }
                 return Err(format!("view {view_id} crashed: {reason}"));
             }
             EngineEvent::ViewClosed { view_id } => {
                 self.view(view_id).closed = true;
+            }
+            EngineEvent::TitleChanged { view_id, title } => {
+                self.view(view_id).title = title;
+            }
+            EngineEvent::InputMethodStateChanged { view_id, state } => {
+                let view = self.view(view_id);
+                view.ime_events += 1;
+                view.ime_enabled = state.enabled;
+            }
+            EngineEvent::DialogRequested {
+                dialog_id,
+                view_id,
+                kind,
+                message,
+                default_text,
+            } => {
+                self.dialogs.push(DialogInfo {
+                    dialog_id,
+                    view_id,
+                    kind,
+                    message,
+                    default_text,
+                });
             }
             _ => {}
         }
@@ -307,8 +448,295 @@ fn create_view(
         .ok_or_else(|| "CreateView reply was not recorded".to_string())
 }
 
+fn send_ok<F>(
+    engine: &RealEngine,
+    wake: &WakeState,
+    context: &mut SmokeContext,
+    seen_wake: &mut u64,
+    what: &str,
+    make_command: F,
+) -> Result<(), String>
+where
+    F: FnOnce(RequestId) -> EngineCommand,
+{
+    let request_id = context.request_id();
+    context.expected_ok_replies.insert(request_id);
+    engine
+        .send(make_command(request_id))
+        .map_err(|error| format!("{what} send failed: {error}"))?;
+    pump_until(
+        engine,
+        wake,
+        context,
+        seen_wake,
+        Instant::now() + Duration::from_secs(15),
+        what,
+        |context| context.completed_requests.contains(&request_id),
+    )
+}
+
+fn default_modifiers() -> KeyModifiers {
+    KeyModifiers {
+        alt: false,
+        ctrl: false,
+        shift: false,
+        super_key: false,
+        keypad: false,
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ProcStat {
+    pid: u32,
+    comm: String,
+    state: char,
+    ppid: u32,
+}
+
+fn read_proc_stat(pid: u32) -> Option<ProcStat> {
+    let raw = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let open = raw.find('(')?;
+    let close = raw.rfind(')')?;
+    let comm = raw[open + 1..close].to_string();
+    let rest: Vec<&str> = raw[close + 1..].split_whitespace().collect();
+    if rest.len() < 2 {
+        return None;
+    }
+    Some(ProcStat {
+        pid,
+        comm,
+        state: rest[0].chars().next()?,
+        ppid: rest[1].parse().ok()?,
+    })
+}
+
+fn read_proc_sandbox(pid: u32) -> (bool, u32) {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+    let mut no_new_privs = false;
+    let mut seccomp = 0;
+    for line in status.lines() {
+        if let Some(value) = line.strip_prefix("NoNewPrivs:") {
+            no_new_privs = value.trim() == "1";
+        } else if let Some(value) = line.strip_prefix("Seccomp:") {
+            seccomp = value.trim().parse().unwrap_or(0);
+        }
+    }
+    (no_new_privs, seccomp)
+}
+
+fn all_processes() -> Vec<ProcStat> {
+    let mut processes = Vec::new();
+    if let Ok(entries) = fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Ok(pid) = name.parse::<u32>() else {
+                continue;
+            };
+            if let Some(stat) = read_proc_stat(pid) {
+                processes.push(stat);
+            }
+        }
+    }
+    processes
+}
+
+fn ladybird_descendant_stats() -> Vec<ProcStat> {
+    let processes = all_processes();
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut by_pid = HashMap::new();
+    for process in processes {
+        children.entry(process.ppid).or_default().push(process.pid);
+        by_pid.insert(process.pid, process);
+    }
+    let mut descendants = Vec::new();
+    let mut stack = vec![std::process::id()];
+    while let Some(pid) = stack.pop() {
+        if let Some(kids) = children.get(&pid) {
+            for &kid in kids {
+                if let Some(info) = by_pid.get(&kid) {
+                    if info.comm.starts_with("ladybird-") {
+                        descendants.push(info.clone());
+                    }
+                    stack.push(kid);
+                }
+            }
+        }
+    }
+    descendants
+}
+
+fn ladybird_helpers() -> Vec<ProcStat> {
+    ladybird_descendant_stats()
+}
+
+fn ladybird_descendants() -> Vec<(u32, String)> {
+    ladybird_descendant_stats()
+        .into_iter()
+        .map(|proc_stat| (proc_stat.pid, proc_stat.comm))
+        .collect()
+}
+
+fn sandboxed_renderers() -> Vec<u32> {
+    let mut renderers = Vec::new();
+    for helper in ladybird_helpers() {
+        if helper.comm != "ladybird-render" || helper.state == 'Z' {
+            continue;
+        }
+        let (no_new_privs, seccomp) = read_proc_sandbox(helper.pid);
+        if no_new_privs && seccomp == 2 {
+            renderers.push(helper.pid);
+        }
+    }
+    renderers
+}
+
+fn find_sandboxed_renderer() -> Result<u32, String> {
+    sandboxed_renderers()
+        .into_iter()
+        .next()
+        .ok_or_else(|| "no sandboxed ladybird-render helper found".to_string())
+}
+
+fn verify_normal_sandbox() -> Result<(), String> {
+    let helpers = ladybird_helpers();
+    let mut net = 0usize;
+    let mut gpu = 0usize;
+    let mut image = 0usize;
+    let mut media = 0usize;
+    let mut render = 0usize;
+    let mut zygote = 0usize;
+    for helper in &helpers {
+        if helper.state == 'Z' {
+            continue;
+        }
+        let (no_new_privs, seccomp) = read_proc_sandbox(helper.pid);
+        let sandboxed = no_new_privs && seccomp == 2;
+        match helper.comm.as_str() {
+            "ladybird-render" => {
+                // Exactly one unsandboxed render process is the not-yet-forked zygote.
+                if sandboxed {
+                    render += 1;
+                } else {
+                    zygote += 1;
+                }
+            }
+            "ladybird-net" => {
+                if !sandboxed {
+                    return Err(format!(
+                        "net helper {} is not sandboxed (NoNewPrivs={no_new_privs}, Seccomp={seccomp})",
+                        helper.pid
+                    ));
+                }
+                net += 1;
+            }
+            "ladybird-gpu" => {
+                if !sandboxed {
+                    return Err(format!(
+                        "GPU helper {} is not sandboxed (NoNewPrivs={no_new_privs}, Seccomp={seccomp})",
+                        helper.pid
+                    ));
+                }
+                gpu += 1;
+            }
+            "ladybird-image" => {
+                if !sandboxed {
+                    return Err(format!(
+                        "image helper {} is not sandboxed (NoNewPrivs={no_new_privs}, Seccomp={seccomp})",
+                        helper.pid
+                    ));
+                }
+                image += 1;
+            }
+            "ladybird-media" => {
+                if !sandboxed {
+                    return Err(format!(
+                        "media helper {} is not sandboxed (NoNewPrivs={no_new_privs}, Seccomp={seccomp})",
+                        helper.pid
+                    ));
+                }
+                media += 1;
+            }
+            other => {
+                if !sandboxed {
+                    return Err(format!(
+                        "helper {other} {} is not sandboxed (NoNewPrivs={no_new_privs}, Seccomp={seccomp})",
+                        helper.pid
+                    ));
+                }
+            }
+        }
+    }
+    if net == 0 || gpu == 0 || render == 0 {
+        return Err(format!(
+            "missing sandboxed core helpers: net={net} gpu={gpu} render={render} image={image} media={media}"
+        ));
+    }
+    if zygote != 1 {
+        return Err(format!(
+            "normal mode must keep exactly one unsandboxed render zygote, found {zygote}"
+        ));
+    }
+    eprintln!(
+        "real-smoke: normal helpers sandboxed: net={net} gpu={gpu} render={render} zygote={zygote} image={image} media={media}"
+    );
+    Ok(())
+}
+
+fn verify_normal_profile(profile: &Path) -> Result<(), String> {
+    let database = profile.join("data/Ladybird.db");
+    let metadata = fs::metadata(&database)
+        .map_err(|error| format!("normal profile missing {}: {error}", database.display()))?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err(format!(
+            "normal profile database {} is empty",
+            database.display()
+        ));
+    }
+    let settings_path = profile.join("config/Settings.json");
+    let settings = fs::read_to_string(&settings_path).map_err(|error| {
+        format!(
+            "normal profile missing {}: {error}",
+            settings_path.display()
+        )
+    })?;
+    let compact: String = settings.chars().filter(|c| !c.is_whitespace()).collect();
+    if !compact.contains("\"crashReportSending\":\"never\"") {
+        return Err("Settings.json does not disable crash reporting".to_string());
+    }
+    if !compact.contains("\"backgroundNetworking\":{\"enabled\":false")
+        || !compact.contains("\"contentBlockerSubscriptionUpdates\":false")
+    {
+        return Err(
+            "Settings.json does not disable background networking/filter updates".to_string(),
+        );
+    }
+    let mut stack = vec![profile.to_path_buf()];
+    while let Some(directory) = stack.pop() {
+        for entry in fs::read_dir(&directory)
+            .map_err(|error| format!("cannot read {}: {error}", directory.display()))?
+            .flatten()
+        {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if name.contains("crash") || name.contains("update") || name.contains("report") {
+                return Err(format!(
+                    "unexpected telemetry file in normal profile: {}",
+                    path.display()
+                ));
+            }
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                stack.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn run(options: RealEngineOptions) -> Result<(), String> {
-    let result = (|| -> Result<(), String> {
+    let normal_mode = options.mode == RealEngineMode::Normal;
+    let normal_profile = options.profile_directory.clone();
+    (|| -> Result<(), String> {
         let engine = RealEngine::with_options(options)
             .map_err(|error| format!("RealEngine::with_options failed: {error}"))?;
 
@@ -391,6 +819,66 @@ fn run(options: RealEngineOptions) -> Result<(), String> {
             |context| context.completed_requests.contains(&release_request),
         )?;
 
+        // Kill the active sandboxed renderer; the view must report Crashed and
+        // recover when the host reloads it.
+        let renderer_pid = find_sandboxed_renderer()?;
+        let kill_status = std::process::Command::new("kill")
+            .args(["-9", &renderer_pid.to_string()])
+            .status()
+            .map_err(|error| format!("failed to run kill: {error}"))?;
+        if !kill_status.success() {
+            return Err(format!("kill -9 {renderer_pid} failed"));
+        }
+        context.expected_crashes.insert(view_id);
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(20),
+            "renderer crash event",
+            |context| {
+                context
+                    .views
+                    .get(&view_id)
+                    .is_some_and(|view| view.crash_count > 0)
+            },
+        )?;
+        let finished_before = context
+            .views
+            .get(&view_id)
+            .map(|view| view.finished_count)
+            .unwrap_or_default();
+        let frames_before = context
+            .views
+            .get(&view_id)
+            .map(|view| view.frame_count)
+            .unwrap_or_default();
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "reload after renderer crash",
+            |request_id| EngineCommand::Reload {
+                request_id,
+                view_id,
+            },
+        )?;
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(60),
+            "reloaded page and frame after renderer crash",
+            |context| {
+                context.views.get(&view_id).is_some_and(|view| {
+                    view.finished_count > finished_before && view.frame_count > frames_before
+                })
+            },
+        )?;
+
         // Resize and wait for a frame at the new device size.
         let resize_request = context.request_id();
         context.expected_ok_replies.insert(resize_request);
@@ -440,6 +928,447 @@ fn run(options: RealEngineOptions) -> Result<(), String> {
             "release resized frame reply",
             |context| context.completed_requests.contains(&release_request),
         )?;
+
+        // Input, clipboard and dialog commands through the real bridge.
+        let features =
+            FeatureServer::start().map_err(|error| format!("feature server failed: {error}"))?;
+        let input_url = features.url("/input");
+        let input_view = create_view(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            input_url,
+            ViewportSize::new(400, 300, 1.0),
+        )?;
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(20),
+            "feature input load",
+            |context| {
+                context
+                    .views
+                    .get(&input_view)
+                    .is_some_and(|view| view.loaded || view.load_failed)
+            },
+        )?;
+        if context
+            .views
+            .get(&input_view)
+            .is_some_and(|view| view.load_failed)
+        {
+            return Err("feature input page failed to load".to_string());
+        }
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "set input view focus",
+            |request_id| EngineCommand::SetFocus {
+                request_id,
+                view_id: input_view,
+                focused: true,
+            },
+        )?;
+        let click_buttons = MouseButtons {
+            primary: true,
+            ..Default::default()
+        };
+        for event_type in [MouseEventType::Down, MouseEventType::Up] {
+            send_ok(
+                &engine,
+                &wake,
+                &mut context,
+                &mut seen_wake,
+                "click feature input",
+                |request_id| EngineCommand::MouseInput {
+                    request_id,
+                    view_id: input_view,
+                    event: MouseInput {
+                        event_type,
+                        x: 20.0,
+                        y: 20.0,
+                        button: MouseButton::Primary,
+                        buttons: if event_type == MouseEventType::Down {
+                            click_buttons
+                        } else {
+                            MouseButtons::default()
+                        },
+                        modifiers: default_modifiers(),
+                        click_count: 1,
+                        wheel_delta_x: 0.0,
+                        wheel_delta_y: 0.0,
+                        wheel_precision: WheelPrecision::Discrete,
+                        scroll_phase: ScrollGesturePhase::None,
+                        pointer_type: PointerType::Mouse,
+                    },
+                },
+            )?;
+        }
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(15),
+            "focused input method state",
+            |context| {
+                context
+                    .views
+                    .get(&input_view)
+                    .is_some_and(|view| view.ime_events > 0 && view.ime_enabled)
+            },
+        )?;
+        for event_type in [KeyEventType::Down, KeyEventType::Up] {
+            send_ok(
+                &engine,
+                &wake,
+                &mut context,
+                &mut seen_wake,
+                "send key input",
+                |request_id| EngineCommand::KeyInput {
+                    request_id,
+                    view_id: input_view,
+                    event: KeyInput {
+                        event_type,
+                        modifiers: default_modifiers(),
+                        key_code: 0x41,
+                        physical_key: 0x41,
+                        unmodified_key: 0x41,
+                        code_point: u32::from('a'),
+                        repeat: false,
+                        should_insert_text: event_type == KeyEventType::Down,
+                    },
+                },
+            )?;
+        }
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(15),
+            "key input title",
+            |context| {
+                context
+                    .views
+                    .get(&input_view)
+                    .is_some_and(|view| view.title == "value:a")
+            },
+        )?;
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "send committed text",
+            |request_id| EngineCommand::TextInput {
+                request_id,
+                view_id: input_view,
+                event: TextInputEvent::Commit {
+                    text: "b".to_string(),
+                    replacement_start: 0,
+                    replacement_length: 0,
+                },
+            },
+        )?;
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(15),
+            "text input title",
+            |context| {
+                context
+                    .views
+                    .get(&input_view)
+                    .is_some_and(|view| view.title == "value:ab")
+            },
+        )?;
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "set clipboard text",
+            |request_id| EngineCommand::SetClipboardText {
+                request_id,
+                text: " clip".to_string(),
+            },
+        )?;
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "paste from clipboard",
+            |request_id| EngineCommand::PasteFromClipboard {
+                request_id,
+                view_id: input_view,
+            },
+        )?;
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(15),
+            "pasted clipboard title",
+            |context| {
+                context
+                    .views
+                    .get(&input_view)
+                    .is_some_and(|view| view.title == "value:ab clip")
+            },
+        )?;
+        for (visible, expected_title) in [
+            (false, "value:ab clip:vis:hidden"),
+            (true, "value:ab clip:vis:visible"),
+        ] {
+            send_ok(
+                &engine,
+                &wake,
+                &mut context,
+                &mut seen_wake,
+                "set view visibility",
+                |request_id| EngineCommand::SetVisible {
+                    request_id,
+                    view_id: input_view,
+                    visible,
+                },
+            )?;
+            pump_until(
+                &engine,
+                &wake,
+                &mut context,
+                &mut seen_wake,
+                Instant::now() + Duration::from_secs(15),
+                "visibility title",
+                |context| {
+                    context
+                        .views
+                        .get(&input_view)
+                        .is_some_and(|view| view.title == expected_title)
+                },
+            )?;
+        }
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "close feature input view",
+            |request_id| EngineCommand::CloseView {
+                request_id,
+                view_id: input_view,
+            },
+        )?;
+
+        let dialog_url = features.url("/dialog");
+        let dialog_view = create_view(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            dialog_url,
+            ViewportSize::new(400, 300, 1.0),
+        )?;
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(20),
+            "prompt dialog request",
+            |context| {
+                context
+                    .dialogs
+                    .iter()
+                    .any(|dialog| dialog.view_id == dialog_view)
+            },
+        )?;
+        let dialog = context
+            .dialogs
+            .iter()
+            .find(|dialog| dialog.view_id == dialog_view)
+            .cloned()
+            .ok_or_else(|| "missing prompt dialog".to_string())?;
+        if dialog.kind != DialogKind::Prompt
+            || dialog.message != "real prompt"
+            || dialog.default_text != "Ada"
+        {
+            return Err(format!(
+                "unexpected prompt dialog: kind={:?} message={:?} default={:?}",
+                dialog.kind, dialog.message, dialog.default_text
+            ));
+        }
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "answer prompt dialog",
+            |request_id| EngineCommand::AnswerDialog {
+                request_id,
+                dialog_id: dialog.dialog_id,
+                accept: true,
+                text: Some("Grace".to_string()),
+            },
+        )?;
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(15),
+            "prompt result title",
+            |context| {
+                context
+                    .views
+                    .get(&dialog_view)
+                    .is_some_and(|view| view.title == "dialog:Grace")
+            },
+        )?;
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "close prompt view",
+            |request_id| EngineCommand::CloseView {
+                request_id,
+                view_id: dialog_view,
+            },
+        )?;
+
+        // A renderer crash while an alert is pending must clear the pending dialog map.
+        let alert_server =
+            FeatureServer::start().map_err(|error| format!("alert server failed: {error}"))?;
+        let renderers_before: HashSet<u32> = sandboxed_renderers().into_iter().collect();
+        let alert_url = alert_server.url("/alert");
+        let alert_view = create_view(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            alert_url,
+            ViewportSize::new(400, 300, 1.0),
+        )?;
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(20),
+            "pending alert dialog for crash",
+            |context| {
+                context.dialogs.iter().any(|dialog| {
+                    dialog.view_id == alert_view
+                        && dialog.kind == DialogKind::Alert
+                        && dialog.message == "pending crash alert"
+                })
+            },
+        )?;
+        let alert_dialog = context
+            .dialogs
+            .iter()
+            .find(|dialog| dialog.view_id == alert_view && dialog.kind == DialogKind::Alert)
+            .cloned()
+            .ok_or_else(|| "missing pending alert dialog".to_string())?;
+        let alert_renderer = sandboxed_renderers()
+            .into_iter()
+            .find(|pid| !renderers_before.contains(pid))
+            .ok_or_else(|| "no new sandboxed renderer for alert view".to_string())?;
+        context.expected_crashes.insert(alert_view);
+        let kill_status = std::process::Command::new("kill")
+            .args(["-9", &alert_renderer.to_string()])
+            .status()
+            .map_err(|error| format!("failed to run kill: {error}"))?;
+        if !kill_status.success() {
+            return Err(format!("kill -9 {alert_renderer} failed"));
+        }
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(20),
+            "crash event for pending alert view",
+            |context| {
+                context
+                    .views
+                    .get(&alert_view)
+                    .is_some_and(|view| view.crash_count > 0)
+            },
+        )?;
+        let stale_dialog_request = context.request_id();
+        context.expected_error_replies.insert(
+            stale_dialog_request,
+            EngineError::InvalidRequest(stale_dialog_request),
+        );
+        engine
+            .send(EngineCommand::AnswerDialog {
+                request_id: stale_dialog_request,
+                dialog_id: alert_dialog.dialog_id,
+                accept: true,
+                text: None,
+            })
+            .map_err(|error| format!("AnswerDialog after crash send failed: {error}"))?;
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(10),
+            "stale dialog answer rejected after crash",
+            |context| context.completed_requests.contains(&stale_dialog_request),
+        )?;
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "close crashed alert view",
+            |request_id| EngineCommand::CloseView {
+                request_id,
+                view_id: alert_view,
+            },
+        )?;
+        drop(alert_server);
+
+        if normal_mode {
+            let mut normal_tabs = Vec::new();
+            for _ in 0..20 {
+                normal_tabs.push(create_view(
+                    &engine,
+                    &wake,
+                    &mut context,
+                    &mut seen_wake,
+                    features.url("/blank"),
+                    ViewportSize::new(400, 300, 1.0),
+                )?);
+            }
+            pump_until(
+                &engine,
+                &wake,
+                &mut context,
+                &mut seen_wake,
+                Instant::now() + Duration::from_secs(30),
+                "20 normal-mode tabs loaded",
+                |context| {
+                    normal_tabs
+                        .iter()
+                        .all(|view_id| context.views.get(view_id).is_some_and(|view| view.loaded))
+                },
+            )?;
+            eprintln!("real-smoke: 20 normal-mode tabs ready for shutdown");
+        }
+        drop(features);
 
         // Close a view while it is loading a slow page.
         let server = SlowServer::start().map_err(|error| format!("slow server failed: {error}"))?;
@@ -541,9 +1470,22 @@ fn run(options: RealEngineOptions) -> Result<(), String> {
             return Err("wake callback was never invoked".to_string());
         }
 
+        if normal_mode {
+            verify_normal_sandbox()?;
+        }
         engine
             .shutdown()
             .map_err(|error| format!("shutdown failed: {error}"))?;
+        while let Some(event) = engine.poll_event() {
+            context.process_event(event)?;
+        }
+        if let Some((view_id, _)) = context.views.iter().find(|(_, view)| !view.closed) {
+            return Err(format!("shutdown did not close view {view_id}"));
+        }
+        let leftovers = ladybird_descendants();
+        if !leftovers.is_empty() {
+            return Err(format!("shutdown left ladybird descendants: {leftovers:?}"));
+        }
         match engine.send(EngineCommand::Stop {
             request_id: RequestId::new(1_000_000),
             view_id,
@@ -552,10 +1494,24 @@ fn run(options: RealEngineOptions) -> Result<(), String> {
             other => return Err(format!("command after shutdown returned {other:?}")),
         }
         drop(engine);
+        let leftovers = ladybird_descendants();
+        if !leftovers.is_empty() {
+            return Err(format!(
+                "engine drop left ladybird descendants: {leftovers:?}"
+            ));
+        }
+        if normal_mode {
+            let profile = normal_profile
+                .as_deref()
+                .ok_or_else(|| "normal mode profile directory was missing".to_string())?;
+            verify_normal_profile(profile)?;
+            eprintln!(
+                "real-smoke: normal profile checks passed at {}",
+                profile.display()
+            );
+        }
         Ok(())
-    })();
-
-    result
+    })()
 }
 
 fn main() {

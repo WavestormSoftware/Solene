@@ -294,8 +294,6 @@ pub struct InputMethodState {
     pub sensitive: bool,
     pub cursor_position: i32,
     pub anchor_position: i32,
-    pub text_before_cursor: String,
-    pub text_after_cursor: String,
     /// Logical-pixel caret rectangle relative to the page viewport.
     pub caret_rect: Option<(f32, f32, f32, f32)>,
     pub input_mode: InputMode,

@@ -789,8 +789,8 @@ fn convert_event(event: &SoleneEvent) -> Option<EngineEvent> {
                     sensitive: payload.sensitive != 0,
                     cursor_position: payload.cursor_position,
                     anchor_position: payload.anchor_position,
-                    text_before_cursor: copy_solene_str(payload.text_before_cursor),
-                    text_after_cursor: copy_solene_str(payload.text_after_cursor),
+                    // The C ABI still carries the surrounding text for other hosts,
+                    // but Solene's UI only uses enabled/caret state, so skip the copies.
                     caret_rect,
                     input_mode: input_mode_from_c(payload.input_mode),
                 },
