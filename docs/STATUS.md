@@ -135,16 +135,14 @@ smoke-test the packed SDK before publish, and set `persist-credentials: false`;
 - Phase 1 placeholders: horizontal tabs ignored until phase 5; custom theme
   files and accents beyond sunset not loaded; extension buttons appear only in
   the fixture; mock popup requests are auto-denied.
-- `reference/helium.png` was absent from the working tree, so the proportional
-  comparison was against `plan.md` section 5 and the requested states. Neutral
-  light default 1280×800 (2560×1600 @2×) is
-  `target/ui-check/neutral-light-sidebar-open-tabs-one-address-idle.png`.
-  Intentional differences from the Helium reference description: Solene's own
-  split-sun logo instead of Helium artwork; accessible Lucide icons instead of
-  copied icons; mock page content uses neutral placeholder blocks; window
-  controls follow Rune/desktop side; min window 720×480; Wavestorm has its own
-  square/mono/grid treatment. Ask owner to place `reference/helium.png` for an
-  exact visual diff.
+- `reference/helium.png` review at matching 16:9 proportions (1280×720 @2×):
+  before `target/phase1-review/before-1280x720.png`, after
+  `target/phase1-review/after-1280x720.png`. Fixed unintentional differences:
+  address bar now uses a filled neutral-grey field with centered idle text (was
+  white outlined, left-aligned); the page card is flush against the sidebar and
+  toolbar (was inset by an 8 px grey gutter). Intentional differences kept:
+  Solene's palette and split-sun logo, accessible Lucide icons, mock page
+  content, right-side window buttons on Linux, and prescribed 40 px toolbar.
 
 ## Measurements
 

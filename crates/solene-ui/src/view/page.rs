@@ -20,17 +20,11 @@ fn page_padding(density: Density) -> f32 {
 }
 
 pub(crate) fn page_area(s: &State, t: &ThemeTokens, cx: &mut Cx<State>) -> El {
-    let pad = match s.config.appearance.density {
-        Density::Compact => 6.0,
-        Density::Normal => 8.0,
-        Density::Roomy => 10.0,
-    };
     el().key("page-area")
         .grow(1.0)
         .min_w(0.0)
         .h_full()
         .fill(t.page_bg)
-        .padding(pad)
         .child(page_card(s, t, cx))
 }
 

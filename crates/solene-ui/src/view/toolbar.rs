@@ -328,6 +328,7 @@ fn address_bar(s: &State, t: &ThemeTokens, cx: &mut Cx<State>, width: f32) -> El
         .role("textbox")
         .label("Address and search")
         .single_line()
+        .align(if focused { Align::Start } else { Align::Center })
         .select_all_on_focus(true)
         .auto_complete(AutoComplete::List)
         .expanded(s.suggestions_open)
