@@ -8,20 +8,23 @@ mod test_support;
 use crate::check::run_check;
 use crate::config::{compute_engine_key, default_repo_root};
 use std::path::{Path, PathBuf};
+use std::process::Command as ProcessCommand;
 
 const USAGE: &str = "\
 usage:
   cargo xtask engine status
   cargo xtask engine fetch
   cargo xtask engine build
+  cargo xtask dev --mock [-- <app args>...]
   cargo xtask check
 ";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Command {
     EngineStatus,
     EngineFetch,
     EngineBuild,
+    Dev { args: Vec<String> },
     Check,
     Help,
 }
@@ -35,6 +38,30 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
             "build" => Ok(Command::EngineBuild),
             other => Err(format!("unknown engine command `{other}`")),
         },
+        [group, rest @ ..] if group == "dev" => {
+            if rest
+                .iter()
+                .any(|arg| matches!(arg.as_str(), "-h" | "--help" | "help"))
+            {
+                return Ok(Command::Help);
+            }
+            let mut has_mock = false;
+            let mut forwarded = Vec::new();
+            for arg in rest {
+                if arg == "--mock" {
+                    has_mock = true;
+                } else {
+                    forwarded.push(arg.clone());
+                }
+            }
+            if !has_mock {
+                return Err(
+                    "`dev` currently runs only the mock UI; pass `--mock` (the real engine is not connected yet)"
+                        .to_string(),
+                );
+            }
+            Ok(Command::Dev { args: forwarded })
+        }
         [command] if command == "check" => Ok(Command::Check),
         [] => Err("missing command".to_string()),
         _ => Err(format!("unknown command: {}", args.join(" "))),
@@ -80,7 +107,31 @@ fn execute(command: Command) -> Result<(), String> {
             Ok(())
         }
         Command::EngineBuild => engine_build(&root),
+        Command::Dev { args } => dev(&root, &args),
     }
+}
+
+fn dev(root: &Path, args: &[String]) -> Result<(), String> {
+    let mut command = ProcessCommand::new("cargo");
+    command
+        .current_dir(root)
+        .args(["run", "-p", "solene", "--", "--mock"])
+        .args(args);
+    let status = command
+        .status()
+        .map_err(|error| format!("failed to run cargo: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("mock UI exited with {}", check_status(status)))
+    }
+}
+
+fn check_status(status: std::process::ExitStatus) -> String {
+    status.code().map_or_else(
+        || "a signal".to_string(),
+        |code| format!("exit status {code}"),
+    )
 }
 
 fn engine_build(root: &Path) -> Result<(), String> {
@@ -140,9 +191,20 @@ mod tests {
             Ok(Command::EngineBuild)
         );
         assert_eq!(parse_args(&args(&["check"])), Ok(Command::Check));
+        assert_eq!(
+            parse_args(&args(&["dev", "--mock"])),
+            Ok(Command::Dev { args: vec![] })
+        );
+        assert_eq!(
+            parse_args(&args(&["dev", "--mock", "--snap", "out.png"])),
+            Ok(Command::Dev {
+                args: vec!["--snap".to_string(), "out.png".to_string()],
+            })
+        );
         assert_eq!(parse_args(&args(&["--help"])), Ok(Command::Help));
         assert_eq!(parse_args(&args(&["-h"])), Ok(Command::Help));
         assert_eq!(parse_args(&args(&["help"])), Ok(Command::Help));
+        assert_eq!(parse_args(&args(&["dev", "--help"])), Ok(Command::Help));
     }
 
     #[test]
@@ -151,6 +213,7 @@ mod tests {
         assert!(parse_args(&args(&["engine"])).is_err());
         assert!(parse_args(&args(&["engine", "unknown"])).is_err());
         assert!(parse_args(&args(&["engine", "status", "extra"])).is_err());
+        assert!(parse_args(&args(&["dev"])).is_err());
         assert!(parse_args(&args(&["unknown"])).is_err());
     }
 }
