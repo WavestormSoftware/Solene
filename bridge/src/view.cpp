@@ -57,7 +57,7 @@ void BridgeView::install_callbacks()
     on_title_change = [this](Utf16String const& title) {
         if (m_waiting_for_initial_about_blank && !m_initial_load_started)
             return;
-        auto utf8 = title.to_byte_string();
+        auto utf8 = title.to_well_formed_utf8().to_byte_string();
         m_tracked.title = utf8;
         if (!should_emit())
             return;
@@ -99,6 +99,14 @@ void BridgeView::install_callbacks()
         m_tracked.crashed = true;
         m_tracked.load_in_progress = false;
         m_tracked.crash_reason = description;
+        // Any dialog pending in this renderer can never be answered; drop it
+        // before the host prunes its own copy on the crash event.
+        m_engine.remove_pending_dialogs_for_view(m_bridge_id);
+        m_suppressed_dialogs.clear();
+        m_suppressed_clipboard_text.clear();
+        m_last_cursor.clear();
+        m_last_input_method_state.clear();
+        m_has_input_method_state = false;
         if (!should_emit())
             return;
         m_engine.emit_crashed(m_bridge_id, description);
@@ -309,7 +317,7 @@ void BridgeView::handle_navigation_load_finish(URL::URL const& url)
 
     bool is_error_page = has_traversable() && traversable().active_document().creation_url() == URL::about_error();
     if (is_error_page) {
-        auto message = title().to_byte_string();
+        auto message = title().to_well_formed_utf8().to_byte_string();
         if (message.is_empty())
             message = ByteString { "page failed to load"sv };
         m_tracked.loaded = false;
@@ -433,6 +441,23 @@ void BridgeView::activate_after_popup_accept()
     m_history_initialized = false;
     check_history_state();
     emit_current_frame();
+
+    if (m_last_cursor.has_value())
+        m_engine.emit_cursor_changed(m_bridge_id, *m_last_cursor);
+    if (m_has_input_method_state && m_last_input_method_state.has_value())
+        m_engine.emit_input_method_state(m_bridge_id, *m_last_input_method_state, m_device_pixel_ratio);
+
+    auto queued_dialogs = std::move(m_suppressed_dialogs);
+    m_suppressed_dialogs.clear();
+    for (auto const& dialog : queued_dialogs)
+        m_engine.emit_dialog_requested(dialog.dialog_id, m_bridge_id, dialog.type, dialog.message.view(),
+            dialog.default_text.view());
+
+    if (m_suppressed_clipboard_text.has_value()) {
+        auto text = m_suppressed_clipboard_text.release_value();
+        m_engine.set_clipboard_text(text);
+        m_engine.emit_clipboard_changed(m_bridge_id, StringView { text.data(), text.size() });
+    }
 }
 
 }

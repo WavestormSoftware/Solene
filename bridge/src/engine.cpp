@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cmath>
 #include <csignal>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <dirent.h>
@@ -31,6 +32,34 @@
 
 #ifndef SOLENE_BRIDGE_DEFAULT_SDK_DIR
 #    error "SOLENE_BRIDGE_DEFAULT_SDK_DIR must be defined by the build"
+#endif
+
+// Keep the C ABI struct layouts in step with the Rust definitions and tests in
+// crates/solene-engine/src/real.rs. These offsets are for x86-64 Linux.
+#if defined(__x86_64__) && defined(__linux__)
+static_assert(sizeof(solene_str) == 16);
+static_assert(sizeof(solene_reply_event) == 48);
+static_assert(offsetof(solene_reply_event, view_id) == 8);
+static_assert(offsetof(solene_reply_event, created_view_id) == 16);
+static_assert(offsetof(solene_reply_event, status) == 24);
+static_assert(offsetof(solene_reply_event, message) == 32);
+static_assert(sizeof(solene_cpu_frame) == 32);
+static_assert(sizeof(solene_dmabuf_frame) == 48);
+static_assert(sizeof(solene_frame_ready_event) == 72);
+static_assert(sizeof(solene_popup_requested_event) == 40);
+static_assert(sizeof(solene_cursor_changed_event) == 16);
+static_assert(sizeof(solene_input_method_state_event) == 88);
+static_assert(sizeof(solene_clipboard_changed_event) == 24);
+static_assert(sizeof(solene_dialog_requested_event) == 56);
+static_assert(sizeof(solene_mouse_event) == 64);
+static_assert(sizeof(solene_key_event) == 48);
+static_assert(sizeof(solene_text_input_event) == 40);
+static_assert(sizeof(solene_event) == 96);
+static_assert(offsetof(solene_event, u) == 8);
+static_assert(sizeof(solene_bridge_options) == 48);
+static_assert(offsetof(solene_bridge_options, profile_directory) == 24);
+static_assert(offsetof(solene_bridge_options, mode) == 40);
+static_assert(offsetof(solene_bridge_options, reserved) == 44);
 #endif
 
 namespace solene {
@@ -107,112 +136,191 @@ Optional<Web::DevicePixelSize> device_viewport_size(uint32_t width, uint32_t hei
 
 std::atomic<bool> s_engine_exists { false };
 
-std::vector<pid_t> collect_helper_pids()
+struct ProcEntry {
+    pid_t pid { 0 };
+    pid_t ppid { 0 };
+    char state { 0 };
+    uint64_t start_time { 0 };
+    bool is_ladybird { false };
+};
+
+struct HelperProcess {
+    pid_t pid { 0 };
+    uint64_t start_time { 0 };
+};
+
+bool read_proc_entry(pid_t pid, ProcEntry& entry)
 {
-    std::vector<pid_t> pids;
+    auto stat_path = ByteString::formatted("/proc/{}/stat", pid);
+    int fd = ::open(stat_path.characters(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    char buffer[512];
+    ssize_t length = ::read(fd, buffer, sizeof(buffer) - 1);
+    ::close(fd);
+    if (length <= 0)
+        return false;
+    buffer[length] = '\0';
+    char* open_paren = ::strchr(buffer, '(');
+    char* close_paren = ::strrchr(buffer, ')');
+    if (!open_paren || !close_paren || close_paren <= open_paren)
+        return false;
+    StringView comm { open_paren + 1, static_cast<size_t>(close_paren - open_paren - 1) };
+    char state = 0;
+    pid_t ppid = 0;
+    unsigned long long start_time = 0;
+    if (::sscanf(close_paren + 1,
+            " %c %d %*d %*d %*d %*d %*u %*u %*u %*u %*u %*u %*u %*d %*d %*d %*d %*d %*d %llu",
+            &state, &ppid, &start_time)
+        != 3)
+        return false;
+    entry = ProcEntry { pid, ppid, state, static_cast<uint64_t>(start_time), comm.starts_with("ladybird-"sv) };
+    return true;
+}
+
+bool process_running(HelperProcess const& helper)
+{
+    ProcEntry entry;
+    if (!read_proc_entry(helper.pid, entry))
+        return false;
+    return entry.start_time == helper.start_time && entry.state != 'Z';
+}
+
+std::vector<HelperProcess> collect_helper_pids()
+{
+    std::vector<HelperProcess> helpers;
     if (!WebView::Application::is_initialized())
-        return pids;
+        return helpers;
     WebView::Application::process_manager().for_each_process([&](WebView::Process& process) {
         switch (process.type()) {
         case WebView::ProcessType::Browser:
         case WebView::ProcessType::UI:
             break;
-        default:
-            pids.push_back(process.pid());
+        default: {
+            ProcEntry entry;
+            if (read_proc_entry(process.pid(), entry) && entry.start_time != 0)
+                helpers.push_back(HelperProcess { process.pid(), entry.start_time });
             break;
         }
+        }
     });
-    return pids;
+    return helpers;
 }
 
 // The LibWebView zygote lives in a function-local static and is not tracked by the ProcessManager, so its
-// socket stays open until this process exits. After the Application is destroyed, find any remaining direct
-// ladybird-* children (including that zygote) and reap them with the same bounded wait as other helpers.
-std::vector<pid_t> collect_direct_ladybird_children()
+// socket stays open until this process exits. After the Application is destroyed, find every remaining
+// ladybird-* descendant (including the zygote and any renderer it forked) and reap them with a short
+// bounded wait rather than hanging the UI thread.
+std::vector<HelperProcess> collect_ladybird_descendants()
 {
-    std::vector<pid_t> pids;
+    std::vector<ProcEntry> entries;
+    std::vector<HelperProcess> result;
     DIR* directory = ::opendir("/proc");
     if (!directory)
-        return pids;
+        return result;
     auto self = ::getpid();
     while (auto* entry = ::readdir(directory)) {
         char* end = nullptr;
         long pid_value = ::strtol(entry->d_name, &end, 10);
         if (!end || *end != '\0' || pid_value <= 0)
             continue;
-        auto stat_path = ByteString::formatted("/proc/{}/stat", pid_value);
-        int fd = ::open(stat_path.characters(), O_RDONLY | O_CLOEXEC);
-        if (fd < 0)
+        ProcEntry parsed;
+        if (!read_proc_entry(static_cast<pid_t>(pid_value), parsed))
             continue;
-        char buffer[512];
-        ssize_t length = ::read(fd, buffer, sizeof(buffer) - 1);
-        ::close(fd);
-        if (length <= 0)
-            continue;
-        buffer[length] = '\0';
-        char* open_paren = ::strchr(buffer, '(');
-        char* close_paren = ::strrchr(buffer, ')');
-        if (!open_paren || !close_paren || close_paren <= open_paren)
-            continue;
-        StringView comm { open_paren + 1, static_cast<size_t>(close_paren - open_paren - 1) };
-        if (!comm.starts_with("ladybird-"sv))
-            continue;
-        char state = 0;
-        pid_t ppid = 0;
-        if (::sscanf(close_paren + 1, " %c %d", &state, &ppid) != 2)
-            continue;
-        if (ppid == self)
-            pids.push_back(static_cast<pid_t>(pid_value));
+        entries.push_back(parsed);
     }
     ::closedir(directory);
-    return pids;
-}
 
-void append_unique_pids(std::vector<pid_t>& destination, std::vector<pid_t> const& source)
+    // Collect descendants of this process (the browser is a child subreaper for zygote copies).
+    std::vector<pid_t> frontier { self };
+    while (!frontier.empty()) {
+        auto parent = frontier.back();
+        frontier.pop_back();
+        for (auto const& entry : entries) {
+            if (entry.ppid != parent)
+                continue;
+            if (entry.is_ladybird)
+                result.push_back(HelperProcess { entry.pid, entry.start_time });
+            frontier.push_back(entry.pid);
+        }
+    }
+    return result;
+}
+void append_unique_helpers(std::vector<HelperProcess>& destination, std::vector<HelperProcess> const& source)
 {
-    for (auto pid : source) {
-        if (std::find(destination.begin(), destination.end(), pid) == destination.end())
-            destination.push_back(pid);
+    for (auto helper : source) {
+        if (std::find_if(destination.begin(), destination.end(), [&](HelperProcess const& existing) {
+                return existing.pid == helper.pid && existing.start_time == helper.start_time;
+            })
+            == destination.end())
+            destination.push_back(helper);
     }
 }
 
-void wait_for_helper_exit(std::vector<pid_t>& pids, std::chrono::milliseconds timeout)
+void poll_helper_exits(std::vector<HelperProcess>& helpers, std::chrono::steady_clock::time_point deadline)
 {
-    auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (!pids.empty()) {
-        for (size_t i = 0; i < pids.size();) {
+    while (!helpers.empty()) {
+        for (size_t i = 0; i < helpers.size();) {
+            auto helper = helpers[i];
             int status = 0;
-            pid_t result = ::waitpid(pids[i], &status, WNOHANG);
-            if (result == pids[i] || (result < 0 && errno == ECHILD)) {
-                pids.erase(pids.begin() + static_cast<ptrdiff_t>(i));
-            } else {
+            pid_t result = ::waitpid(helper.pid, &status, WNOHANG);
+            if (result == helper.pid) {
+                helpers.erase(helpers.begin() + static_cast<ptrdiff_t>(i));
+            } else if (result < 0 && errno == ECHILD) {
+                // Not our direct child: gone once /proc no longer shows the same process running.
+                if (!process_running(helper))
+                    helpers.erase(helpers.begin() + static_cast<ptrdiff_t>(i));
+                else
+                    ++i;
+            } else if (result == 0) {
+                // If the same process just exited between waitpid and this check it
+                // is now a zombie; keep it in the list so the next waitpid reaps it.
+                ProcEntry current;
+                if (!read_proc_entry(helper.pid, current) || current.start_time != helper.start_time)
+                    helpers.erase(helpers.begin() + static_cast<ptrdiff_t>(i));
+                else
+                    ++i;
+            } else if (result < 0 && errno == EINTR) {
                 ++i;
+            } else {
+                if (!process_running(helper))
+                    helpers.erase(helpers.begin() + static_cast<ptrdiff_t>(i));
+                else
+                    ++i;
             }
         }
-        if (pids.empty() || std::chrono::steady_clock::now() >= deadline)
+        if (helpers.empty() || std::chrono::steady_clock::now() >= deadline)
             break;
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
 }
 
-void reap_helper_processes(std::vector<pid_t> pids)
+void reap_helper_processes(std::vector<HelperProcess> helpers)
 {
-    if (pids.empty())
+    if (helpers.empty())
         return;
 
-    // LibWebView closes each helper's connection when the Application is destroyed, and the helpers exit
-    // on their own. The engine loop is no longer running, so reap them here rather than leave zombies.
-    wait_for_helper_exit(pids, std::chrono::milliseconds(2000));
-    for (auto pid : pids)
-        (void)::kill(pid, SIGTERM);
-    wait_for_helper_exit(pids, std::chrono::milliseconds(500));
-    for (auto pid : pids) {
-        (void)::kill(pid, SIGKILL);
-        int status = 0;
-        while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) { }
+    // Helpers normally exit as soon as the Application's IPC connections close. The zygote has no such
+    // close path (its socket is in a function-local static), so give everyone a short grace period and
+    // then terminate what remains. Every wait is non-blocking and bounded by one overall deadline; a
+    // process stuck in an uninterruptible sleep cannot hang the UI thread. Start times guard against
+    // signalling a recycled PID.
+    auto started = std::chrono::steady_clock::now();
+    poll_helper_exits(helpers, started + std::chrono::milliseconds(120));
+    for (auto const& helper : helpers) {
+        if (process_running(helper))
+            (void)::kill(helper.pid, SIGTERM);
     }
+    poll_helper_exits(helpers, started + std::chrono::milliseconds(350));
+    for (auto const& helper : helpers) {
+        if (process_running(helper))
+            (void)::kill(helper.pid, SIGKILL);
+    }
+    poll_helper_exits(helpers, started + std::chrono::milliseconds(500));
+    // Best effort final reap without blocking; read_proc_entry still detects running survivors.
+    for (auto const& helper : helpers)
+        (void)::waitpid(helper.pid, nullptr, WNOHANG);
 }
-
 }
 
 BridgeEngine::BridgeEngine(solene_bridge_options const& options, solene_event_callback callback, void* user_data)
@@ -348,7 +456,7 @@ void BridgeEngine::run()
     m_event_loop = &event_loop;
 
     bool initialized = false;
-    std::vector<pid_t> helper_pids;
+    std::vector<HelperProcess> helper_pids;
     bool smoke_test = m_mode == SOLENE_BRIDGE_MODE_SMOKE_TEST;
     {
         Vector<ByteString> argument_backing;
@@ -427,7 +535,7 @@ void BridgeEngine::run()
 
     // The Application is gone and its helper connections are closed; make sure no helper or the
     // LibWebView zygote (kept in a static after Application teardown) is left behind.
-    append_unique_pids(helper_pids, collect_direct_ladybird_children());
+    append_unique_helpers(helper_pids, collect_ladybird_descendants());
     reap_helper_processes(std::move(helper_pids));
     Core::ThreadEventQueue::destroy_current();
     m_event_loop = nullptr;
@@ -671,7 +779,8 @@ void BridgeEngine::handle_answer_popup(Command const& command)
     m_pending_popups.erase(popup);
 
     if (command.flag == 0) {
-        // Rejecting a pending popup drops its suppressed view and tracked state; no events were emitted for it.
+        // Rejecting a pending popup drops its suppressed view and tracked state; no events were emitted for the
+        // unexposed view ID.
         destroy_view(view_id, false);
         emit_reply(command.request_id, SOLENE_STATUS_OK);
         return;
@@ -702,7 +811,7 @@ bool BridgeEngine::destroy_view(solene_view_id view_id, bool notify_closed, bool
             ++popup;
     }
     for (auto dialog = m_pending_dialogs.begin(); dialog != m_pending_dialogs.end();) {
-        if (dialog->second == view_id)
+        if (dialog->second.view_id == view_id)
             dialog = m_pending_dialogs.erase(dialog);
         else
             ++dialog;
@@ -730,8 +839,11 @@ void BridgeEngine::destroy_all_views(bool notify)
     view_ids.ensure_capacity(m_views.size());
     for (auto const& entry : m_views)
         view_ids.append(entry.first);
-    for (auto view_id : view_ids)
-        destroy_view(view_id, notify);
+    for (auto view_id : view_ids) {
+        auto view = m_views.find(view_id);
+        bool notify_closed = notify && view != m_views.end() && !view->second->is_suppressed();
+        destroy_view(view_id, notify_closed);
+    }
     m_pending_popups.clear();
     m_pending_dialogs.clear();
 }
@@ -739,6 +851,11 @@ void BridgeEngine::destroy_all_views(bool notify)
 String BridgeEngine::create_popup_view(BridgeView& opener, WebView::CanonicalTraversable& traversable,
     bool activate_tab, bool is_popup)
 {
+    // A nested popup from a still-suppressed popup cannot be shown before its
+    // parent is accepted; drop it so no unexposed view or event can leak.
+    if (opener.is_suppressed())
+        return {};
+
     auto id = m_next_view_id++;
     auto view = std::make_unique<BridgeView>(*this, id, opener.device_viewport_size(), opener.device_scale(),
         opener.is_private(), m_theme, true, opener.bridge_id());
@@ -763,6 +880,20 @@ String BridgeEngine::create_popup_view(BridgeView& opener, WebView::CanonicalTra
 
 void BridgeEngine::request_view_close_from_page(solene_view_id view_id)
 {
+    auto view = m_views.find(view_id);
+    if (view == m_views.end())
+        return;
+    if (view->second->is_suppressed()) {
+        // A popup that closes itself before the host answers never becomes an exposed view.
+        for (auto popup = m_pending_popups.begin(); popup != m_pending_popups.end();) {
+            if (popup->second == view_id)
+                popup = m_pending_popups.erase(popup);
+            else
+                ++popup;
+        }
+        destroy_view(view_id, false, false);
+        return;
+    }
     // The page has already closed itself; do not ask it to prepare for a close again.
     destroy_view(view_id, true, false);
 }

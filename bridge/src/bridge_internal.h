@@ -40,6 +40,26 @@ inline solene_str to_c_str(StringView view)
     return { view.characters_without_null_termination(), view.length() };
 }
 
+// Parse well-formed UTF-8 (rejecting malformed bytes and WTF-8 lone surrogates).
+inline Optional<Utf16String> utf8_to_utf16(StringView view)
+{
+    if (view.is_empty())
+        return Utf16String {};
+    return Utf16String::from_well_formed_utf8(view);
+}
+
+struct PendingDialog {
+    solene_view_id view_id { 0 };
+    int32_t type { 0 };
+};
+
+struct QueuedDialog {
+    solene_dialog_id dialog_id { 0 };
+    int32_t type { 0 };
+    ByteString message;
+    ByteString default_text;
+};
+
 enum class CommandKind {
     CreateView,
     CloseView,
@@ -137,6 +157,7 @@ public:
     solene_view_id opener_id() const { return m_opener; }
     Web::DevicePixelSize device_viewport_size() const { return m_viewport_size; }
     double device_scale() const { return m_device_pixel_ratio; }
+    bool is_suppressed() const { return m_suppressed; }
 
 private:
     void install_callbacks();
@@ -196,7 +217,11 @@ private:
     Optional<URL::URL> m_pending_initial_url;
     u64 m_navigation_listener_id { 0 };
     bool m_has_navigation_listener { false };
-    solene_dialog_id m_pending_dialog_id { 0 };
+    Vector<QueuedDialog> m_suppressed_dialogs;
+    Optional<Gfx::Cursor> m_last_cursor;
+    Optional<WebView::ViewImplementation::InputMethodState> m_last_input_method_state;
+    bool m_has_input_method_state { false };
+    Optional<std::string> m_suppressed_clipboard_text;
 };
 
 class BridgeEngine {
@@ -236,6 +261,8 @@ public:
     void emit_clipboard_changed(solene_view_id view_id, StringView text);
     void emit_dialog_requested(solene_dialog_id dialog_id, solene_view_id view_id, int32_t dialog_type,
         StringView message, StringView default_text);
+    solene_dialog_id register_dialog(solene_view_id view_id, int32_t dialog_type);
+    void remove_pending_dialogs_for_view(solene_view_id view_id);
     void handle_set_visible(Command const& command);
     void handle_set_clipboard_text(Command const& command);
     void handle_copy_selection(Command const& command);
@@ -244,7 +271,6 @@ public:
     void handle_answer_dialog(Command const& command);
     std::string const& clipboard_text() const { return m_clipboard_text; }
     void set_clipboard_text(std::string text) { m_clipboard_text = std::move(text); }
-    solene_dialog_id next_dialog_id() { return m_next_dialog_id++; }
 
     String create_popup_view(BridgeView& opener, WebView::CanonicalTraversable& traversable,
         bool activate_tab, bool is_popup);
@@ -299,7 +325,7 @@ private:
     std::unordered_map<solene_view_id, std::unique_ptr<BridgeView>> m_views;
     std::unordered_map<solene_popup_id, solene_view_id> m_pending_popups;
     std::unordered_map<solene_view_id, std::deque<solene_frame_id>> m_outstanding_frames;
-    std::unordered_map<solene_dialog_id, solene_view_id> m_pending_dialogs;
+    std::unordered_map<solene_dialog_id, PendingDialog> m_pending_dialogs;
     std::string m_clipboard_text;
     solene_view_id m_next_view_id { 1 };
     solene_popup_id m_next_popup_id { 1 };

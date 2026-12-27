@@ -42,8 +42,13 @@ from Ladybird.
   reports are never requested by the host. On Linux helpers install
   no_new_privs + Landlock + seccomp (`disable_sandbox = No`). The WebContent
   zygote is left enabled in normal mode; after Application teardown the bridge
-  reaps any remaining direct `ladybird-*` children (including the static
-  zygote) so shutdown leaves no process behind.
+  enumerates remaining descendant `ladybird-*` processes (including the static
+  zygote and renderers it forked) and reaps them with a short bounded
+  SIGTERM/SIGKILL sequence so shutdown leaves no process behind and does not
+  block the UI thread for seconds. Dialog replies validate UTF-8/WTF-8 with
+  `Utf16String::from_well_formed_utf8` and leave the pending dialog open on an
+  invalid reply; the C ABI layout is checked by C++ `static_assert`s as well as
+  the Rust layout test.
 - The single callback runs on the engine thread, so it must be non-blocking and
   must not call shutdown/destroy. Call `solene_bridge_shutdown()` (blocking,
   idempotent) to close views, stop the event loop, destroy the application,
@@ -115,10 +120,10 @@ The test checks:
 - bridge/API version strings, duplicate-engine rejection with valid options,
   and mismatched options API version rejection;
 - unknown view/popup/frame error replies, frame release and release errors;
-- loading `https://example.com`, `https://wikipedia.org` and
-  `https://github.com`, saving a PNG of each CPU frame with `Gfx::PNGWriter`
-  (recording the actual redirected URLs), resizing the Wikipedia view to
-  900x700 and saving that frame;
+- loading `https://example.com`, `https://wikipedia.org`, `https://github.com`
+  and `https://www.youtube.com/`, saving a PNG of each CPU frame with
+  `Gfx::PNGWriter` (recording the actual redirected URLs), resizing the
+  Wikipedia view to 900x700 and saving that frame;
 - closing a view while it loads a local slow HTTP page, verifying the engine
   still answers;
 - `LoadFailed` from a local server that closes without a response (`/fail`);
@@ -126,17 +131,40 @@ The test checks:
   popup cleared), accepting a loaded popup (replayed URL/title/load state), and
   accepting a popup while it is still loading (replayed in-progress state plus
   later title events);
-- shutdown emitting `ViewClosed`, leaving no descendant helper/zygote
-  processes while the test process is still alive, command-after-shutdown
-  returning `CLOSED`, idempotent shutdown, and exit status 0.
+- real-page input: cursor shapes, focus/visibility state, mouse buttons,
+  wheel, keyboard/text input and IME composition state;
+- clipboard round trip with a local page (set clipboard text, paste into a
+  textarea, copy selection publishes `ClipboardChanged`) and error replies;
+- page dialogs with a local page: alert/confirm/prompt payloads, alert ignore
+  of accept flag, prompt accept/cancel, invalid UTF-8 rejection without
+  clearing the pending dialog, reason to reject unknown dialog IDs, suppressed
+  popup dialog/clipboard/copy gating, accepted-popup replay of queued
+  dialog/clipboard/IME state, dropped nested popups, unanswered suppressed
+  popup at shutdown (no unexposed `ViewClosed`), and pending-dialog cleanup when
+  a view closes;
+- outgoing title UTF-8 sanitization for lone surrogates; raw clipboard bytes
+  are converted with replacement-character decoding before reaching the ABI;
+- event-based popup waits for reject/accept/slow states (the suppressed-alert
+  pre-accept negative check allows a short settle so the old leak path runs);
+- a 20-view shutdown set (all views must report `ViewClosed`), shutdown
+  leaving no descendant helper/zygote processes while the test process is
+  still alive, command-after-shutdown returning `CLOSED`, idempotent shutdown,
+  and exit status 0.
 
-It runs in `SOLENE_BRIDGE_MODE_SMOKE_TEST` mode (temporary test profile). The `Crashed` event is
-wired to `on_web_content_crashed` and mapped in Rust, but the smoke test does
-not kill a renderer process, so crash delivery is not covered by this test.
+It runs in `SOLENE_BRIDGE_MODE_SMOKE_TEST` mode (temporary test profile). The
+`Crashed` event is wired to `on_web_content_crashed` and mapped in Rust; the
+live-window gate test kills a real renderer and reloads the crash page.
 `bridge-smoke` can be run twice in a row.
 
-The same trait path is exercised by `real-smoke` (load, CPU frame, resize,
-close while loading, frame release, unknown view error, shutdown):
+The same trait path is exercised by `real-smoke` (load, CPU frame, renderer
+kill/crash/reload, a second renderer killed while an alert is pending with the
+stale dialog answer rejected, resize, close while loading, frame release,
+unknown view error, input focus/key/text, clipboard paste, visibility, prompt
+dialog answer, no-descendant shutdown), and `real-smoke --normal <profile-dir>`
+runs the same checks through the normal persistent-profile host and
+additionally creates 20 loaded tabs before shutdown, asserts the profile
+DB/settings/telemetry files, exact zygote presence, helper NoNewPrivs+Seccomp
+sandboxing, all views closed and zero `ladybird-*` descendants:
 
 ```sh
 env -u DISPLAY -u WAYLAND_DISPLAY ./target/debug/real-smoke

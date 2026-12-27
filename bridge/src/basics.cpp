@@ -5,33 +5,67 @@
 
 namespace solene {
 
-void BridgeView::request_alert(Utf16String const&)
+
+void BridgeView::request_alert(Utf16String const& message)
 {
-    alert_closed();
+    if (m_detached)
+        return;
+    auto message_utf8 = message.to_well_formed_utf8().to_byte_string();
+    auto dialog_id = m_engine.register_dialog(m_bridge_id, SOLENE_DIALOG_ALERT);
+    if (m_suppressed) {
+        m_suppressed_dialogs.append(QueuedDialog { dialog_id, SOLENE_DIALOG_ALERT, message_utf8, {} });
+        return;
+    }
+    m_engine.emit_dialog_requested(dialog_id, m_bridge_id, SOLENE_DIALOG_ALERT, message_utf8.view(), {});
 }
 
-void BridgeView::request_confirm(Utf16String const&)
+void BridgeView::request_confirm(Utf16String const& message)
 {
-    confirm_closed(false);
+    if (m_detached)
+        return;
+    auto message_utf8 = message.to_well_formed_utf8().to_byte_string();
+    auto dialog_id = m_engine.register_dialog(m_bridge_id, SOLENE_DIALOG_CONFIRM);
+    if (m_suppressed) {
+        m_suppressed_dialogs.append(QueuedDialog { dialog_id, SOLENE_DIALOG_CONFIRM, message_utf8, {} });
+        return;
+    }
+    m_engine.emit_dialog_requested(dialog_id, m_bridge_id, SOLENE_DIALOG_CONFIRM, message_utf8.view(), {});
 }
 
-void BridgeView::request_prompt(Utf16String const&, Utf16String const&)
+void BridgeView::request_prompt(Utf16String const& message, Utf16String const& default_text)
 {
-    prompt_closed({});
+    if (m_detached)
+        return;
+    auto message_utf8 = message.to_well_formed_utf8().to_byte_string();
+    auto default_utf8 = default_text.to_well_formed_utf8().to_byte_string();
+    auto dialog_id = m_engine.register_dialog(m_bridge_id, SOLENE_DIALOG_PROMPT);
+    if (m_suppressed) {
+        m_suppressed_dialogs.append(QueuedDialog { dialog_id, SOLENE_DIALOG_PROMPT, message_utf8, default_utf8 });
+        return;
+    }
+    m_engine.emit_dialog_requested(dialog_id, m_bridge_id, SOLENE_DIALOG_PROMPT, message_utf8.view(),
+        default_utf8.view());
 }
 
 void BridgeView::request_set_prompt_text(Utf16String const&)
 {
+    // Only WebDriver changes an open prompt's text (via did_request_set_prompt_text).
+    // The C ABI v2 has no event for updating a prompt in place, so ignore it safely.
 }
 
 void BridgeView::detach_basics()
 {
-    m_pending_dialog_id = 0;
+    m_engine.remove_pending_dialogs_for_view(m_bridge_id);
 }
 
 Web::Clipboard::SystemClipboardItem BridgeView::clipboard_item() const
 {
-    return {};
+    Web::Clipboard::SystemClipboardItem item;
+    auto const& text = m_engine.clipboard_text();
+    item.system_clipboard_representations.empend(
+        "text/plain"_string,
+        ByteString { text.data(), text.size() });
+    return item;
 }
 
 void BridgeView::read_clipboard_item(Function<void(Web::Clipboard::SystemClipboardItem)> on_read) const
@@ -39,8 +73,47 @@ void BridgeView::read_clipboard_item(Function<void(Web::Clipboard::SystemClipboa
     on_read(clipboard_item());
 }
 
-void BridgeView::insert_clipboard_item(Web::Clipboard::SystemClipboardItem)
+void BridgeView::insert_clipboard_item(Web::Clipboard::SystemClipboardItem item)
 {
+    if (m_detached)
+        return;
+
+    Optional<ByteString> plain_text;
+    Optional<ByteString> fallback_text;
+    for (auto const& representation : item.system_clipboard_representations) {
+        auto const* data = representation.data.get_pointer<ByteString>();
+        if (!data)
+            continue;
+        if (representation.name == "text/plain"sv) {
+            plain_text = *data;
+            break;
+        }
+        if (!fallback_text.has_value() && representation.name.bytes_as_string_view().starts_with("text/"sv))
+            fallback_text = *data;
+    }
+
+    auto chosen = plain_text.has_value() ? plain_text : fallback_text;
+    if (!chosen.has_value())
+        return;
+
+    // Clipboard payloads are raw bytes on the page side; convert to well-formed
+    // UTF-8 before exposing them through the C ABI string contract.
+    auto well_formed = String::from_utf8_with_replacement_character(StringView { chosen->characters(), chosen->length() });
+    auto utf8 = well_formed.to_byte_string();
+    std::string text { utf8.characters(), utf8.length() };
+
+    if (!should_emit()) {
+        // A suppressed popup has not been exposed to the host yet; queue its
+        // latest clipboard write and replay it only if the host accepts.
+        if (m_suppressed)
+            m_suppressed_clipboard_text = std::move(text);
+        return;
+    }
+
+    // Keep the application-wide clipboard in step for code paths that read it directly.
+    WebView::ViewImplementation::insert_clipboard_item(move(item));
+    m_engine.set_clipboard_text(text);
+    m_engine.emit_clipboard_changed(m_bridge_id, StringView { text.data(), text.size() });
 }
 
 void BridgeEngine::emit_clipboard_changed(solene_view_id view_id, StringView text)
@@ -65,6 +138,23 @@ void BridgeEngine::emit_dialog_requested(solene_dialog_id dialog_id, solene_view
     emit(event);
 }
 
+solene_dialog_id BridgeEngine::register_dialog(solene_view_id view_id, int32_t dialog_type)
+{
+    auto dialog_id = m_next_dialog_id++;
+    m_pending_dialogs.emplace(dialog_id, PendingDialog { view_id, dialog_type });
+    return dialog_id;
+}
+
+void BridgeEngine::remove_pending_dialogs_for_view(solene_view_id view_id)
+{
+    for (auto it = m_pending_dialogs.begin(); it != m_pending_dialogs.end();) {
+        if (it->second.view_id == view_id)
+            it = m_pending_dialogs.erase(it);
+        else
+            ++it;
+    }
+}
+
 void BridgeEngine::handle_set_visible(Command const& command)
 {
     auto* view = m_views.contains(command.view_id) ? m_views.at(command.view_id).get() : nullptr;
@@ -76,6 +166,8 @@ void BridgeEngine::handle_set_visible(Command const& command)
     view->set_system_visibility_state(visible ? Web::HTML::VisibilityState::Visible : Web::HTML::VisibilityState::Hidden);
     view->set_current_tab_of_window(visible);
     view->set_accepts_input(visible);
+    if (!visible)
+        view->set_has_system_focus(false);
     emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
 }
 
@@ -120,7 +212,49 @@ void BridgeEngine::handle_paste_from_clipboard(Command const& command)
 
 void BridgeEngine::handle_answer_dialog(Command const& command)
 {
-    (void)command;
+    auto pending = m_pending_dialogs.find(command.dialog_id);
+    if (pending == m_pending_dialogs.end()) {
+        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, 0, 0, "unknown dialog"sv);
+        return;
+    }
+    auto info = pending->second;
+    auto view_iterator = m_views.find(info.view_id);
+    if (view_iterator == m_views.end()) {
+        m_pending_dialogs.erase(pending);
+        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, info.view_id, 0, "unknown view"sv);
+        return;
+    }
+    auto* view = view_iterator->second.get();
+    Optional<Utf16String> prompt_text;
+    if (info.type == SOLENE_DIALOG_PROMPT && command.flag != 0) {
+        auto parsed = utf8_to_utf16(StringView { command.text.data(), command.text.size() });
+        if (!parsed.has_value()) {
+            // Keep the pending dialog so the host can retry with valid UTF-8.
+            emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, info.view_id, 0, "invalid UTF-8 text"sv);
+            return;
+        }
+        prompt_text = parsed.release_value();
+    }
+    m_pending_dialogs.erase(pending);
+
+    switch (info.type) {
+    case SOLENE_DIALOG_ALERT:
+        view->alert_closed();
+        break;
+    case SOLENE_DIALOG_CONFIRM:
+        view->confirm_closed(command.flag != 0);
+        break;
+    case SOLENE_DIALOG_PROMPT:
+        if (command.flag != 0)
+            view->prompt_closed(prompt_text.release_value());
+        else
+            view->prompt_closed({});
+        break;
+    default:
+        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, info.view_id, 0, "unknown dialog"sv);
+        return;
+    }
+    emit_reply(command.request_id, SOLENE_STATUS_OK, info.view_id);
 }
 
 }

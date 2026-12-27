@@ -32,6 +32,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -61,6 +62,21 @@ struct FrameCopy {
     std::vector<uint8_t> pixels;
 };
 
+struct InputMethodStateInfo {
+    bool enabled { false };
+    bool sensitive { false };
+    int32_t cursor_position { 0 };
+    int32_t anchor_position { 0 };
+    std::string text_before_cursor;
+    std::string text_after_cursor;
+    bool has_caret_rect { false };
+    float caret_x { 0.0f };
+    float caret_y { 0.0f };
+    float caret_width { 0.0f };
+    float caret_height { 0.0f };
+    int32_t input_mode { SOLENE_INPUT_MODE_TEXT };
+};
+
 struct ViewState {
     solene_view_id id { 0 };
     bool closed { false };
@@ -81,6 +97,10 @@ struct ViewState {
     size_t progress_events { 0 };
     size_t frame_count { 0 };
     size_t frame_count_at_load_finish { 0 };
+    bool cursor_seen { false };
+    int32_t cursor { SOLENE_CURSOR_ARROW };
+    size_t input_method_state_count { 0 };
+    InputMethodStateInfo input_method_state;
     FrameCopy latest_frame;
 };
 
@@ -90,12 +110,29 @@ struct PopupRequest {
     std::string url;
 };
 
+struct DialogRequest {
+    solene_dialog_id dialog_id { 0 };
+    solene_view_id view_id { 0 };
+    int32_t type { 0 };
+    std::string message;
+    std::string default_text;
+};
+
+struct ClipboardChangeEvent {
+    solene_view_id view_id { 0 };
+    std::string text;
+};
+
 struct TestState {
     std::mutex mutex;
     std::condition_variable condition;
     std::map<solene_request_id, ReplyInfo> replies;
     std::map<solene_view_id, ViewState> views;
     std::vector<PopupRequest> popups;
+    std::vector<DialogRequest> dialogs;
+    std::vector<ClipboardChangeEvent> clipboard_events;
+    std::set<solene_view_id> exposed_views;
+    size_t unexpected_view_events { 0 };
     std::vector<std::string> titles;
     std::vector<std::string> finished_urls;
 };
@@ -112,6 +149,10 @@ void event_callback(void* user_data, solene_event const* event)
     auto& state = *static_cast<TestState*>(user_data);
     {
         std::lock_guard lock(state.mutex);
+        auto note_view = [&](solene_view_id view_id) {
+            if (!state.exposed_views.contains(view_id))
+                ++state.unexpected_view_events;
+        };
         switch (event->type) {
         case SOLENE_EVENT_REPLY: {
             auto const& reply = event->u.reply;
@@ -122,6 +163,7 @@ void event_callback(void* user_data, solene_event const* event)
             info.message = copy_str(reply.message);
             state.replies[reply.request_id] = std::move(info);
             if (reply.created_view_id != 0) {
+                state.exposed_views.insert(reply.created_view_id);
                 auto& view = state.views[reply.created_view_id];
                 view.id = reply.created_view_id;
             }
@@ -129,6 +171,7 @@ void event_callback(void* user_data, solene_event const* event)
         }
         case SOLENE_EVENT_LOAD_STARTED: {
             auto const& payload = event->u.load_started;
+            note_view(payload.view_id);
             auto& view = state.views[payload.view_id];
             view.id = payload.view_id;
             view.started = true;
@@ -139,6 +182,7 @@ void event_callback(void* user_data, solene_event const* event)
         }
         case SOLENE_EVENT_URL_CHANGED: {
             auto const& payload = event->u.url_changed;
+            note_view(payload.view_id);
             auto& view = state.views[payload.view_id];
             view.id = payload.view_id;
             view.current_url = copy_str(payload.url);
@@ -146,6 +190,7 @@ void event_callback(void* user_data, solene_event const* event)
         }
         case SOLENE_EVENT_TITLE_CHANGED: {
             auto const& payload = event->u.title_changed;
+            note_view(payload.view_id);
             auto& view = state.views[payload.view_id];
             view.id = payload.view_id;
             view.title = copy_str(payload.title);
@@ -154,6 +199,7 @@ void event_callback(void* user_data, solene_event const* event)
         }
         case SOLENE_EVENT_HISTORY_CHANGED: {
             auto const& payload = event->u.history_changed;
+            note_view(payload.view_id);
             auto& view = state.views[payload.view_id];
             view.id = payload.view_id;
             view.history_seen = true;
@@ -163,6 +209,7 @@ void event_callback(void* user_data, solene_event const* event)
         }
         case SOLENE_EVENT_LOAD_PROGRESS: {
             auto const& payload = event->u.load_progress;
+            note_view(payload.view_id);
             auto& view = state.views[payload.view_id];
             view.id = payload.view_id;
             ++view.progress_events;
@@ -170,6 +217,7 @@ void event_callback(void* user_data, solene_event const* event)
         }
         case SOLENE_EVENT_LOAD_FINISHED: {
             auto const& payload = event->u.load_finished;
+            note_view(payload.view_id);
             auto& view = state.views[payload.view_id];
             view.id = payload.view_id;
             view.loading = false;
@@ -181,6 +229,7 @@ void event_callback(void* user_data, solene_event const* event)
         }
         case SOLENE_EVENT_LOAD_FAILED: {
             auto const& payload = event->u.load_failed;
+            note_view(payload.view_id);
             auto& view = state.views[payload.view_id];
             view.id = payload.view_id;
             view.loading = false;
@@ -191,6 +240,7 @@ void event_callback(void* user_data, solene_event const* event)
         }
         case SOLENE_EVENT_FRAME_READY: {
             auto const& payload = event->u.frame_ready;
+            note_view(payload.view_id);
             auto& view = state.views[payload.view_id];
             view.id = payload.view_id;
             ++view.frame_count;
@@ -210,6 +260,7 @@ void event_callback(void* user_data, solene_event const* event)
         }
         case SOLENE_EVENT_CRASHED: {
             auto const& payload = event->u.crashed;
+            note_view(payload.view_id);
             auto& view = state.views[payload.view_id];
             view.id = payload.view_id;
             view.crashed = true;
@@ -218,15 +269,66 @@ void event_callback(void* user_data, solene_event const* event)
         }
         case SOLENE_EVENT_POPUP_REQUESTED: {
             auto const& payload = event->u.popup_requested;
+            if (payload.opener != 0)
+                note_view(payload.opener);
             state.popups.push_back({ payload.popup_id, payload.opener, copy_str(payload.url) });
             break;
         }
         case SOLENE_EVENT_VIEW_CLOSED: {
             auto const& payload = event->u.view_closed;
+            note_view(payload.view_id);
             auto& view = state.views[payload.view_id];
             view.id = payload.view_id;
             view.closed = true;
             view.loading = false;
+            break;
+        }
+        case SOLENE_EVENT_CURSOR_CHANGED: {
+            auto const& payload = event->u.cursor_changed;
+            note_view(payload.view_id);
+            auto& view = state.views[payload.view_id];
+            view.id = payload.view_id;
+            view.cursor_seen = true;
+            view.cursor = payload.cursor;
+            break;
+        }
+        case SOLENE_EVENT_DIALOG_REQUESTED: {
+            auto const& payload = event->u.dialog_requested;
+            note_view(payload.view_id);
+            state.dialogs.push_back({
+                payload.dialog_id,
+                payload.view_id,
+                payload.type,
+                copy_str(payload.message),
+                copy_str(payload.default_text),
+            });
+            break;
+        }
+        case SOLENE_EVENT_CLIPBOARD_CHANGED: {
+            auto const& payload = event->u.clipboard_changed;
+            note_view(payload.view_id);
+            state.clipboard_events.push_back({ payload.view_id, copy_str(payload.text) });
+            break;
+        }
+        case SOLENE_EVENT_INPUT_METHOD_STATE: {
+            auto const& payload = event->u.input_method_state;
+            note_view(payload.view_id);
+            auto& view = state.views[payload.view_id];
+            view.id = payload.view_id;
+            ++view.input_method_state_count;
+            auto& ime = view.input_method_state;
+            ime.enabled = payload.enabled != 0;
+            ime.sensitive = payload.sensitive != 0;
+            ime.cursor_position = payload.cursor_position;
+            ime.anchor_position = payload.anchor_position;
+            ime.text_before_cursor = copy_str(payload.text_before_cursor);
+            ime.text_after_cursor = copy_str(payload.text_after_cursor);
+            ime.has_caret_rect = payload.has_caret_rect != 0;
+            ime.caret_x = payload.caret_x;
+            ime.caret_y = payload.caret_y;
+            ime.caret_width = payload.caret_width;
+            ime.caret_height = payload.caret_height;
+            ime.input_mode = payload.input_mode;
             break;
         }
         default:
@@ -292,6 +394,50 @@ std::optional<PopupRequest> popup_at(TestState& state, size_t index)
     return state.popups[index];
 }
 
+bool wait_dialog_count(TestState& state, size_t count, std::chrono::milliseconds timeout = 30000ms)
+{
+    std::unique_lock lock(state.mutex);
+    return state.condition.wait_for(lock, timeout, [&] {
+        return state.dialogs.size() >= count;
+    });
+}
+
+size_t dialog_count(TestState& state)
+{
+    std::lock_guard lock(state.mutex);
+    return state.dialogs.size();
+}
+
+std::optional<DialogRequest> dialog_at(TestState& state, size_t index)
+{
+    std::lock_guard lock(state.mutex);
+    if (index >= state.dialogs.size())
+        return {};
+    return state.dialogs[index];
+}
+
+bool wait_clipboard_event_count(TestState& state, size_t count, std::chrono::milliseconds timeout = 30000ms)
+{
+    std::unique_lock lock(state.mutex);
+    return state.condition.wait_for(lock, timeout, [&] {
+        return state.clipboard_events.size() >= count;
+    });
+}
+
+size_t clipboard_event_count(TestState& state)
+{
+    std::lock_guard lock(state.mutex);
+    return state.clipboard_events.size();
+}
+
+std::optional<ClipboardChangeEvent> clipboard_event_at(TestState& state, size_t index)
+{
+    std::lock_guard lock(state.mutex);
+    if (index >= state.clipboard_events.size())
+        return {};
+    return state.clipboard_events[index];
+}
+
 std::string describe_view(TestState& state, solene_view_id view_id)
 {
     std::lock_guard lock(state.mutex);
@@ -319,6 +465,17 @@ std::string describe_view(TestState& state, solene_view_id view_id)
         text += " failure=" + view.failure;
     if (view.latest_frame.width != 0)
         text += " frame=" + std::to_string(view.latest_frame.width) + "x" + std::to_string(view.latest_frame.height);
+    if (view.cursor_seen)
+        text += " cursor=" + std::to_string(view.cursor);
+    if (view.input_method_state_count != 0) {
+        auto const& ime = view.input_method_state;
+        text += " ime=" + std::to_string(view.input_method_state_count);
+        text += " enabled=" + std::to_string(ime.enabled);
+        text += " mode=" + std::to_string(ime.input_mode);
+        text += " cursor_pos=" + std::to_string(ime.cursor_position);
+        text += " before=" + ime.text_before_cursor;
+        text += " after=" + ime.text_after_cursor;
+    }
     return text;
 }
 
@@ -491,6 +648,66 @@ public:
     uint16_t port() const { return m_port; }
     std::string url(std::string const& path) const { return "http://127.0.0.1:" + std::to_string(m_port) + path; }
 
+    size_t request_count(std::string const& path) const
+    {
+        std::lock_guard lock(m_activity_mutex);
+        auto it = m_activity.find(path);
+        return it == m_activity.end() ? 0 : it->second.requests;
+    }
+
+    size_t response_started_count(std::string const& path) const
+    {
+        std::lock_guard lock(m_activity_mutex);
+        auto it = m_activity.find(path);
+        return it == m_activity.end() ? 0 : it->second.responses_started;
+    }
+
+    size_t response_complete_count(std::string const& path) const
+    {
+        std::lock_guard lock(m_activity_mutex);
+        auto it = m_activity.find(path);
+        return it == m_activity.end() ? 0 : it->second.responses_completed;
+    }
+
+    size_t chunk_count(std::string const& path) const
+    {
+        std::lock_guard lock(m_activity_mutex);
+        auto it = m_activity.find(path);
+        return it == m_activity.end() ? 0 : it->second.chunks_sent;
+    }
+
+    bool wait_for_request_count(std::string const& path, size_t count,
+        std::chrono::milliseconds timeout = 30000ms)
+    {
+        return wait_for_activity(path, timeout, [count](Activity const& activity) {
+            return activity.requests >= count;
+        });
+    }
+
+    bool wait_for_response_started_count(std::string const& path, size_t count,
+        std::chrono::milliseconds timeout = 30000ms)
+    {
+        return wait_for_activity(path, timeout, [count](Activity const& activity) {
+            return activity.responses_started >= count;
+        });
+    }
+
+    bool wait_for_response_complete_count(std::string const& path, size_t count,
+        std::chrono::milliseconds timeout = 30000ms)
+    {
+        return wait_for_activity(path, timeout, [count](Activity const& activity) {
+            return activity.responses_completed >= count;
+        });
+    }
+
+    bool wait_for_chunk_count(std::string const& path, size_t count,
+        std::chrono::milliseconds timeout = 30000ms)
+    {
+        return wait_for_activity(path, timeout, [count](Activity const& activity) {
+            return activity.chunks_sent >= count;
+        });
+    }
+
     void stop()
     {
         m_stop.store(true);
@@ -511,6 +728,59 @@ public:
     }
 
 private:
+    struct Activity {
+        size_t requests { 0 };
+        size_t responses_started { 0 };
+        size_t responses_completed { 0 };
+        size_t chunks_sent { 0 };
+    };
+
+    template<typename Predicate>
+    bool wait_for_activity(std::string const& path, std::chrono::milliseconds timeout, Predicate predicate)
+    {
+        std::unique_lock lock(m_activity_mutex);
+        return m_activity_condition.wait_for(lock, timeout, [&] {
+            auto it = m_activity.find(path);
+            return it != m_activity.end() && predicate(it->second);
+        });
+    }
+
+    void record_request(std::string const& path)
+    {
+        {
+            std::lock_guard lock(m_activity_mutex);
+            ++m_activity[path].requests;
+        }
+        m_activity_condition.notify_all();
+    }
+
+    void record_response_started(std::string const& path)
+    {
+        {
+            std::lock_guard lock(m_activity_mutex);
+            ++m_activity[path].responses_started;
+        }
+        m_activity_condition.notify_all();
+    }
+
+    void record_response_completed(std::string const& path)
+    {
+        {
+            std::lock_guard lock(m_activity_mutex);
+            ++m_activity[path].responses_completed;
+        }
+        m_activity_condition.notify_all();
+    }
+
+    void record_chunk_sent(std::string const& path)
+    {
+        {
+            std::lock_guard lock(m_activity_mutex);
+            ++m_activity[path].chunks_sent;
+        }
+        m_activity_condition.notify_all();
+    }
+
     void accept_loop()
     {
         while (!m_stop.load()) {
@@ -552,17 +822,22 @@ private:
         return true;
     }
 
-    bool send_html(int client_fd, std::string const& html)
+    bool send_html(std::string const& path, int client_fd, std::string const& html)
     {
         std::string response = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: "
             + std::to_string(html.size()) + "\r\nConnection: close\r\n\r\n" + html;
-        return send_all(client_fd, response);
+        if (!send_all(client_fd, response))
+            return false;
+        record_response_started(path);
+        record_response_completed(path);
+        return true;
     }
 
-    bool serve_chunked(int client_fd, std::string const& first_chunk, std::string const& repeating_chunk)
+    bool serve_chunked(std::string const& path, int client_fd, std::string const& first_chunk, std::string const& repeating_chunk)
     {
         if (!send_all(client_fd, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"))
             return false;
+        record_response_started(path);
         bool first = true;
         while (!m_stop.load()) {
             std::string const& chunk = first ? first_chunk : repeating_chunk;
@@ -575,6 +850,7 @@ private:
                 return false;
             if (!send_all(client_fd, "\r\n"))
                 return false;
+            record_chunk_sent(path);
             std::this_thread::sleep_for(50ms);
         }
         return false;
@@ -608,32 +884,223 @@ private:
         if (auto query = path.find('?'); query != std::string::npos)
             path.resize(query);
 
+        record_request(path);
+
         if (path == "/fail") {
             // Close without a response so the navigation produces the SDK error page.
             return;
         }
         if (path == "/slow") {
-            (void)serve_chunked(client_fd, "<title>Slow Page</title><p>still loading</p>\n", "<p>more</p>\n");
+            (void)serve_chunked(path, client_fd, "<title>Slow Page</title><p>still loading</p>\n", "<p>more</p>\n");
+            return;
+        }
+        if (path == "/popup-copy-failed") {
+            (void)send_html(path, client_fd, "ok");
+            return;
+        }
+        if (path == "/popup-dialog.html") {
+            (void)send_html(path, client_fd,
+                "<!DOCTYPE html><title>Popup Dialog</title><body><script>"
+                "var copied = false;"
+                "try {"
+                "  if (window.internals) internals.dispatchUserActivatedEvent(document.body, new Event('mousedown'));"
+                "  var ta = document.createElement('textarea');"
+                "  ta.value = 'hidden popup clipboard';"
+                "  document.body.appendChild(ta);"
+                "  ta.focus(); ta.select();"
+                "  copied = document.execCommand('copy');"
+                "  document.body.removeChild(ta);"
+                "} catch (e) {}"
+                "var x = new XMLHttpRequest();"
+                "x.open('GET', copied ? '/popup-dialog-before-alert' : '/popup-copy-failed', false);"
+                "x.send();"
+                "alert('hidden popup alert');"
+                "</script></body>");
+            return;
+        }
+        if (path == "/popup-dialog-before-alert") {
+            (void)send_html(path, client_fd, "ok");
+            return;
+        }
+        if (path == "/popup-queued.html") {
+            (void)send_html(path, client_fd,
+                "<!DOCTYPE html><title>Queued Popup</title><body><input id=\"field\" autofocus><script>"
+                "var copied = false;"
+                "try {"
+                "  if (window.internals) internals.dispatchUserActivatedEvent(document.body, new Event('mousedown'));"
+                "  var ta = document.createElement('textarea');"
+                "  ta.value = 'queued popup clipboard';"
+                "  document.body.appendChild(ta);"
+                "  ta.focus(); ta.select();"
+                "  copied = document.execCommand('copy');"
+                "  document.body.removeChild(ta);"
+                "} catch (e) {}"
+                "document.getElementById('field').focus();"
+                "var x = new XMLHttpRequest();"
+                "x.open('GET', copied ? '/popup-queued-ready' : '/popup-copy-failed', false);"
+                "x.send();"
+                "document.getElementById('field').focus();"
+                "alert('queued popup alert');"
+                "</script></body>");
+            return;
+        }
+        if (path == "/popup-queued-ready") {
+            (void)send_html(path, client_fd, "ok");
+            return;
+        }
+        if (path == "/popup-queued-opener.html") {
+            (void)send_html(path, client_fd,
+                "<!DOCTYPE html><title>Queued Popup Opener</title><script>window.open('/popup-queued.html');</script>");
+            return;
+        }
+        if (path == "/popup-nested-outer.html") {
+            (void)send_html(path, client_fd,
+                "<!DOCTYPE html><title>Nested Outer</title><script>"
+                "window.open('/popup-dialog.html');"
+                "var x = new XMLHttpRequest();"
+                "x.open('GET', '/popup-nested-after', false); x.send();"
+                "</script>");
+            return;
+        }
+        if (path == "/popup-nested-opener.html") {
+            (void)send_html(path, client_fd,
+                "<!DOCTYPE html><title>Nested Opener</title><script>window.open('/popup-nested-outer.html');</script>");
+            return;
+        }
+        if (path == "/popup-nested-after") {
+            (void)send_html(path, client_fd, "ok");
+            return;
+        }
+        if (path == "/popup-dialog-opener.html") {
+            (void)send_html(path, client_fd,
+                "<!DOCTYPE html><title>Popup Dialog Opener</title><script>window.open('/popup-dialog.html');</script>");
+            return;
+        }
+        if (path == "/popup-self-close.html") {
+            (void)send_html(path, client_fd,
+                "<!DOCTYPE html><title>Popup Self Close</title><script>"
+                "window.close();"
+                "try { var x = new XMLHttpRequest();"
+                "x.open('GET', '/popup-self-close-ping', false); x.send(); } catch (e) {}"
+                "</script>");
+            return;
+        }
+        if (path == "/popup-self-close-ping") {
+            (void)send_html(path, client_fd, "ok");
+            return;
+        }
+        if (path == "/popup-self-close-opener.html") {
+            (void)send_html(path, client_fd,
+                "<!DOCTYPE html><title>Popup Self Close Opener</title><script>window.open('/popup-self-close.html');</script>");
+            return;
+        }
+        if (path == "/dialog-alert-only.html") {
+            (void)send_html(path, client_fd,
+                "<!DOCTYPE html><title>Alert Only</title><script>alert('pending close alert');</script>");
+            return;
+        }
+        if (path == "/tab.html") {
+            (void)send_html(path, client_fd, "<!DOCTYPE html><title>Tab Page</title><p>tab</p>");
+            return;
+        }
+        if (path == "/wtf8.html") {
+            (void)send_html(path, client_fd,
+                "<!DOCTYPE html><title>WTF-8 Probe</title><script>document.title = '\\uD800';</script>");
             return;
         }
         if (path == "/popup-slow") {
-            (void)serve_chunked(client_fd, "<title>Popup Slow</title><p>still loading</p>\n", "<p>more</p>\n");
+            (void)serve_chunked(path, client_fd, "<title>Popup Slow</title><p>still loading</p>\n", "<p>more</p>\n");
+            return;
+        }
+        if (path == "/popup-page-loaded") {
+            (void)send_html(path, client_fd, "ok");
             return;
         }
         if (path == "/popup-page.html") {
-            (void)send_html(client_fd, "<!DOCTYPE html><title>Popup Page</title><p>popup content</p>");
+            (void)send_html(path, client_fd,
+                "<!DOCTYPE html><title>Popup Page</title><p>popup content</p>"
+                "<script>"
+                "window.addEventListener('load', () => {"
+                "  fetch('/popup-page-loaded').then(() => {"
+                "    if (window.opener) window.opener.document.title = 'Popup Finished';"
+                "  });"
+                "});"
+                "</script>");
             return;
         }
         if (path == "/opener-loaded.html") {
-            (void)send_html(client_fd, "<!DOCTYPE html><title>Popup Opener Loaded</title><script>window.open('/popup-page.html');</script>");
+            (void)send_html(path, client_fd, "<!DOCTYPE html><title>Popup Opener Loaded</title><script>window.open('/popup-page.html');</script>");
             return;
         }
         if (path == "/opener-slow.html") {
-            (void)send_html(client_fd, "<!DOCTYPE html><title>Popup Opener Slow</title><script>window.open('/popup-slow');</script>");
+            (void)send_html(path, client_fd, "<!DOCTYPE html><title>Popup Opener Slow</title><script>window.open('/popup-slow');</script>");
+            return;
+        }
+        if (path == "/clipboard.html") {
+            (void)send_html(path, client_fd,
+                "<!DOCTYPE html><title>Clipboard Page</title>"
+                "<style>html,body{margin:0;padding:0}#ta{position:fixed;left:0;top:0;width:220px;height:60px;"
+                "box-sizing:border-box;border:0;margin:0;padding:2px;font:16px monospace}</style>"
+                "<textarea id=\"ta\"></textarea>"
+                "<script>"
+                "const ta = document.getElementById('ta');"
+                "ta.addEventListener('input', () => { ta.select(); document.title = 'value:' + ta.value; });"
+                "</script>");
+            return;
+        }
+        if (path == "/dialogs.html") {
+            (void)send_html(path, client_fd,
+                "<!DOCTYPE html><title>Dialogs Page</title><script>"
+                "alert('hello alert');"
+                "const ok = confirm('are you sure?');"
+                "const name = prompt('your name?', 'Ada');"
+                "document.title = 'dialogs:' + ok + ':' + (name === null ? 'none' : name);"
+                "</script>");
+            return;
+        }
+        if (path == "/dialogs-cancel.html") {
+            (void)send_html(path, client_fd,
+                "<!DOCTYPE html><title>Dialogs Cancel Page</title><script>"
+                "const ok = confirm('continue?');"
+                "const name = prompt('your name?', 'Ada');"
+                "document.title = 'dialogs-cancel:' + ok + ':' + (name === null ? 'none' : name);"
+                "</script>");
+            return;
+        }
+        if (path == "/input-page.html") {
+            (void)send_html(path, client_fd,
+                "<!DOCTYPE html><title>Input Page</title>"
+                "<style>"
+                "html,body{margin:0;padding:0;overflow:hidden}"
+                "#link{position:fixed;left:0;top:0;width:120px;height:50px;display:block;cursor:pointer;background:#ddd}"
+                "#field{position:fixed;left:0;top:60px;width:200px;height:30px;box-sizing:border-box;border:0;padding:0 2px;margin:0;font:16px monospace}"
+                "#scroll{position:fixed;left:0;top:100px;width:200px;height:50px;overflow:auto}"
+                "#scroll div{height:1000px}"
+                "</style>"
+                "<a id=\"link\" href=\"https://example.com/\">link</a>"
+                "<input id=\"field\" value=\"ab\" inputmode=\"tel\">"
+                "<div id=\"scroll\"><div>scroll</div></div>"
+                "<script>"
+                "const field = document.getElementById('field');"
+                "window.__lastFocus = 'none';"
+                "function updateStateTitle() { document.title = 'state:' + window.__lastFocus + ':' + document.visibilityState + ':' + field.value; }"
+                "window.addEventListener('focus', () => { window.__lastFocus = 'focus'; updateStateTitle(); });"
+                "window.addEventListener('blur', () => { window.__lastFocus = 'blur'; updateStateTitle(); });"
+                "document.addEventListener('visibilitychange', updateStateTitle);"
+                "window.__lastPointerType = 'mouse';"
+                "document.addEventListener('pointerdown', (e) => { window.__lastPointerType = e.pointerType; document.title = 'pointerdown:' + e.pointerType; });"
+                "document.addEventListener('pointerup', (e) => { window.__lastPointerType = e.pointerType; document.title = 'pointerup:' + e.pointerType; });"
+                "document.addEventListener('mousemove', (e) => { if (window.__lastPointerType === 'mouse') document.title = 'mousemove:' + e.buttons; });"
+                "document.addEventListener('mousedown', (e) => { if (window.__lastPointerType === 'mouse') document.title = 'mousedown:' + e.button + ':' + e.buttons; });"
+                "document.addEventListener('mouseup', (e) => { if (window.__lastPointerType === 'mouse') document.title = 'mouseup:' + e.button + ':' + e.buttons; });"
+                "document.getElementById('scroll').addEventListener('wheel', (e) => {"
+                "  document.title = 'wheel:' + Math.round(e.deltaY);"
+                "});"
+                "</script>");
             return;
         }
 
-        (void)send_html(client_fd, "<!DOCTYPE html><title>Not Found</title><p>not found</p>");
+        (void)send_html(path, client_fd, "<!DOCTYPE html><title>Not Found</title><p>not found</p>");
     }
 
     int m_listen_fd { -1 };
@@ -643,6 +1110,9 @@ private:
     std::mutex m_client_mutex;
     std::vector<int> m_client_fds;
     std::vector<std::thread> m_workers;
+    mutable std::mutex m_activity_mutex;
+    std::condition_variable m_activity_condition;
+    std::map<std::string, Activity> m_activity;
 };
 
 struct PageSpec {
@@ -687,6 +1157,15 @@ bool close_view_and_wait(solene_bridge* bridge, TestState& state, solene_view_id
 
 bool run_tests(solene_bridge* bridge, TestState& state, std::string const& output_dir)
 {
+    auto expect_send_reply = [&](solene_request_id request_id, solene_status sync_status,
+                                 solene_status expected_status, solene_view_id view_id,
+                                 std::string const& label) {
+        if (sync_status != SOLENE_STATUS_OK)
+            return fail(label + ": command returned " + std::to_string(sync_status));
+        ReplyInfo reply;
+        return expect_reply(state, request_id, expected_status, view_id, reply, label);
+    };
+
     // Unknown view, unknown popup and unknown frame failures are delivered as error replies.
     {
         auto request_id = next_request_id();
@@ -716,10 +1195,113 @@ bool run_tests(solene_bridge* bridge, TestState& state, std::string const& outpu
             return false;
     }
 
+    // Input commands for an unknown view also answer with an async INVALID_VIEW reply.
+    {
+        solene_view_id missing_view = 777777;
+
+        solene_mouse_event mouse_move {};
+        mouse_move.view_id = missing_view;
+        mouse_move.type = SOLENE_MOUSE_EVENT_MOVE;
+        mouse_move.x = 10.0f;
+        mouse_move.y = 10.0f;
+        auto request_id = next_request_id();
+        auto status = solene_bridge_send_mouse_event(bridge, request_id, &mouse_move);
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_INVALID_VIEW, missing_view, "mouse move to unknown view"))
+            return false;
+
+        solene_mouse_event mouse_down = mouse_move;
+        mouse_down.type = SOLENE_MOUSE_EVENT_DOWN;
+        mouse_down.button = SOLENE_MOUSE_BUTTON_PRIMARY;
+        mouse_down.buttons = SOLENE_MOUSE_BUTTON_PRIMARY;
+        mouse_down.click_count = 1;
+        request_id = next_request_id();
+        status = solene_bridge_send_mouse_event(bridge, request_id, &mouse_down);
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_INVALID_VIEW, missing_view, "mouse down to unknown view"))
+            return false;
+
+        solene_mouse_event mouse_up = mouse_down;
+        mouse_up.type = SOLENE_MOUSE_EVENT_UP;
+        mouse_up.buttons = 0;
+        request_id = next_request_id();
+        status = solene_bridge_send_mouse_event(bridge, request_id, &mouse_up);
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_INVALID_VIEW, missing_view, "mouse up to unknown view"))
+            return false;
+
+        solene_mouse_event mouse_wheel = mouse_move;
+        mouse_wheel.type = SOLENE_MOUSE_EVENT_WHEEL;
+        mouse_wheel.wheel_delta_y = 80.0f;
+        mouse_wheel.wheel_precision = SOLENE_WHEEL_DISCRETE;
+        request_id = next_request_id();
+        status = solene_bridge_send_mouse_event(bridge, request_id, &mouse_wheel);
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_INVALID_VIEW, missing_view, "mouse wheel to unknown view"))
+            return false;
+
+        solene_key_event key_down {};
+        key_down.view_id = missing_view;
+        key_down.type = SOLENE_KEY_EVENT_DOWN;
+        key_down.key_code = 0x43;
+        key_down.code_point = 'c';
+        key_down.should_insert_text = 1;
+        request_id = next_request_id();
+        status = solene_bridge_send_key_event(bridge, request_id, &key_down);
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_INVALID_VIEW, missing_view, "key down to unknown view"))
+            return false;
+
+        solene_key_event key_up = key_down;
+        key_up.type = SOLENE_KEY_EVENT_UP;
+        key_up.should_insert_text = 0;
+        request_id = next_request_id();
+        status = solene_bridge_send_key_event(bridge, request_id, &key_up);
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_INVALID_VIEW, missing_view, "key up to unknown view"))
+            return false;
+
+        solene_text_input_event set_marked {};
+        set_marked.view_id = missing_view;
+        set_marked.type = SOLENE_TEXT_INPUT_SET_MARKED;
+        set_marked.text = { "a", 1 };
+        request_id = next_request_id();
+        status = solene_bridge_send_text_input(bridge, request_id, &set_marked);
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_INVALID_VIEW, missing_view, "set marked text on unknown view"))
+            return false;
+
+        solene_text_input_event commit {};
+        commit.view_id = missing_view;
+        commit.type = SOLENE_TEXT_INPUT_COMMIT;
+        commit.text = { "b", 1 };
+        request_id = next_request_id();
+        status = solene_bridge_send_text_input(bridge, request_id, &commit);
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_INVALID_VIEW, missing_view, "commit text on unknown view"))
+            return false;
+
+        solene_text_input_event unmark {};
+        unmark.view_id = missing_view;
+        unmark.type = SOLENE_TEXT_INPUT_UNMARK;
+        request_id = next_request_id();
+        status = solene_bridge_send_text_input(bridge, request_id, &unmark);
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_INVALID_VIEW, missing_view, "unmark text on unknown view"))
+            return false;
+
+        request_id = next_request_id();
+        status = solene_bridge_set_view_focus(bridge, request_id, missing_view, 1);
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_INVALID_VIEW, missing_view, "focus unknown view"))
+            return false;
+
+        request_id = next_request_id();
+        if (solene_bridge_send_mouse_event(bridge, request_id, nullptr) != SOLENE_STATUS_INVALID_REQUEST)
+            return fail("null mouse event pointer was not rejected synchronously");
+        request_id = next_request_id();
+        if (solene_bridge_send_key_event(bridge, request_id, nullptr) != SOLENE_STATUS_INVALID_REQUEST)
+            return fail("null key event pointer was not rejected synchronously");
+        request_id = next_request_id();
+        if (solene_bridge_send_text_input(bridge, request_id, nullptr) != SOLENE_STATUS_INVALID_REQUEST)
+            return fail("null text input pointer was not rejected synchronously");
+    }
+
     constexpr PageSpec pages[] {
         { "https://example.com", "example-com.png", "example.com", 800, 600 },
         { "https://wikipedia.org", "wikipedia-org.png", "wikipedia.org", 1024, 768 },
         { "https://github.com", "github-com.png", "github.com", 1200, 800 },
+        { "https://www.youtube.com/", "youtube-com.png", "youtube.com", 1200, 800 },
     };
 
     std::vector<solene_view_id> page_views;
@@ -874,6 +1456,9 @@ bool run_tests(solene_bridge* bridge, TestState& state, std::string const& outpu
     // Close a view while it is still loading a slow page.
     {
         auto slow_url = server.url("/slow");
+        auto slow_requests_before = server.request_count("/slow");
+        auto slow_started_before = server.response_started_count("/slow");
+        auto slow_chunks_before = server.chunk_count("/slow");
         auto request_id = next_request_id();
         solene_str url_str { slow_url.data(), slow_url.size() };
         auto status = solene_bridge_create_view(bridge, request_id, url_str, 800, 600, 1.0f, 0, 0);
@@ -889,15 +1474,24 @@ bool run_tests(solene_bridge* bridge, TestState& state, std::string const& outpu
         }, 20s)) {
             return fail("timed out starting slow page: " + describe_view(state, slow_view_id));
         }
-        std::this_thread::sleep_for(250ms);
+        if (!server.wait_for_request_count("/slow", slow_requests_before + 1, 20s)
+            || !server.wait_for_response_started_count("/slow", slow_started_before + 1, 20s)
+            || !server.wait_for_chunk_count("/slow", slow_chunks_before + 1, 20s)) {
+            return fail("timed out waiting for slow page response to start: " + describe_view(state, slow_view_id));
+        }
         {
             bool loaded_early = false;
+            bool failed = false;
+            bool crashed = false;
             {
                 std::lock_guard lock(state.mutex);
-                loaded_early = state.views.at(slow_view_id).loaded;
+                auto const& view = state.views.at(slow_view_id);
+                loaded_early = view.loaded;
+                failed = view.load_failed;
+                crashed = view.crashed;
             }
-            if (loaded_early)
-                return fail("slow page finished loading before close: " + describe_view(state, slow_view_id));
+            if (loaded_early || failed || crashed)
+                return fail("slow page finished before close: " + describe_view(state, slow_view_id));
         }
 
         if (!close_view_and_wait(bridge, state, slow_view_id, "close loading view"))
@@ -945,6 +1539,7 @@ bool run_tests(solene_bridge* bridge, TestState& state, std::string const& outpu
     // Rejecting a popup drops it without exposing events for the suppressed view.
     {
         size_t before = popup_count(state);
+        auto popup_page_completions_before = server.response_complete_count("/popup-page.html");
         solene_view_id opener_id = 0;
         if (!create_view_and_wait(bridge, state, server.url("/opener-loaded.html"), 800, 600, opener_id))
             return false;
@@ -955,6 +1550,16 @@ bool run_tests(solene_bridge* bridge, TestState& state, std::string const& outpu
             return fail("missing popup request (reject test)");
         if (popup->opener != opener_id)
             return fail("popup opener mismatch: expected " + std::to_string(opener_id) + ", got " + std::to_string(popup->opener));
+
+        // Let the suppressed popup load and run its load handler before rejecting it. The popup
+        // page changes the opener's title after its fetch completes, giving us a real engine event
+        // that is ordered after the popup's load.
+        if (!server.wait_for_response_complete_count("/popup-page.html", popup_page_completions_before + 1, 15s))
+            return fail("timed out waiting for popup page response (reject test): " + describe_view(state, opener_id));
+        if (!wait_view(state, opener_id, [](ViewState const& view) {
+                return view.title == "Popup Finished";
+            }, 15s))
+            return fail("timed out waiting for suppressed popup load (reject test): " + describe_view(state, opener_id));
 
         auto request_id = next_request_id();
         auto status = solene_bridge_answer_popup(bridge, request_id, popup->popup_id, 0);
@@ -974,7 +1579,12 @@ bool run_tests(solene_bridge* bridge, TestState& state, std::string const& outpu
         if (!expect_reply(state, request_id, SOLENE_STATUS_INVALID_REQUEST, 0, reply, "answer rejected popup"))
             return false;
 
-        std::this_thread::sleep_for(200ms);
+        // A later command's reply is ordered after any events the rejected popup could have leaked.
+        request_id = next_request_id();
+        status = solene_bridge_set_view_focus(bridge, request_id, opener_id, 1);
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_OK, opener_id, "popup reject barrier"))
+            return false;
+
         if (state_contains(state, &TestState::titles, "Popup Page"))
             return fail("rejected popup leaked a TitleChanged event");
         if (state_contains(state, &TestState::finished_urls, "/popup-page.html"))
@@ -986,6 +1596,7 @@ bool run_tests(solene_bridge* bridge, TestState& state, std::string const& outpu
     // Accepting a popup that finished loading replays its current URL/title/load state.
     {
         size_t before = popup_count(state);
+        auto popup_page_completions_before = server.response_complete_count("/popup-page.html");
         solene_view_id opener_id = 0;
         if (!create_view_and_wait(bridge, state, server.url("/opener-loaded.html"), 800, 600, opener_id))
             return false;
@@ -995,8 +1606,14 @@ bool run_tests(solene_bridge* bridge, TestState& state, std::string const& outpu
         if (!popup.has_value())
             return fail("missing popup request (loaded accept test)");
 
-        // Let the suppressed popup finish loading before answering.
-        std::this_thread::sleep_for(700ms);
+        // Let the suppressed popup finish loading before answering: wait for its response to be
+        // fully served and for its load handler to report back through the opener's title.
+        if (!server.wait_for_response_complete_count("/popup-page.html", popup_page_completions_before + 1, 15s))
+            return fail("timed out waiting for popup page response (loaded accept test): " + describe_view(state, opener_id));
+        if (!wait_view(state, opener_id, [](ViewState const& view) {
+                return view.title == "Popup Finished";
+            }, 15s))
+            return fail("timed out waiting for suppressed popup load (loaded accept test): " + describe_view(state, opener_id));
 
         auto request_id = next_request_id();
         auto status = solene_bridge_answer_popup(bridge, request_id, popup->popup_id, 1);
@@ -1026,6 +1643,9 @@ bool run_tests(solene_bridge* bridge, TestState& state, std::string const& outpu
     // Accepting a popup while it is still loading replays the in-progress state and delivers later events.
     {
         size_t before = popup_count(state);
+        auto slow_requests_before = server.request_count("/popup-slow");
+        auto slow_started_before = server.response_started_count("/popup-slow");
+        auto slow_chunks_before = server.chunk_count("/popup-slow");
         solene_view_id opener_id = 0;
         if (!create_view_and_wait(bridge, state, server.url("/opener-slow.html"), 800, 600, opener_id))
             return false;
@@ -1034,6 +1654,13 @@ bool run_tests(solene_bridge* bridge, TestState& state, std::string const& outpu
         auto popup = popup_at(state, before);
         if (!popup.has_value())
             return fail("missing popup request (loading accept test)");
+
+        // Wait until the slow popup response has started and its first chunk is on the wire.
+        if (!server.wait_for_request_count("/popup-slow", slow_requests_before + 1, 15s)
+            || !server.wait_for_response_started_count("/popup-slow", slow_started_before + 1, 15s)
+            || !server.wait_for_chunk_count("/popup-slow", slow_chunks_before + 1, 15s)) {
+            return fail("timed out waiting for slow popup response to start: " + describe_view(state, opener_id));
+        }
 
         auto request_id = next_request_id();
         auto status = solene_bridge_answer_popup(bridge, request_id, popup->popup_id, 1);
@@ -1057,7 +1684,11 @@ bool run_tests(solene_bridge* bridge, TestState& state, std::string const& outpu
         }, 15s)) {
             return fail("accepted loading popup lost subsequent title event: " + describe_view(state, popup_view_id));
         }
-        std::this_thread::sleep_for(300ms);
+        // The slow response streams until its view is closed; wait for the server to send another
+        // chunk, then verify the view is still loading rather than finished, failed or crashed.
+        auto chunks_before_progress = server.chunk_count("/popup-slow");
+        if (!server.wait_for_chunk_count("/popup-slow", chunks_before_progress + 1, 15s))
+            return fail("slow popup stream stopped progressing: " + describe_view(state, popup_view_id));
         {
             bool finished_early = false;
             bool failed = false;
@@ -1079,6 +1710,899 @@ bool run_tests(solene_bridge* bridge, TestState& state, std::string const& outpu
         std::cout << "popup accept/reject and LoadFailed checks passed\n";
     }
 
+    // Real-page input: link hover cursor, click focus, key/text/IME, wheel, and pointer types.
+    {
+        auto input_url = server.url("/input-page.html");
+        auto request_id = next_request_id();
+        solene_str url_str { input_url.data(), input_url.size() };
+        auto status = solene_bridge_create_view(bridge, request_id, url_str, 400, 300, 2.0f, 0, 0);
+        if (status != SOLENE_STATUS_OK)
+            return fail("create input page view: command returned " + std::to_string(status));
+        ReplyInfo reply;
+        if (!expect_reply(state, request_id, SOLENE_STATUS_OK, 0, reply, "create input page view"))
+            return false;
+        auto view_id = reply.created_view_id;
+        if (view_id == 0)
+            return fail("create input page view: missing view id");
+        if (!wait_view(state, view_id, [](ViewState const& view) {
+                return view.loaded || view.load_failed || view.crashed || view.closed;
+            }, 30s)) {
+            return fail("timed out loading input page: " + describe_view(state, view_id));
+        }
+        {
+            bool failed = false;
+            {
+                std::lock_guard lock(state.mutex);
+                auto const& view = state.views.at(view_id);
+                failed = view.load_failed || view.crashed || view.closed;
+            }
+            if (failed)
+                return fail("input page failed to load: " + describe_view(state, view_id));
+        }
+        if (!wait_view(state, view_id, [](ViewState const& view) { return view.frame_count > 0; }, 30s))
+            return fail("timed out waiting for input page frame: " + describe_view(state, view_id));
+
+        // Focus flag maps to the view's system focus and is observable by the page's
+        // window blur/focus events.
+        request_id = next_request_id();
+        status = solene_bridge_set_view_focus(bridge, request_id, view_id, 0);
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_OK, view_id, "clear view focus"))
+            return false;
+        if (!wait_view(state, view_id, [](ViewState const& view) {
+                return view.title == "state:blur:visible:ab";
+            }, 15s))
+            return fail("page did not observe blur after clearing view focus: " + describe_view(state, view_id));
+        request_id = next_request_id();
+        status = solene_bridge_set_view_focus(bridge, request_id, view_id, 1);
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_OK, view_id, "set view focus"))
+            return false;
+        if (!wait_view(state, view_id, [](ViewState const& view) {
+                return view.title == "state:focus:visible:ab";
+            }, 15s))
+            return fail("page did not observe focus after setting view focus: " + describe_view(state, view_id));
+
+        auto send_mouse = [&](solene_mouse_event const& event, std::string const& label) {
+            auto command_request_id = next_request_id();
+            auto command_status = solene_bridge_send_mouse_event(bridge, command_request_id, &event);
+            return expect_send_reply(command_request_id, command_status, SOLENE_STATUS_OK, view_id, label);
+        };
+        auto send_key = [&](solene_key_event const& event, std::string const& label) {
+            auto command_request_id = next_request_id();
+            auto command_status = solene_bridge_send_key_event(bridge, command_request_id, &event);
+            return expect_send_reply(command_request_id, command_status, SOLENE_STATUS_OK, view_id, label);
+        };
+        auto send_text = [&](solene_text_input_event const& event, std::string const& label) {
+            auto command_request_id = next_request_id();
+            auto command_status = solene_bridge_send_text_input(bridge, command_request_id, &event);
+            return expect_send_reply(command_request_id, command_status, SOLENE_STATUS_OK, view_id, label);
+        };
+        auto wait_ime = [&](auto&& predicate, std::string const& label) -> bool {
+            if (!wait_view(state, view_id, [&](ViewState const& view) {
+                    return view.input_method_state_count > 0 && predicate(view.input_method_state);
+                }, 15s))
+                return fail("input method state did not reach " + label + ": " + describe_view(state, view_id));
+            return true;
+        };
+
+        // Moving over the link (CSS 0..120 x 0..50, view scale 2) reports the Hand cursor.
+        solene_mouse_event move {};
+        move.view_id = view_id;
+        move.type = SOLENE_MOUSE_EVENT_MOVE;
+        move.x = 20.0f;
+        move.y = 20.0f;
+        if (!send_mouse(move, "mouse move over link"))
+            return false;
+        if (!wait_view(state, view_id, [](ViewState const& view) {
+                return view.cursor_seen && view.cursor == SOLENE_CURSOR_HAND;
+            }, 15s))
+            return fail("cursor did not become Hand over link: " + describe_view(state, view_id));
+
+        // Moving over the text input (CSS 0..200 x 60..90) reports IBeam.
+        move.x = 120.0f;
+        move.y = 75.0f;
+        if (!send_mouse(move, "mouse move over input"))
+            return false;
+        if (!wait_view(state, view_id, [](ViewState const& view) {
+                return view.cursor_seen && view.cursor == SOLENE_CURSOR_IBEAM;
+            }, 15s))
+            return fail("cursor did not become IBeam over input: " + describe_view(state, view_id));
+
+        // Click the input; it takes focus and publishes its text-input state.
+        solene_mouse_event down {};
+        down.view_id = view_id;
+        down.type = SOLENE_MOUSE_EVENT_DOWN;
+        down.button = SOLENE_MOUSE_BUTTON_PRIMARY;
+        down.buttons = SOLENE_MOUSE_BUTTON_PRIMARY;
+        down.click_count = 1;
+        down.x = 120.0f;
+        down.y = 75.0f;
+        if (!send_mouse(down, "mouse down on input"))
+            return false;
+        solene_mouse_event up = down;
+        up.type = SOLENE_MOUSE_EVENT_UP;
+        up.buttons = 0;
+        if (!send_mouse(up, "mouse up on input"))
+            return false;
+        if (!wait_ime([](InputMethodStateInfo const& ime) {
+                return ime.enabled && !ime.sensitive && ime.input_mode == SOLENE_INPUT_MODE_TELEPHONE
+                    && ime.cursor_position == 2 && ime.anchor_position == 2
+                    && ime.text_before_cursor == "ab" && ime.text_after_cursor.empty();
+            }, "click-focused input"))
+            return false;
+        {
+            InputMethodStateInfo ime;
+            {
+                std::lock_guard lock(state.mutex);
+                ime = state.views.at(view_id).input_method_state;
+            }
+            if (!ime.has_caret_rect)
+                return fail("focused input has no caret rect: " + describe_view(state, view_id));
+            if (ime.caret_x < 0.0f || ime.caret_x > 200.0f || ime.caret_y < 55.0f || ime.caret_y > 95.0f
+                || ime.caret_width < 0.0f || ime.caret_height <= 0.0f || ime.caret_height > 30.0f) {
+                return fail("caret rect is not a logical-pixel input rect: x=" + std::to_string(ime.caret_x)
+                    + " y=" + std::to_string(ime.caret_y) + " w=" + std::to_string(ime.caret_width)
+                    + " h=" + std::to_string(ime.caret_height));
+            }
+        }
+
+        // Key down with key_code 0 derives Key_C from code_point 'c' and inserts text.
+        solene_key_event key_down {};
+        key_down.view_id = view_id;
+        key_down.type = SOLENE_KEY_EVENT_DOWN;
+        key_down.key_code = 0;
+        key_down.physical_key = 0x43;
+        key_down.unmodified_key = 0x43;
+        key_down.code_point = 'c';
+        key_down.should_insert_text = 1;
+        if (!send_key(key_down, "key down c"))
+            return false;
+        solene_key_event key_up = key_down;
+        key_up.type = SOLENE_KEY_EVENT_UP;
+        key_up.should_insert_text = 0;
+        if (!send_key(key_up, "key up c"))
+            return false;
+        if (!wait_ime([](InputMethodStateInfo const& ime) {
+                return ime.enabled && ime.cursor_position == 3 && ime.text_before_cursor == "abc";
+            }, "key insertion"))
+            return false;
+
+        // Committed IME text inserts and reports fresh state.
+        solene_text_input_event commit {};
+        commit.view_id = view_id;
+        commit.type = SOLENE_TEXT_INPUT_COMMIT;
+        commit.text = { "d", 1 };
+        if (!send_text(commit, "commit d"))
+            return false;
+        if (!wait_ime([](InputMethodStateInfo const& ime) {
+                return ime.enabled && ime.cursor_position == 4 && ime.text_before_cursor == "abcd";
+            }, "committed d"))
+            return false;
+
+        // Marked text composes, and a commit replaces it.
+        solene_text_input_event marked {};
+        marked.view_id = view_id;
+        marked.type = SOLENE_TEXT_INPUT_SET_MARKED;
+        marked.text = { "e", 1 };
+        if (!send_text(marked, "set marked e"))
+            return false;
+        if (!wait_ime([](InputMethodStateInfo const& ime) {
+                return ime.enabled && ime.text_before_cursor == "abcde";
+            }, "marked e"))
+            return false;
+
+        solene_text_input_event replace_marked {};
+        replace_marked.view_id = view_id;
+        replace_marked.type = SOLENE_TEXT_INPUT_COMMIT;
+        replace_marked.text = { "f", 1 };
+        if (!send_text(replace_marked, "commit f over marked text"))
+            return false;
+        if (!wait_ime([](InputMethodStateInfo const& ime) {
+                return ime.enabled && ime.text_before_cursor == "abcdf";
+            }, "replacement commit f"))
+            return false;
+
+        // Unmark pushes fresh state even with no composition in progress.
+        size_t ime_count_before = 0;
+        {
+            std::lock_guard lock(state.mutex);
+            ime_count_before = state.views.at(view_id).input_method_state_count;
+        }
+        solene_text_input_event unmark {};
+        unmark.view_id = view_id;
+        unmark.type = SOLENE_TEXT_INPUT_UNMARK;
+        if (!send_text(unmark, "unmark"))
+            return false;
+        if (!wait_view(state, view_id, [ime_count_before](ViewState const& view) {
+                return view.input_method_state_count > ime_count_before;
+            }, 15s))
+            return fail("unmark did not push input method state: " + describe_view(state, view_id));
+
+        // Empty text input is accepted.
+        solene_text_input_event empty_marked {};
+        empty_marked.view_id = view_id;
+        empty_marked.type = SOLENE_TEXT_INPUT_SET_MARKED;
+        if (!send_text(empty_marked, "set empty marked text"))
+            return false;
+        solene_text_input_event empty_commit {};
+        empty_commit.view_id = view_id;
+        empty_commit.type = SOLENE_TEXT_INPUT_COMMIT;
+        if (!send_text(empty_commit, "commit empty text"))
+            return false;
+
+        // Hiding the view drops system focus and input. A hidden view ignores focus and text input
+        // commands; after it is shown again it stays blurred, its text-input value is unchanged and
+        // focus can then be restored explicitly.
+        request_id = next_request_id();
+        status = solene_bridge_set_view_visible(bridge, request_id, view_id, 0);
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_OK, view_id, "hide view"))
+            return false;
+        if (!wait_view(state, view_id, [](ViewState const& view) {
+                return view.title == "state:blur:hidden:abcdf";
+            }, 15s))
+            return fail("hidden view did not blur/update visibility: " + describe_view(state, view_id));
+
+        solene_text_input_event hidden_commit {};
+        hidden_commit.view_id = view_id;
+        hidden_commit.type = SOLENE_TEXT_INPUT_COMMIT;
+        hidden_commit.text = { "z", 1 };
+        if (!send_text(hidden_commit, "commit text to hidden view"))
+            return false;
+        solene_text_input_event hidden_marked {};
+        hidden_marked.view_id = view_id;
+        hidden_marked.type = SOLENE_TEXT_INPUT_SET_MARKED;
+        hidden_marked.text = { "q", 1 };
+        if (!send_text(hidden_marked, "set marked text on hidden view"))
+            return false;
+        request_id = next_request_id();
+        status = solene_bridge_set_view_focus(bridge, request_id, view_id, 1);
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_OK, view_id, "focus hidden view"))
+            return false;
+
+        request_id = next_request_id();
+        status = solene_bridge_set_view_visible(bridge, request_id, view_id, 1);
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_OK, view_id, "show view"))
+            return false;
+        if (!wait_view(state, view_id, [](ViewState const& view) {
+                return view.title == "state:blur:visible:abcdf";
+            }, 15s))
+            return fail("hidden view regained focus or changed text while hidden: " + describe_view(state, view_id));
+
+        request_id = next_request_id();
+        status = solene_bridge_set_view_focus(bridge, request_id, view_id, 1);
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_OK, view_id, "focus shown view"))
+            return false;
+        if (!wait_view(state, view_id, [](ViewState const& view) {
+                return view.title == "state:focus:visible:abcdf";
+            }, 15s))
+            return fail("shown view did not regain focus: " + describe_view(state, view_id));
+
+        // Wheel events deliver deltaY to the page at the event position.
+        solene_mouse_event wheel {};
+        wheel.view_id = view_id;
+        wheel.type = SOLENE_MOUSE_EVENT_WHEEL;
+        wheel.x = 20.0f;
+        wheel.y = 120.0f;
+        wheel.wheel_delta_y = 80.0f;
+        wheel.wheel_precision = SOLENE_WHEEL_DISCRETE;
+        if (!send_mouse(wheel, "mouse wheel"))
+            return false;
+        if (!wait_view(state, view_id, [](ViewState const& view) {
+                return view.title == "wheel:80";
+            }, 15s))
+            return fail("wheel event was not delivered: " + describe_view(state, view_id));
+
+        // Leave and cancel are accepted without crashing.
+        solene_mouse_event leave = move;
+        leave.type = SOLENE_MOUSE_EVENT_LEAVE;
+        if (!send_mouse(leave, "mouse leave"))
+            return false;
+        solene_mouse_event cancel = move;
+        cancel.type = SOLENE_MOUSE_EVENT_CANCEL;
+        cancel.buttons = SOLENE_MOUSE_BUTTON_PRIMARY;
+        if (!send_mouse(cancel, "mouse cancel"))
+            return false;
+
+        // Pen and touch pointers reach the page with their pointer types.
+        solene_mouse_event pen_down {};
+        pen_down.view_id = view_id;
+        pen_down.type = SOLENE_MOUSE_EVENT_DOWN;
+        pen_down.button = SOLENE_MOUSE_BUTTON_PRIMARY;
+        pen_down.buttons = SOLENE_MOUSE_BUTTON_PRIMARY;
+        pen_down.pointer_type = SOLENE_POINTER_PEN;
+        pen_down.click_count = 1;
+        pen_down.x = 10.0f;
+        pen_down.y = 200.0f;
+        if (!send_mouse(pen_down, "pen down"))
+            return false;
+        if (!wait_view(state, view_id, [](ViewState const& view) {
+                return view.title == "pointerdown:pen";
+            }, 15s))
+            return fail("pen down did not reach the page: " + describe_view(state, view_id));
+        solene_mouse_event pen_up = pen_down;
+        pen_up.type = SOLENE_MOUSE_EVENT_UP;
+        pen_up.buttons = 0;
+        if (!send_mouse(pen_up, "pen up"))
+            return false;
+        if (!wait_view(state, view_id, [](ViewState const& view) {
+                return view.title == "pointerup:pen";
+            }, 15s))
+            return fail("pen up did not reach the page: " + describe_view(state, view_id));
+
+        solene_mouse_event touch_down = pen_down;
+        touch_down.pointer_type = SOLENE_POINTER_TOUCH;
+        touch_down.x = 30.0f;
+        if (!send_mouse(touch_down, "touch down"))
+            return false;
+        if (!wait_view(state, view_id, [](ViewState const& view) {
+                return view.title == "pointerdown:touch";
+            }, 15s))
+            return fail("touch down did not reach the page: " + describe_view(state, view_id));
+        solene_mouse_event touch_up = touch_down;
+        touch_up.type = SOLENE_MOUSE_EVENT_UP;
+        touch_up.buttons = 0;
+        if (!send_mouse(touch_up, "touch up"))
+            return false;
+        if (!wait_view(state, view_id, [](ViewState const& view) {
+                return view.title == "pointerup:touch";
+            }, 15s))
+            return fail("touch up did not reach the page: " + describe_view(state, view_id));
+
+        // The C API's MIDDLE and SECONDARY bits differ from LibWeb's: verify the page sees
+        // the DOM middle and secondary buttons with the right bit values.
+        solene_mouse_event middle_down {};
+        middle_down.view_id = view_id;
+        middle_down.type = SOLENE_MOUSE_EVENT_DOWN;
+        middle_down.button = SOLENE_MOUSE_BUTTON_MIDDLE;
+        middle_down.buttons = SOLENE_MOUSE_BUTTON_MIDDLE;
+        middle_down.click_count = 1;
+        middle_down.x = 10.0f;
+        middle_down.y = 250.0f;
+        if (!send_mouse(middle_down, "middle mouse down"))
+            return false;
+        if (!wait_view(state, view_id, [](ViewState const& view) {
+                return view.title == "mousedown:1:4";
+            }, 15s))
+            return fail("middle button mapped incorrectly: " + describe_view(state, view_id));
+        solene_mouse_event middle_up = middle_down;
+        middle_up.type = SOLENE_MOUSE_EVENT_UP;
+        middle_up.buttons = 0;
+        if (!send_mouse(middle_up, "middle mouse up"))
+            return false;
+        if (!wait_view(state, view_id, [](ViewState const& view) {
+                return view.title == "mouseup:1:0";
+            }, 15s))
+            return fail("middle button release mapped incorrectly: " + describe_view(state, view_id));
+
+        // Move events test both swapped button bits without triggering a context menu.
+        solene_mouse_event held_move = move;
+        held_move.buttons = SOLENE_MOUSE_BUTTON_MIDDLE;
+        if (!send_mouse(held_move, "move with middle held"))
+            return false;
+        if (!wait_view(state, view_id, [](ViewState const& view) {
+                return view.title == "mousemove:4";
+            }, 15s))
+            return fail("middle buttons bit mapped incorrectly: " + describe_view(state, view_id));
+
+        held_move.buttons = SOLENE_MOUSE_BUTTON_SECONDARY;
+        if (!send_mouse(held_move, "move with secondary held"))
+            return false;
+        if (!wait_view(state, view_id, [](ViewState const& view) {
+                return view.title == "mousemove:2";
+            }, 15s))
+            return fail("secondary buttons bit mapped incorrectly: " + describe_view(state, view_id));
+
+        held_move.buttons = SOLENE_MOUSE_BUTTON_MIDDLE | SOLENE_MOUSE_BUTTON_SECONDARY;
+        if (!send_mouse(held_move, "move with middle and secondary held"))
+            return false;
+        if (!wait_view(state, view_id, [](ViewState const& view) {
+                return view.title == "mousemove:6";
+            }, 15s))
+            return fail("combined middle/secondary buttons mask mapped incorrectly: " + describe_view(state, view_id));
+
+        // Invalid event fields are command-level failures.
+        auto expect_invalid_mouse = [&](solene_mouse_event const& event, std::string const& label) {
+            auto command_request_id = next_request_id();
+            auto command_status = solene_bridge_send_mouse_event(bridge, command_request_id, &event);
+            return expect_send_reply(command_request_id, command_status, SOLENE_STATUS_INVALID_REQUEST, view_id, label);
+        };
+        auto expect_invalid_key = [&](solene_key_event const& event, std::string const& label) {
+            auto command_request_id = next_request_id();
+            auto command_status = solene_bridge_send_key_event(bridge, command_request_id, &event);
+            return expect_send_reply(command_request_id, command_status, SOLENE_STATUS_INVALID_REQUEST, view_id, label);
+        };
+        auto expect_invalid_text = [&](solene_text_input_event const& event, std::string const& label) {
+            auto command_request_id = next_request_id();
+            auto command_status = solene_bridge_send_text_input(bridge, command_request_id, &event);
+            return expect_send_reply(command_request_id, command_status, SOLENE_STATUS_INVALID_REQUEST, view_id, label);
+        };
+
+        solene_mouse_event bad_mouse = move;
+        bad_mouse.type = 99;
+        if (!expect_invalid_mouse(bad_mouse, "invalid mouse event type"))
+            return false;
+
+        bad_mouse = move;
+        bad_mouse.x = std::numeric_limits<float>::quiet_NaN();
+        if (!expect_invalid_mouse(bad_mouse, "nan mouse x"))
+            return false;
+        bad_mouse = move;
+        bad_mouse.y = std::numeric_limits<float>::infinity();
+        if (!expect_invalid_mouse(bad_mouse, "infinite mouse y"))
+            return false;
+
+        bad_mouse = move;
+        bad_mouse.button = 32;
+        if (!expect_invalid_mouse(bad_mouse, "invalid mouse button bit"))
+            return false;
+        bad_mouse = move;
+        bad_mouse.type = SOLENE_MOUSE_EVENT_DOWN;
+        bad_mouse.button = SOLENE_MOUSE_BUTTON_NONE;
+        if (!expect_invalid_mouse(bad_mouse, "mouse press without a button"))
+            return false;
+        bad_mouse = move;
+        bad_mouse.buttons = SOLENE_MOUSE_BUTTON_PRIMARY | 32u;
+        if (!expect_invalid_mouse(bad_mouse, "invalid buttons mask"))
+            return false;
+
+        bad_mouse = wheel;
+        bad_mouse.wheel_precision = 99;
+        if (!expect_invalid_mouse(bad_mouse, "invalid wheel precision"))
+            return false;
+        bad_mouse = wheel;
+        bad_mouse.scroll_phase = 99;
+        if (!expect_invalid_mouse(bad_mouse, "invalid scroll phase"))
+            return false;
+        bad_mouse = wheel;
+        bad_mouse.pointer_type = 99;
+        if (!expect_invalid_mouse(bad_mouse, "invalid pointer type"))
+            return false;
+        bad_mouse = wheel;
+        bad_mouse.wheel_delta_y = std::numeric_limits<float>::quiet_NaN();
+        if (!expect_invalid_mouse(bad_mouse, "non-finite wheel delta"))
+            return false;
+
+        solene_key_event bad_key = key_down;
+        bad_key.type = 99;
+        if (!expect_invalid_key(bad_key, "invalid key event type"))
+            return false;
+        bad_key = key_down;
+        bad_key.key_code = 0xFE;
+        if (!expect_invalid_key(bad_key, "undefined key code"))
+            return false;
+        bad_key = key_down;
+        bad_key.physical_key = 0xFE;
+        if (!expect_invalid_key(bad_key, "undefined physical key"))
+            return false;
+        bad_key = key_down;
+        bad_key.unmodified_key = 0x1FF;
+        if (!expect_invalid_key(bad_key, "out-of-range unmodified key"))
+            return false;
+        bad_key = key_down;
+        bad_key.code_point = 0xD800;
+        if (!expect_invalid_key(bad_key, "surrogate code point"))
+            return false;
+
+        solene_text_input_event bad_text = commit;
+        bad_text.type = 99;
+        if (!expect_invalid_text(bad_text, "invalid text input type"))
+            return false;
+        bad_text = commit;
+        bad_text.replacement_length = -1;
+        if (!expect_invalid_text(bad_text, "negative replacement length"))
+            return false;
+        bad_text = commit;
+        bad_text.text = { "\xFF", 1 };
+        if (!expect_invalid_text(bad_text, "invalid UTF-8 text"))
+            return false;
+        // WTF-8 encoding of a lone surrogate U+D800 (ED A0 80) must also be rejected.
+        bad_text = commit;
+        bad_text.text = { "\xED\xA0\x80", 3 };
+        if (!expect_invalid_text(bad_text, "WTF-8 lone surrogate text"))
+            return false;
+
+        if (!close_view_and_wait(bridge, state, view_id, "close input page view"))
+            return false;
+        std::cout << "input, cursor, IME and wheel checks passed\n";
+    }
+
+    // Clipboard round trip: set_clipboard_text is visible to page paste, and page copy
+    // publishes SOLENE_EVENT_CLIPBOARD_CHANGED.
+    {
+        solene_status status;
+        solene_request_id request_id;
+        auto clipboard_url = server.url("/clipboard.html");
+        solene_view_id view_id = 0;
+        if (!create_view_and_wait(bridge, state, clipboard_url, 400, 300, view_id))
+            return false;
+        if (!wait_view(state, view_id, [](ViewState const& view) {
+                return view.loaded || view.load_failed || view.crashed;
+            }, 30s))
+            return fail("timed out loading clipboard page: " + describe_view(state, view_id));
+        {
+            bool failed = false;
+            {
+                std::lock_guard lock(state.mutex);
+                auto const& view = state.views.at(view_id);
+                failed = view.load_failed || view.crashed;
+            }
+            if (failed)
+                return fail("clipboard page failed to load: " + describe_view(state, view_id));
+        }
+
+        request_id = next_request_id();
+        status = solene_bridge_set_view_focus(bridge, request_id, view_id, 1);
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_OK, view_id, "focus clipboard page"))
+            return false;
+
+        request_id = next_request_id();
+        status = solene_bridge_set_clipboard_text(bridge, request_id, { "clipboard text", 14 });
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_OK, 0, "set clipboard text"))
+            return false;
+
+        solene_mouse_event down {};
+        down.view_id = view_id;
+        down.type = SOLENE_MOUSE_EVENT_DOWN;
+        down.button = SOLENE_MOUSE_BUTTON_PRIMARY;
+        down.buttons = SOLENE_MOUSE_BUTTON_PRIMARY;
+        down.click_count = 1;
+        down.x = 20.0f;
+        down.y = 20.0f;
+        request_id = next_request_id();
+        status = solene_bridge_send_mouse_event(bridge, request_id, &down);
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_OK, view_id, "mouse down clipboard textarea"))
+            return false;
+        solene_mouse_event up = down;
+        up.type = SOLENE_MOUSE_EVENT_UP;
+        up.buttons = 0;
+        request_id = next_request_id();
+        status = solene_bridge_send_mouse_event(bridge, request_id, &up);
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_OK, view_id, "mouse up clipboard textarea"))
+            return false;
+
+        if (!wait_view(state, view_id, [](ViewState const& view) {
+                return view.input_method_state_count > 0 && view.input_method_state.enabled;
+            }, 15s))
+            return fail("clipboard textarea did not receive focus: " + describe_view(state, view_id));
+
+        request_id = next_request_id();
+        status = solene_bridge_paste_from_clipboard(bridge, request_id, view_id);
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_OK, view_id, "paste clipboard text"))
+            return false;
+        if (!wait_view(state, view_id, [](ViewState const& view) {
+                return view.title == "value:clipboard text";
+            }, 15s))
+            return fail("page paste did not receive clipboard text: " + describe_view(state, view_id));
+
+        auto clipboard_events_before = clipboard_event_count(state);
+        request_id = next_request_id();
+        status = solene_bridge_copy_selection(bridge, request_id, view_id);
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_OK, view_id, "copy selected clipboard text"))
+            return false;
+        if (!wait_clipboard_event_count(state, clipboard_events_before + 1, 15s))
+            return fail("copy_selection did not publish ClipboardChanged: " + describe_view(state, view_id));
+        auto clipboard_event = clipboard_event_at(state, clipboard_events_before);
+        if (!clipboard_event || clipboard_event->view_id != view_id || clipboard_event->text != "clipboard text")
+            return fail("ClipboardChanged payload mismatch");
+
+        // Pageless/invalid clipboard operations still produce the documented errors.
+        request_id = next_request_id();
+        status = solene_bridge_copy_selection(bridge, request_id, 999999);
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_INVALID_VIEW, 999999, "copy unknown view"))
+            return false;
+
+        if (!close_view_and_wait(bridge, state, view_id, "close clipboard view"))
+            return false;
+        std::cout << "clipboard checks passed\n";
+    }
+
+    // Page dialogs: alert, confirm, prompt (including invalid UTF-8 rejection and cancel).
+    {
+        solene_status status;
+        solene_request_id request_id;
+        size_t dialogs_before = dialog_count(state);
+        request_id = next_request_id();
+        status = solene_bridge_answer_dialog(bridge, request_id, 999999, 1, { nullptr, 0 });
+        if (status != SOLENE_STATUS_OK)
+            return fail("answer unknown dialog: command returned " + std::to_string(status));
+        ReplyInfo reply;
+        if (!expect_reply(state, request_id, SOLENE_STATUS_INVALID_REQUEST, 0, reply, "answer unknown dialog"))
+            return false;
+
+        auto dialog_url = server.url("/dialogs.html");
+        solene_view_id view_id = 0;
+        if (!create_view_and_wait(bridge, state, dialog_url, 400, 300, view_id))
+            return false;
+        if (!wait_dialog_count(state, dialogs_before + 1, 30s))
+            return fail("timed out waiting for alert dialog: " + describe_view(state, view_id));
+        auto alert = dialog_at(state, dialogs_before);
+        if (!alert || alert->view_id != view_id || alert->type != SOLENE_DIALOG_ALERT
+            || alert->message != "hello alert" || !alert->default_text.empty())
+            return fail("alert dialog payload mismatch");
+        request_id = next_request_id();
+        status = solene_bridge_answer_dialog(bridge, request_id, alert->dialog_id, 0, { nullptr, 0 });
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_OK, view_id, "answer alert"))
+            return false;
+
+        if (!wait_dialog_count(state, dialogs_before + 2, 15s))
+            return fail("timed out waiting for confirm dialog: " + describe_view(state, view_id));
+        auto confirm = dialog_at(state, dialogs_before + 1);
+        if (!confirm || confirm->view_id != view_id || confirm->type != SOLENE_DIALOG_CONFIRM
+            || confirm->message != "are you sure?")
+            return fail("confirm dialog payload mismatch");
+        request_id = next_request_id();
+        status = solene_bridge_answer_dialog(bridge, request_id, confirm->dialog_id, 1, { nullptr, 0 });
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_OK, view_id, "answer confirm"))
+            return false;
+
+        if (!wait_dialog_count(state, dialogs_before + 3, 15s))
+            return fail("timed out waiting for prompt dialog: " + describe_view(state, view_id));
+        auto prompt = dialog_at(state, dialogs_before + 2);
+        if (!prompt || prompt->view_id != view_id || prompt->type != SOLENE_DIALOG_PROMPT
+            || prompt->message != "your name?" || prompt->default_text != "Ada")
+            return fail("prompt dialog payload mismatch");
+
+        request_id = next_request_id();
+        status = solene_bridge_answer_dialog(bridge, request_id, prompt->dialog_id, 1, { "\xFF", 1 });
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_INVALID_REQUEST, view_id, "reject invalid prompt UTF-8"))
+            return false;
+        request_id = next_request_id();
+        status = solene_bridge_answer_dialog(bridge, request_id, prompt->dialog_id, 1, { "Grace", 5 });
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_OK, view_id, "answer prompt"))
+            return false;
+        if (!wait_view(state, view_id, [](ViewState const& view) {
+                return view.title == "dialogs:true:Grace";
+            }, 15s))
+            return fail("accept dialogs did not finish: " + describe_view(state, view_id));
+        if (!close_view_and_wait(bridge, state, view_id, "close dialogs view"))
+            return false;
+
+        // Cancel confirm and prompt.
+        size_t cancel_base = dialog_count(state);
+        auto cancel_url = server.url("/dialogs-cancel.html");
+        solene_view_id cancel_view_id = 0;
+        if (!create_view_and_wait(bridge, state, cancel_url, 400, 300, cancel_view_id))
+            return false;
+        if (!wait_dialog_count(state, cancel_base + 1, 30s))
+            return fail("timed out waiting for cancel confirm dialog: " + describe_view(state, cancel_view_id));
+        auto cancel_confirm = dialog_at(state, cancel_base);
+        if (!cancel_confirm || cancel_confirm->type != SOLENE_DIALOG_CONFIRM || cancel_confirm->message != "continue?")
+            return fail("cancel confirm dialog payload mismatch");
+        request_id = next_request_id();
+        status = solene_bridge_answer_dialog(bridge, request_id, cancel_confirm->dialog_id, 0, { nullptr, 0 });
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_OK, cancel_view_id, "cancel confirm"))
+            return false;
+        if (!wait_dialog_count(state, cancel_base + 2, 15s))
+            return fail("timed out waiting for cancel prompt dialog: " + describe_view(state, cancel_view_id));
+        auto cancel_prompt = dialog_at(state, cancel_base + 1);
+        if (!cancel_prompt || cancel_prompt->type != SOLENE_DIALOG_PROMPT || cancel_prompt->message != "your name?")
+            return fail("cancel prompt dialog payload mismatch");
+        request_id = next_request_id();
+        status = solene_bridge_answer_dialog(bridge, request_id, cancel_prompt->dialog_id, 0, { "ignored", 7 });
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_OK, cancel_view_id, "cancel prompt"))
+            return false;
+        if (!wait_view(state, cancel_view_id, [](ViewState const& view) {
+                return view.title == "dialogs-cancel:false:none";
+            }, 15s))
+            return fail("cancelled dialogs did not finish: " + describe_view(state, cancel_view_id));
+        if (!close_view_and_wait(bridge, state, cancel_view_id, "close cancel dialogs view"))
+            return false;
+        std::cout << "dialog checks passed\n";
+    }
+
+    // Suppressed popup dialogs/clipboard/close events must not escape before the host accepts.
+    {
+        size_t popups_before = popup_count(state);
+        size_t dialogs_before = dialog_count(state);
+        size_t clipboard_before = clipboard_event_count(state);
+        auto alert_requests_before = server.response_complete_count("/popup-dialog-before-alert");
+        auto opener_url = server.url("/popup-dialog-opener.html");
+        solene_view_id opener_id = 0;
+        if (!create_view_and_wait(bridge, state, opener_url, 400, 300, opener_id))
+            return false;
+        if (!wait_popup_count(state, popups_before + 1, 20s))
+            return fail("timed out waiting for suppressed dialog popup request: " + describe_view(state, opener_id));
+        auto dialog_popup = popup_at(state, popups_before);
+        if (!dialog_popup)
+            return fail("missing suppressed dialog popup request");
+        if (!server.wait_for_response_complete_count("/popup-dialog-before-alert", alert_requests_before + 1, 15s))
+            return fail("popup dialog page did not reach alert (copy or script failed)");
+        // The synchronous XHR after the copy proves the script reached the pre-alert point;
+        // the short wait lets the renderer enter the alert so the old leak path is exercised.
+        std::this_thread::sleep_for(100ms);
+        if (dialog_count(state) != dialogs_before)
+            return fail("suppressed popup emitted DIALOG_REQUESTED before accept/reject");
+        if (clipboard_event_count(state) != clipboard_before)
+            return fail("suppressed popup emitted CLIPBOARD_CHANGED before accept/reject");
+        auto request_id = next_request_id();
+        auto status = solene_bridge_answer_popup(bridge, request_id, dialog_popup->popup_id, 0);
+        if (status != SOLENE_STATUS_OK)
+            return fail("reject suppressed dialog popup: command returned " + std::to_string(status));
+        ReplyInfo reply;
+        if (!expect_reply(state, request_id, SOLENE_STATUS_OK, 0, reply, "reject suppressed dialog popup"))
+            return false;
+        if (!close_view_and_wait(bridge, state, opener_id, "close suppressed dialog opener"))
+            return false;
+        if (dialog_count(state) != dialogs_before)
+            return fail("rejected suppressed popup leaked a dialog event");
+        if (clipboard_event_count(state) != clipboard_before)
+            return fail("rejected suppressed popup leaked a clipboard event");
+
+        // Accepting a popup with a queued dialog, clipboard write and focused input replays all of them.
+        popups_before = popup_count(state);
+        dialogs_before = dialog_count(state);
+        clipboard_before = clipboard_event_count(state);
+        auto queued_ready_before = server.response_complete_count("/popup-queued-ready");
+        auto queued_opener_url = server.url("/popup-queued-opener.html");
+        solene_view_id queued_opener_id = 0;
+        if (!create_view_and_wait(bridge, state, queued_opener_url, 400, 300, queued_opener_id))
+            return false;
+        if (!wait_popup_count(state, popups_before + 1, 20s))
+            return fail("timed out waiting for queued popup request: " + describe_view(state, queued_opener_id));
+        auto queued_popup = popup_at(state, popups_before);
+        if (!queued_popup)
+            return fail("missing queued popup request");
+        if (!server.wait_for_response_complete_count("/popup-queued-ready", queued_ready_before + 1, 15s))
+            return fail("queued popup did not reach its pre-alert state (copy failed?)");
+        if (dialog_count(state) != dialogs_before || clipboard_event_count(state) != clipboard_before
+            || state.unexpected_view_events != 0) {
+            return fail("suppressed queued popup leaked events before accept");
+        }
+        request_id = next_request_id();
+        status = solene_bridge_answer_popup(bridge, request_id, queued_popup->popup_id, 1);
+        if (status != SOLENE_STATUS_OK)
+            return fail("accept queued popup: command returned " + std::to_string(status));
+        if (!expect_reply(state, request_id, SOLENE_STATUS_OK, 0, reply, "accept queued popup"))
+            return false;
+        auto accepted_id = reply.created_view_id;
+        if (accepted_id == 0)
+            return fail("accepted queued popup reply carried no view id");
+        if (!wait_dialog_count(state, dialogs_before + 1, 15s))
+            return fail("queued popup dialog was not replayed after accept");
+        auto replayed_dialog = dialog_at(state, dialogs_before);
+        if (!replayed_dialog || replayed_dialog->view_id != accepted_id
+            || replayed_dialog->type != SOLENE_DIALOG_ALERT
+            || replayed_dialog->message != "queued popup alert") {
+            return fail("replayed popup dialog payload mismatch");
+        }
+        if (!wait_clipboard_event_count(state, clipboard_before + 1, 15s))
+            return fail("queued popup clipboard write was not replayed after accept");
+        auto replayed_clipboard = clipboard_event_at(state, clipboard_before);
+        if (!replayed_clipboard || replayed_clipboard->view_id != accepted_id
+            || replayed_clipboard->text != "queued popup clipboard") {
+            return fail("replayed popup clipboard payload mismatch");
+        }
+        if (!wait_view(state, accepted_id, [](ViewState const& view) {
+                return view.input_method_state_count > 0 && view.input_method_state.enabled;
+            }, 15s))
+            return fail("queued popup input-method state was not replayed after accept: " + describe_view(state, accepted_id));
+        request_id = next_request_id();
+        status = solene_bridge_answer_dialog(bridge, request_id, replayed_dialog->dialog_id, 1, { nullptr, 0 });
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_OK, accepted_id, "answer replayed popup dialog"))
+            return false;
+        if (!wait_view(state, accepted_id, [](ViewState const& view) {
+                return view.loaded || view.load_failed;
+            }, 15s))
+            return fail("queued popup did not finish loading after alert: " + describe_view(state, accepted_id));
+        if (!close_view_and_wait(bridge, state, accepted_id, "close accepted queued popup"))
+            return false;
+        if (!close_view_and_wait(bridge, state, queued_opener_id, "close queued popup opener"))
+            return false;
+
+        // A popup requested while the opener is still suppressed is dropped, not exposed.
+        popups_before = popup_count(state);
+        auto nested_after_before = server.request_count("/popup-nested-after");
+        auto nested_opener_url = server.url("/popup-nested-opener.html");
+        solene_view_id nested_opener_id = 0;
+        if (!create_view_and_wait(bridge, state, nested_opener_url, 400, 300, nested_opener_id))
+            return false;
+        if (!wait_popup_count(state, popups_before + 1, 20s))
+            return fail("timed out waiting for nested-popup outer request: " + describe_view(state, nested_opener_id));
+        if (!server.wait_for_request_count("/popup-nested-after", nested_after_before + 1, 15s))
+            return fail("nested popup outer page did not run window.open");
+        if (popup_count(state) != popups_before + 1 || state.unexpected_view_events != 0)
+            return fail("suppressed popup leaked a nested popup request");
+        auto nested_popup = popup_at(state, popups_before);
+        if (!nested_popup)
+            return fail("missing nested popup request");
+        request_id = next_request_id();
+        status = solene_bridge_answer_popup(bridge, request_id, nested_popup->popup_id, 0);
+        if (!expect_send_reply(request_id, status, SOLENE_STATUS_OK, 0, "reject nested popup outer"))
+            return false;
+        if (!close_view_and_wait(bridge, state, nested_opener_id, "close nested popup opener"))
+            return false;
+
+        // A suppressed popup that closes itself before the host answers is discarded silently.
+        popups_before = popup_count(state);
+        auto ping_requests_before = server.request_count("/popup-self-close-ping");
+        auto self_opener_url = server.url("/popup-self-close-opener.html");
+        solene_view_id self_opener_id = 0;
+        if (!create_view_and_wait(bridge, state, self_opener_url, 400, 300, self_opener_id))
+            return false;
+        if (!wait_popup_count(state, popups_before + 1, 20s))
+            return fail("timed out waiting for self-closing popup request: " + describe_view(state, self_opener_id));
+        auto self_popup = popup_at(state, popups_before);
+        if (!self_popup)
+            return fail("missing self-closing popup request");
+        (void)server.wait_for_request_count("/popup-self-close-ping", ping_requests_before + 1, 2s);
+        // Answer might race the deferred close; either an unknown-popup error or dropping it is fine,
+        // but no event for the unexposed view ID may ever have reached the host.
+        request_id = next_request_id();
+        status = solene_bridge_answer_popup(bridge, request_id, self_popup->popup_id, 0);
+        if (status != SOLENE_STATUS_OK)
+            return fail("answer self-closing popup: command returned " + std::to_string(status));
+        if (!wait_reply(state, request_id, reply))
+            return fail("answer self-closing popup: timed out waiting for reply");
+        if (reply.status != SOLENE_STATUS_OK && reply.status != SOLENE_STATUS_INVALID_REQUEST)
+            return fail("answer self-closing popup: unexpected " + reply_text(reply));
+        if (!close_view_and_wait(bridge, state, self_opener_id, "close self-close opener"))
+            return false;
+        std::cout << "suppressed popup event checks passed\n";
+    }
+
+    // Pending dialog map cleanup when a view closes or crashes.
+    {
+        auto alert_url = server.url("/dialog-alert-only.html");
+        solene_view_id alert_view = 0;
+        size_t dialogs_before = dialog_count(state);
+        if (!create_view_and_wait(bridge, state, alert_url, 400, 300, alert_view))
+            return false;
+        if (!wait_dialog_count(state, dialogs_before + 1, 20s))
+            return fail("timed out waiting for alert on closing view: " + describe_view(state, alert_view));
+        auto alert = dialog_at(state, dialogs_before);
+        if (!alert)
+            return fail("missing alert dialog on closing view");
+        if (!close_view_and_wait(bridge, state, alert_view, "close view with pending dialog"))
+            return false;
+        auto request_id = next_request_id();
+        auto status = solene_bridge_answer_dialog(bridge, request_id, alert->dialog_id, 1, { nullptr, 0 });
+        if (status != SOLENE_STATUS_OK)
+            return fail("answer dialog after view close: command returned " + std::to_string(status));
+        ReplyInfo reply;
+        if (!expect_reply(state, request_id, SOLENE_STATUS_INVALID_REQUEST, 0, reply, "answer dialog after view close"))
+            return false;
+    }
+
+    // Outgoing title strings must be well-formed UTF-8 even for lone surrogates in page titles.
+    {
+        auto wtf8_url = server.url("/wtf8.html");
+        solene_view_id wtf8_view = 0;
+        if (!create_view_and_wait(bridge, state, wtf8_url, 400, 300, wtf8_view))
+            return false;
+        if (!wait_view(state, wtf8_view, [](ViewState const& view) {
+                return view.loaded && view.title == "\xEF\xBF\xBD";
+            }, 20s))
+            return fail("lone surrogate title was not encoded as well-formed UTF-8: " + describe_view(state, wtf8_view));
+        if (!close_view_and_wait(bridge, state, wtf8_view, "close UTF-8 title view"))
+            return false;
+    }
+
+    // Twenty loaded tabs survive until shutdown and all report ViewClosed.
+    {
+        std::vector<solene_view_id> tab_views;
+        auto tab_url = server.url("/tab.html");
+        for (int i = 0; i < 20; ++i) {
+            solene_view_id tab_view = 0;
+            if (!create_view_and_wait(bridge, state, tab_url, 400, 300, tab_view))
+                return false;
+            tab_views.push_back(tab_view);
+        }
+        for (auto tab_view : tab_views) {
+            if (!wait_view(state, tab_view, [](ViewState const& view) {
+                    return view.loaded || view.load_failed || view.crashed || view.closed;
+                }, 30s))
+                return fail("timed out loading one of 20 tabs: " + describe_view(state, tab_view));
+            bool failed = false;
+            {
+                std::lock_guard lock(state.mutex);
+                auto const& view = state.views.at(tab_view);
+                failed = view.load_failed || view.crashed || view.closed;
+            }
+            if (failed)
+                return fail("one of 20 tabs failed before shutdown: " + describe_view(state, tab_view));
+        }
+        std::cout << "20-tab shutdown set up\n";
+    }
+
     // Unknown view on resize is an error reply too.
     {
         auto request_id = next_request_id();
@@ -1089,6 +2613,20 @@ bool run_tests(solene_bridge* bridge, TestState& state, std::string const& outpu
         if (!expect_reply(state, request_id, SOLENE_STATUS_INVALID_VIEW, 888888, reply, "resize unknown view"))
             return false;
     }
+
+    // Leave a suppressed popup unanswered across shutdown; it must not emit ViewClosed for an unexposed ID.
+    {
+        auto popups_before = popup_count(state);
+        auto pending_opener_url = server.url("/opener-loaded.html");
+        solene_view_id pending_opener_id = 0;
+        if (!create_view_and_wait(bridge, state, pending_opener_url, 400, 300, pending_opener_id))
+            return false;
+        if (!wait_popup_count(state, popups_before + 1, 20s))
+            return fail("timed out waiting for shutdown-pending popup request");
+    }
+
+    if (state.unexpected_view_events != 0)
+        return fail("received events for unexposed view IDs: " + std::to_string(state.unexpected_view_events));
 
     std::cout << "all events and commands succeeded\n";
     return true;
@@ -1243,6 +2781,15 @@ int main(int argc, char** argv)
             for (auto const& process : descendants)
                 message += " " + std::to_string(process.pid) + "(" + process.comm + ",ppid=" + std::to_string(process.ppid) + ")";
             ok = fail(message);
+        }
+
+        // No event for an unexposed view may have arrived during shutdown, including suppressed popups.
+        {
+            std::lock_guard lock(state.mutex);
+            if (state.unexpected_view_events != 0) {
+                ok = fail("received events for unexposed view IDs during shutdown: "
+                    + std::to_string(state.unexpected_view_events));
+            }
         }
 
         // Every remaining view must report ViewClosed before shutdown returns.
