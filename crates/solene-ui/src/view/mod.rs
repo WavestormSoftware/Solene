@@ -1,5 +1,6 @@
 //! Root view composition.
 
+mod basics;
 mod menus;
 mod page;
 mod sidebar;
@@ -48,6 +49,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
     } else {
         root = root.child(page::page_area(s, &t, cx));
+    }
+    if let Some(overlay) = basics::overlay(s, &t, cx) {
+        root = root.child(overlay);
     }
     root
 }

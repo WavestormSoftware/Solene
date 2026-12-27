@@ -3,12 +3,11 @@
 use rune::{Align, Cx, El, Tx, col, el, icon, row, text};
 use solene_core::{Density, LoadState, TabState};
 
-use crate::icons::{GLOBE, LOCK, REFRESH_CW, SERVER_CRASH, SOLENE_LOGO, TRIANGLE_ALERT};
+use crate::icons::{GLOBE, LOCK, SOLENE_LOGO};
 use crate::state::{PageKind, State, host_of_url};
 use crate::theme::ThemeTokens;
 use crate::view::widgets::{
-    letter_badge, primary_button, radius_for, skeleton_block, skeleton_line, tab_initial, ui_font,
-    ui_text,
+    letter_badge, radius_for, skeleton_block, skeleton_line, tab_initial, ui_font, ui_text,
 };
 
 fn page_padding(density: Density) -> f32 {
@@ -115,8 +114,8 @@ fn page_content(s: &State, t: &ThemeTokens) -> El {
         LoadState::NewTab => new_tab_page(t, pad),
         LoadState::Loading { .. } => loading_page(t, tab, pad),
         LoadState::Loaded => loaded_page(t, tab, pad),
-        LoadState::Failed { message } => error_page(s, t, tab, message, pad),
-        LoadState::Crashed { message } => crash_page(s, t, tab, message, pad),
+        LoadState::Failed { message } => crate::view::basics::error_page(s, t, tab, message),
+        LoadState::Crashed { message } => crate::view::basics::crash_page(s, t, tab, message),
     }
 }
 
@@ -226,83 +225,6 @@ fn loading_page(t: &ThemeTokens, tab: &TabState, pad: f32) -> El {
         .items_center()
         .padding(page_pad)
         .child(page)
-}
-
-fn error_page(s: &State, t: &ThemeTokens, tab: &TabState, message: &str, _pad: f32) -> El {
-    let host = host_of_url(&tab.url);
-    let host = if host.is_empty() {
-        host_or_url(tab)
-    } else {
-        host
-    };
-    let retry_focused = s.focused_key.as_deref() == Some("page-retry");
-    let compact = s.config.appearance.density == Density::Compact;
-    let icon_size = if compact { 32.0 } else { 42.0 };
-    page_shell("error-page")
-        .gap(10.0)
-        .child(
-            icon(&TRIANGLE_ALERT, icon_size)
-                .color(t.danger)
-                .a11y_hidden(),
-        )
-        .child(
-            ui_text("This page couldn't be loaded", t, 20.0, 650.0, t.text)
-                .align(Align::Center)
-                .role("heading"),
-        )
-        .child(ui_text(host, t, 12.5, 500.0, t.text_secondary).align(Align::Center))
-        .child(
-            text(message.to_string())
-                .font(crate::view::widgets::ui_font(t, 13.0, 400.0))
-                .color(t.text_secondary)
-                .wrap()
-                .max_w(460.0)
-                .align(Align::Center),
-        )
-        .child(el().mt(6.0).child(primary_button(
-            "page-retry",
-            "Try again",
-            Some(&REFRESH_CW),
-            t,
-            retry_focused,
-            |s: &mut State, _tx: &mut Tx| s.retry_active_tab(),
-        )))
-}
-
-fn crash_page(s: &State, t: &ThemeTokens, tab: &TabState, message: &str, _pad: f32) -> El {
-    let title = if tab.title.trim().is_empty() {
-        host_or_url(tab)
-    } else {
-        tab.title.clone()
-    };
-    let reload_focused = s.focused_key.as_deref() == Some("page-reload");
-    let compact = s.config.appearance.density == Density::Compact;
-    let icon_size = if compact { 32.0 } else { 42.0 };
-    page_shell("crash-page")
-        .gap(10.0)
-        .child(icon(&SERVER_CRASH, icon_size).color(t.danger).a11y_hidden())
-        .child(
-            ui_text("This tab crashed", t, 20.0, 650.0, t.text)
-                .align(Align::Center)
-                .role("heading"),
-        )
-        .child(ui_text(title, t, 12.5, 500.0, t.text_secondary).align(Align::Center))
-        .child(
-            text(message.to_string())
-                .font(crate::view::widgets::ui_font(t, 13.0, 400.0))
-                .color(t.text_secondary)
-                .wrap()
-                .max_w(460.0)
-                .align(Align::Center),
-        )
-        .child(el().mt(6.0).child(primary_button(
-            "page-reload",
-            "Reload page",
-            Some(&REFRESH_CW),
-            t,
-            reload_focused,
-            |s: &mut State, _tx: &mut Tx| s.retry_active_tab(),
-        )))
 }
 
 fn host_or_url(tab: &TabState) -> String {

@@ -133,6 +133,8 @@ pub(crate) struct State {
     applied_appearance: (AppearanceMode, bool),
     pub viewport: ViewportSize,
     pub extensions: Vec<&'static str>,
+    #[allow(dead_code)]
+    pub(crate) basics: crate::basics::BasicsState,
     surfaces: HashMap<ViewId, NativeSurface>,
     render_waker: Option<Waker>,
 }
@@ -171,6 +173,7 @@ impl State {
             next_config_check: 0.0,
             viewport: ViewportSize::new(1064, 700, 1.0),
             extensions: Vec::new(),
+            basics: crate::basics::BasicsState::default(),
             surfaces: HashMap::new(),
             render_waker: None,
         };
@@ -305,7 +308,7 @@ impl State {
 
     // ----- Engine bridge -------------------------------------------------
 
-    fn next_request(&mut self) -> RequestId {
+    pub(crate) fn next_request(&mut self) -> RequestId {
         let id = RequestId::new(self.next_request_id);
         self.next_request_id = self.next_request_id.wrapping_add(1).max(1);
         id
@@ -326,7 +329,7 @@ impl State {
         }
     }
 
-    fn send_untracked(&mut self, command: EngineCommand) {
+    pub(crate) fn send_untracked(&mut self, command: EngineCommand) {
         let _ = self.engine.send(command);
     }
 
@@ -450,53 +453,8 @@ impl State {
                 view_id,
                 url,
                 message,
-            } => {
-                let Some(tab_id) = self.tab_for_view(view_id) else {
-                    return false;
-                };
-                if !url.is_empty() {
-                    self.browser.set_url(tab_id, url);
-                }
-                if self
-                    .browser
-                    .tab(tab_id)
-                    .is_some_and(|tab| tab.title.is_empty() || tab.title == "New Tab")
-                {
-                    let title = fallback_title(
-                        self.browser
-                            .tab(tab_id)
-                            .map(|tab| tab.url.as_str())
-                            .unwrap_or(""),
-                    );
-                    if !title.is_empty() {
-                        self.browser.set_title(tab_id, title);
-                    }
-                }
-                self.browser.fail_load(tab_id, message);
-                self.refresh_address_if_idle();
-                true
-            }
-            EngineEvent::Crashed { view_id, reason } => {
-                let Some(tab_id) = self.tab_for_view(view_id) else {
-                    return false;
-                };
-                if self
-                    .browser
-                    .tab(tab_id)
-                    .is_some_and(|tab| tab.title.is_empty() || tab.title == "New Tab")
-                {
-                    let title = fallback_title(
-                        self.browser
-                            .tab(tab_id)
-                            .map(|tab| tab.url.as_str())
-                            .unwrap_or(""),
-                    );
-                    if !title.is_empty() {
-                        self.browser.set_title(tab_id, title);
-                    }
-                }
-                self.browser.crash(tab_id, reason)
-            }
+            } => self.on_load_failed(view_id, url, message),
+            EngineEvent::Crashed { view_id, reason } => self.on_crashed(view_id, reason),
             EngineEvent::ViewClosed { view_id } => {
                 self.surfaces.remove(&view_id);
                 let Some(tab_id) = self.tab_for_view(view_id) else {
@@ -558,17 +516,24 @@ impl State {
             }
             EngineEvent::PopupRequested {
                 popup_id,
-                opener: _,
-                url: _,
-            } => {
-                let request_id = self.next_request();
-                self.send_untracked(EngineCommand::AnswerPopup {
-                    request_id,
-                    popup_id,
-                    accept: false,
-                });
+                opener,
+                url,
+                activate,
+                is_popup,
+            } => self.on_popup_requested(popup_id, opener, url, activate, is_popup),
+            EngineEvent::CursorChanged { .. } | EngineEvent::InputMethodStateChanged { .. } => {
                 false
             }
+            EngineEvent::ClipboardChanged { view_id, text } => {
+                self.on_clipboard_changed(view_id, text)
+            }
+            EngineEvent::DialogRequested {
+                dialog_id,
+                view_id,
+                kind,
+                message,
+                default_text,
+            } => self.on_dialog_requested(dialog_id, view_id, kind, message, default_text),
         }
     }
 
@@ -578,7 +543,7 @@ impl State {
         reply: Result<EngineReply, EngineError>,
     ) -> bool {
         let Some(pending) = self.pending.remove(&request_id) else {
-            return false;
+            return self.handle_basics_reply(request_id, reply).unwrap_or(false);
         };
         let tab_exists = self.browser.tab(pending.tab).is_some();
         match reply {
@@ -634,7 +599,7 @@ impl State {
         changed
     }
 
-    fn tab_for_view(&self, view_id: ViewId) -> Option<TabId> {
+    pub(crate) fn tab_for_view(&self, view_id: ViewId) -> Option<TabId> {
         self.browser
             .tabs
             .iter()
@@ -642,7 +607,7 @@ impl State {
             .map(|tab| tab.id)
     }
 
-    fn push_resize_to_tab(&mut self, tab: TabId, view_id: ViewId) {
+    pub(crate) fn push_resize_to_tab(&mut self, tab: TabId, view_id: ViewId) {
         let request_id = self.next_request();
         let viewport = self.viewport;
         self.send_tracked(
@@ -693,7 +658,7 @@ impl State {
 
     // ----- Tab and navigation actions ----------------------------------
 
-    fn sync_address_after_tab_switch(&mut self) {
+    pub(crate) fn sync_address_after_tab_switch(&mut self) {
         if self.address_focused || self.focused_key.as_deref() == Some("address-input") {
             self.address_focused = true;
             self.suggestions_open = false;
@@ -1151,7 +1116,7 @@ impl State {
         self.last_address_sig = Some(self.current_address_sig());
     }
 
-    fn refresh_address_if_idle(&mut self) {
+    pub(crate) fn refresh_address_if_idle(&mut self) {
         if self.address_focused || self.suggestions_open {
             return;
         }
@@ -2887,6 +2852,8 @@ mod tests {
                 popup_id: RequestId::new(12),
                 opener: Some(ViewId::new(3)),
                 url: "https://example.com/popup".to_string(),
+                activate: true,
+                is_popup: false,
             },
         );
         assert!(!state.drain_engine());
