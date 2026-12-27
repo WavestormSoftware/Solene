@@ -195,7 +195,8 @@ private:
     solene_event_callback m_callback { nullptr };
     void* m_user_data { nullptr };
     std::string m_sdk_directory;
-    std::string m_user_data_directory;
+    std::string m_profile_directory;
+    int32_t m_mode { SOLENE_BRIDGE_MODE_NORMAL };
 
     std::mutex m_mutex;
     std::condition_variable m_condition;

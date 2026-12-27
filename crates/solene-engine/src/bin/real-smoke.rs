@@ -1,7 +1,7 @@
 //! Headless smoke test for the real LibWebView engine trait path.
 
 use solene_core::{FrameId, RequestId, ViewId};
-use solene_engine::real::{RealEngine, RealEngineOptions};
+use solene_engine::real::{RealEngine, RealEngineMode, RealEngineOptions};
 use solene_engine::{
     CreateViewOptions, Engine, EngineCommand, EngineError, EngineEvent, EngineReply, FrameData,
     ViewportSize,
@@ -307,18 +307,10 @@ fn create_view(
         .ok_or_else(|| "CreateView reply was not recorded".to_string())
 }
 
-fn run() -> Result<(), String> {
-    let user_data = std::env::temp_dir().join(format!("solene-real-smoke-{}", std::process::id()));
-    std::fs::create_dir_all(&user_data)
-        .map_err(|error| format!("failed to create temporary user data directory: {error}"))?;
-    let cleanup_dir = user_data.clone();
-
+fn run(options: RealEngineOptions) -> Result<(), String> {
     let result = (|| -> Result<(), String> {
-        let engine = RealEngine::with_options(RealEngineOptions {
-            sdk_directory: None,
-            user_data_directory: Some(user_data),
-        })
-        .map_err(|error| format!("RealEngine::with_options failed: {error}"))?;
+        let engine = RealEngine::with_options(options)
+            .map_err(|error| format!("RealEngine::with_options failed: {error}"))?;
 
         let capabilities = engine.capabilities();
         if !capabilities.cpu_frames || capabilities.dmabuf_frames {
@@ -563,19 +555,28 @@ fn run() -> Result<(), String> {
         Ok(())
     })();
 
-    for _ in 0..10 {
-        match std::fs::remove_dir_all(&cleanup_dir) {
-            Ok(()) => break,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
-            Err(_) => thread::sleep(Duration::from_millis(20)),
-        }
-    }
-
     result
 }
 
 fn main() {
-    match run() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let options = match args.as_slice() {
+        [] => RealEngineOptions {
+            sdk_directory: None,
+            profile_directory: None,
+            mode: RealEngineMode::SmokeTest,
+        },
+        [flag, profile] if flag == "--normal" => RealEngineOptions {
+            sdk_directory: None,
+            profile_directory: Some(profile.into()),
+            mode: RealEngineMode::Normal,
+        },
+        _ => {
+            eprintln!("usage: real-smoke [--normal <absolute-profile-dir>]");
+            std::process::exit(2);
+        }
+    };
+    match run(options) {
         Ok(()) => println!("real engine smoke test passed"),
         Err(error) => {
             eprintln!("real engine smoke test failed: {error}");

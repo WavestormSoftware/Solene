@@ -37,8 +37,11 @@
  *    frees the handle. The callback/userdata pair must stay valid until
  *    solene_bridge_destroy() returns.
  *
- * This version delivers CPU frames only (SOLENE_FRAME_KIND_CPU); the dma-buf
- * frame payload is declared for a later version and is not emitted.
+ * API version 2 delivers CPU frames only (SOLENE_FRAME_KIND_CPU); the dma-buf
+ * frame payload is declared for a later version and is not emitted. Version 2
+ * adds the normal (non-headless, persistent-profile) app host mode, input and
+ * IME commands, cursor/focus/visibility events, clipboard commands/events and
+ * page dialog events.
  */
 
 #ifndef SOLENE_BRIDGE_H
@@ -51,7 +54,7 @@
 extern "C" {
 #endif
 
-#define SOLENE_BRIDGE_API_VERSION 1u
+#define SOLENE_BRIDGE_API_VERSION 2u
 
 /* Opaque engine handle. */
 typedef struct solene_bridge solene_bridge;
@@ -61,6 +64,7 @@ typedef uint64_t solene_view_id;
 typedef uint64_t solene_request_id;
 typedef uint64_t solene_frame_id;
 typedef uint64_t solene_popup_id;
+typedef uint64_t solene_dialog_id;
 
 /* Fixed-width status values (maps to solene_engine::EngineError in Rust). */
 typedef int32_t solene_status;
@@ -80,6 +84,15 @@ typedef struct solene_str {
     size_t len;
 } solene_str;
 
+enum {
+    /* Normal application host: no headless/test mode, persistent profile,
+     * SQL database and helper sandboxes on, normal painting. */
+    SOLENE_BRIDGE_MODE_NORMAL = 0,
+    /* Headless smoke-test host: HeadlessMode::Test and IsTestMode::Yes with a
+     * temporary profile. Never use for the app. */
+    SOLENE_BRIDGE_MODE_SMOKE_TEST = 1,
+};
+
 typedef struct solene_bridge_options {
     /* Must be SOLENE_BRIDGE_API_VERSION. */
     uint32_t api_version;
@@ -92,19 +105,24 @@ typedef struct solene_bridge_options {
      */
     solene_str sdk_directory;
     /*
-     * Optional UTF-8 path used as XDG_CONFIG_HOME, XDG_DATA_HOME and
-     * XDG_CACHE_HOME for this engine's profile and helpers while the engine
-     * runs. The previous environment values are restored when the engine
-     * thread exits, whether startup succeeds or fails. Empty keeps the process
-     * environment as is. Note that LibWebView's test mode (used by this
-     * headless bridge) still forces a temporary profile under the system temp
-     * directory; the XDG directories still point at this directory.
+     * Normal mode: absolute UTF-8 path to Solene's persistent profile root
+     * (for example ~/.local/share/solene/profile). Passed to LibWebView as
+     * --profile-path; must be non-empty in normal mode. Smoke-test mode ignores
+     * it because test mode always uses a temporary profile. The bridge never
+     * calls setenv.
      */
-    solene_str user_data_directory;
+    solene_str profile_directory;
+    /* solene_bridge_mode value. */
+    int32_t mode;
+    /* Must be 0. */
+    int32_t reserved;
 } solene_bridge_options;
 
-#define SOLENE_BRIDGE_OPTIONS_INIT \
-    { SOLENE_BRIDGE_API_VERSION, 0u, { NULL, 0u }, { NULL, 0u } }
+#define SOLENE_BRIDGE_OPTIONS_INIT                                                       \
+    {                                                                                    \
+        SOLENE_BRIDGE_API_VERSION, 0u, { NULL, 0u }, { NULL, 0u },                        \
+            SOLENE_BRIDGE_MODE_NORMAL, 0                                                   \
+    }
 
 /* Event type tags for solene_event.type. */
 enum {
@@ -120,6 +138,10 @@ enum {
     SOLENE_EVENT_CRASHED = 10,
     SOLENE_EVENT_POPUP_REQUESTED = 11,
     SOLENE_EVENT_VIEW_CLOSED = 12,
+    SOLENE_EVENT_CURSOR_CHANGED = 13,
+    SOLENE_EVENT_INPUT_METHOD_STATE = 14,
+    SOLENE_EVENT_CLIPBOARD_CHANGED = 15,
+    SOLENE_EVENT_DIALOG_REQUESTED = 16,
 };
 
 /* Frame payload tags for solene_frame_ready_event.frame_kind. */
@@ -180,6 +202,174 @@ typedef struct solene_load_failed_event {
     solene_str message;
 } solene_load_failed_event;
 
+/* Input event constants. */
+
+enum {
+    SOLENE_MOD_ALT = 1u << 0,
+    SOLENE_MOD_CTRL = 1u << 1,
+    SOLENE_MOD_SHIFT = 1u << 2,
+    SOLENE_MOD_SUPER = 1u << 3,
+    SOLENE_MOD_KEYPAD = 1u << 4,
+};
+
+enum {
+    SOLENE_MOUSE_EVENT_MOVE = 1,
+    SOLENE_MOUSE_EVENT_DOWN = 2,
+    SOLENE_MOUSE_EVENT_UP = 3,
+    SOLENE_MOUSE_EVENT_LEAVE = 4,
+    SOLENE_MOUSE_EVENT_CANCEL = 5,
+    SOLENE_MOUSE_EVENT_WHEEL = 6,
+};
+
+/* Bit values for solene_mouse_event.button (one bit) and .buttons (OR of bits). */
+enum {
+    SOLENE_MOUSE_BUTTON_NONE = 0,
+    SOLENE_MOUSE_BUTTON_PRIMARY = 1,
+    SOLENE_MOUSE_BUTTON_MIDDLE = 2,
+    SOLENE_MOUSE_BUTTON_SECONDARY = 4,
+    SOLENE_MOUSE_BUTTON_BACKWARD = 8,
+    SOLENE_MOUSE_BUTTON_FORWARD = 16,
+};
+
+enum {
+    SOLENE_WHEEL_DISCRETE = 0,
+    SOLENE_WHEEL_PRECISE = 1,
+};
+
+enum {
+    SOLENE_SCROLL_PHASE_NONE = 0,
+    SOLENE_SCROLL_PHASE_ONGOING = 1,
+    SOLENE_SCROLL_PHASE_MOMENTUM = 2,
+    SOLENE_SCROLL_PHASE_ENDED = 3,
+};
+
+enum {
+    SOLENE_POINTER_MOUSE = 0,
+    SOLENE_POINTER_PEN = 1,
+    SOLENE_POINTER_TOUCH = 2,
+};
+
+enum {
+    SOLENE_KEY_EVENT_DOWN = 1,
+    SOLENE_KEY_EVENT_UP = 2,
+};
+
+enum {
+    SOLENE_TEXT_INPUT_SET_MARKED = 1,
+    SOLENE_TEXT_INPUT_COMMIT = 2,
+    SOLENE_TEXT_INPUT_UNMARK = 3,
+};
+
+/* Cursor shapes reported by SOLENE_EVENT_CURSOR_CHANGED. */
+enum {
+    SOLENE_CURSOR_NONE = 0,
+    SOLENE_CURSOR_HIDDEN = 1,
+    SOLENE_CURSOR_ARROW = 2,
+    SOLENE_CURSOR_CROSSHAIR = 3,
+    SOLENE_CURSOR_IBEAM = 4,
+    SOLENE_CURSOR_RESIZE_HORIZONTAL = 5,
+    SOLENE_CURSOR_RESIZE_VERTICAL = 6,
+    SOLENE_CURSOR_RESIZE_DIAGONAL_TLBR = 7,
+    SOLENE_CURSOR_RESIZE_DIAGONAL_BLTR = 8,
+    SOLENE_CURSOR_RESIZE_COLUMN = 9,
+    SOLENE_CURSOR_RESIZE_ROW = 10,
+    SOLENE_CURSOR_HAND = 11,
+    SOLENE_CURSOR_HELP = 12,
+    SOLENE_CURSOR_OPEN_HAND = 13,
+    SOLENE_CURSOR_DRAG = 14,
+    SOLENE_CURSOR_DRAG_COPY = 15,
+    SOLENE_CURSOR_DRAG_LINK = 16,
+    SOLENE_CURSOR_MOVE = 17,
+    SOLENE_CURSOR_WAIT = 18,
+    SOLENE_CURSOR_PROGRESS = 19,
+    SOLENE_CURSOR_DISALLOWED = 20,
+    SOLENE_CURSOR_EYEDROPPER = 21,
+    SOLENE_CURSOR_ZOOM_IN = 22,
+    SOLENE_CURSOR_ZOOM_OUT = 23,
+};
+
+/* Input modes in SOLENE_EVENT_INPUT_METHOD_STATE. */
+enum {
+    SOLENE_INPUT_MODE_NONE = 0,
+    SOLENE_INPUT_MODE_TEXT = 1,
+    SOLENE_INPUT_MODE_TELEPHONE = 2,
+    SOLENE_INPUT_MODE_URL = 3,
+    SOLENE_INPUT_MODE_EMAIL = 4,
+    SOLENE_INPUT_MODE_NUMERIC = 5,
+    SOLENE_INPUT_MODE_DECIMAL = 6,
+    SOLENE_INPUT_MODE_SEARCH = 7,
+};
+
+/* Dialog kinds in SOLENE_EVENT_DIALOG_REQUESTED. */
+enum {
+    SOLENE_DIALOG_ALERT = 1,
+    SOLENE_DIALOG_CONFIRM = 2,
+    SOLENE_DIALOG_PROMPT = 3,
+};
+
+/*
+ * Mouse input in logical (CSS) pixels relative to the page viewport's
+ * top-left. The bridge scales by the current device-pixel ratio.
+ * wheel_delta_x/y are positive scroll amounts in logical pixels; discrete
+ * wheel notches are reported as 40 logical pixels per line (the bridge derives
+ * tick counts). scroll_phase is meaningful for precise touchpad gestures.
+ */
+typedef struct solene_mouse_event {
+    solene_view_id view_id;
+    /* SOLENE_MOUSE_EVENT_* value. */
+    int32_t type;
+    /* SOLENE_MOUSE_BUTTON_* bit for Down/Up (NONE otherwise). */
+    int32_t button;
+    /* Bitmask of SOLENE_MOUSE_BUTTON_* currently held. */
+    uint32_t buttons;
+    /* Bitmask of SOLENE_MOD_* held. */
+    uint32_t modifiers;
+    int32_t click_count;
+    float x;
+    float y;
+    float wheel_delta_x;
+    float wheel_delta_y;
+    /* SOLENE_WHEEL_* value. */
+    int32_t wheel_precision;
+    /* SOLENE_SCROLL_PHASE_* value. */
+    int32_t scroll_phase;
+    /* SOLENE_POINTER_* value. */
+    int32_t pointer_type;
+    int32_t reserved;
+} solene_mouse_event;
+
+/*
+ * Keyboard event. key_code, physical_key and unmodified_key are Ladybird
+ * UIEvents::KeyCode numeric values (0 = Key_Invalid). code_point is a Unicode
+ * scalar for text-producing key presses (0 if none).
+ */
+typedef struct solene_key_event {
+    solene_view_id view_id;
+    /* SOLENE_KEY_EVENT_* value. */
+    int32_t type;
+    /* Bitmask of SOLENE_MOD_* held. */
+    uint32_t modifiers;
+    uint32_t key_code;
+    uint32_t physical_key;
+    uint32_t unmodified_key;
+    uint32_t code_point;
+    int32_t repeat;
+    int32_t should_insert_text;
+    int32_t reserved;
+} solene_key_event;
+
+/* Input-method (IME/dead-key composition) command. */
+typedef struct solene_text_input_event {
+    solene_view_id view_id;
+    /* SOLENE_TEXT_INPUT_* value. */
+    int32_t type;
+    int32_t replacement_start;
+    int32_t replacement_length;
+    int32_t reserved;
+    /* UTF-8 marked/committed text for SET_MARKED and COMMIT. */
+    solene_str text;
+} solene_text_input_event;
+
 typedef struct solene_cpu_frame {
     uint32_t width;
     uint32_t height;
@@ -232,15 +422,65 @@ typedef struct solene_crashed_event {
     solene_str reason;
 } solene_crashed_event;
 
+typedef struct solene_view_closed_event {
+    solene_view_id view_id;
+} solene_view_closed_event;
+
+typedef struct solene_cursor_changed_event {
+    solene_view_id view_id;
+    /* SOLENE_CURSOR_* value. */
+    int32_t cursor;
+    int32_t reserved;
+} solene_cursor_changed_event;
+
+/*
+ * The focused page field's text-input state. Text strings are UTF-8. caret_* is
+ * a logical-pixel rectangle relative to the page viewport when
+ * has_caret_rect != 0.
+ */
+typedef struct solene_input_method_state_event {
+    solene_view_id view_id;
+    int32_t enabled;
+    int32_t sensitive;
+    int32_t cursor_position;
+    int32_t anchor_position;
+    solene_str text_before_cursor;
+    solene_str text_after_cursor;
+    int32_t has_caret_rect;
+    float caret_x;
+    float caret_y;
+    float caret_width;
+    float caret_height;
+    /* SOLENE_INPUT_MODE_* value. */
+    int32_t input_mode;
+    int32_t reserved;
+} solene_input_method_state_event;
+
+/* The page wrote plain text to the system clipboard (copy/cut/JS clipboard). */
+typedef struct solene_clipboard_changed_event {
+    solene_view_id view_id;
+    solene_str text;
+} solene_clipboard_changed_event;
+
+typedef struct solene_dialog_requested_event {
+    solene_dialog_id dialog_id;
+    solene_view_id view_id;
+    /* SOLENE_DIALOG_* value. */
+    int32_t type;
+    int32_t reserved;
+    solene_str message;
+    solene_str default_text;
+} solene_dialog_requested_event;
+
 typedef struct solene_popup_requested_event {
     solene_popup_id popup_id;
     solene_view_id opener;
     solene_str url;
+    /* Non-zero asks the host to activate/select the new tab. */
+    int32_t activate;
+    /* Non-zero when the page opened a popup window rather than a tab. */
+    int32_t is_popup;
 } solene_popup_requested_event;
-
-typedef struct solene_view_closed_event {
-    solene_view_id view_id;
-} solene_view_closed_event;
 
 typedef struct solene_event {
     /* SOLENE_EVENT_* value. */
@@ -258,6 +498,10 @@ typedef struct solene_event {
         solene_crashed_event crashed;
         solene_popup_requested_event popup_requested;
         solene_view_closed_event view_closed;
+        solene_cursor_changed_event cursor_changed;
+        solene_input_method_state_event input_method_state;
+        solene_clipboard_changed_event clipboard_changed;
+        solene_dialog_requested_event dialog_requested;
     } u;
 } solene_event;
 
@@ -343,6 +587,47 @@ solene_status solene_bridge_release_frame(solene_bridge* bridge,
  */
 solene_status solene_bridge_answer_popup(solene_bridge* bridge,
     solene_request_id request_id, solene_popup_id popup_id, int32_t accept);
+
+/* Input, focus and visibility. All return a synchronous status and emit Reply. */
+
+solene_status solene_bridge_send_mouse_event(solene_bridge* bridge,
+    solene_request_id request_id, solene_mouse_event const* event);
+
+solene_status solene_bridge_send_key_event(solene_bridge* bridge,
+    solene_request_id request_id, solene_key_event const* event);
+
+solene_status solene_bridge_send_text_input(solene_bridge* bridge,
+    solene_request_id request_id, solene_text_input_event const* event);
+
+/* System focus of the window/tab (page focus, keyboard focus and caret). */
+solene_status solene_bridge_set_view_focus(solene_bridge* bridge,
+    solene_request_id request_id, solene_view_id view_id, int32_t focused);
+
+/* Whether the view is visible (visible tab/window). Hidden views get Hidden
+ * visibility state, lose system focus and do not accept input. */
+solene_status solene_bridge_set_view_visible(solene_bridge* bridge,
+    solene_request_id request_id, solene_view_id view_id, int32_t visible);
+
+/* Clipboard. The engine keeps the latest system clipboard text supplied by
+ * SOLENE_EVENT_CLIPBOARD_CHANGED / set_clipboard_text for page reads. */
+
+solene_status solene_bridge_set_clipboard_text(solene_bridge* bridge,
+    solene_request_id request_id, solene_str text);
+
+solene_status solene_bridge_copy_selection(solene_bridge* bridge,
+    solene_request_id request_id, solene_view_id view_id);
+
+solene_status solene_bridge_cut_selection(solene_bridge* bridge,
+    solene_request_id request_id, solene_view_id view_id);
+
+solene_status solene_bridge_paste_from_clipboard(solene_bridge* bridge,
+    solene_request_id request_id, solene_view_id view_id);
+
+/* Answer a SOLENE_EVENT_DIALOG_REQUESTED alert/confirm/prompt. `accept` is
+ * ignored for alerts; `text` is the response for prompts when accepted. */
+solene_status solene_bridge_answer_dialog(solene_bridge* bridge,
+    solene_request_id request_id, solene_dialog_id dialog_id, int32_t accept,
+    solene_str text);
 
 #ifdef __cplusplus
 }

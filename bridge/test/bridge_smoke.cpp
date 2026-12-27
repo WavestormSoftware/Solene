@@ -1153,41 +1153,6 @@ std::vector<DescendantProcess> find_descendant_processes()
     return result;
 }
 
-struct SavedEnv {
-    std::string name;
-    bool was_set { false };
-    std::string value;
-};
-
-std::vector<SavedEnv> save_xdg_environment()
-{
-    std::vector<SavedEnv> saved;
-    for (char const* name : { "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME" }) {
-        SavedEnv entry;
-        entry.name = name;
-        if (char const* value = std::getenv(name)) {
-            entry.was_set = true;
-            entry.value = value;
-        }
-        saved.push_back(std::move(entry));
-    }
-    return saved;
-}
-
-bool xdg_environment_matches(std::vector<SavedEnv> const& saved)
-{
-    for (auto const& entry : saved) {
-        char const* current = std::getenv(entry.name.c_str());
-        if (entry.was_set) {
-            if (!current || entry.value != current)
-                return false;
-        } else if (current) {
-            return false;
-        }
-    }
-    return true;
-}
-
 } // namespace
 
 int main(int argc, char** argv)
@@ -1227,30 +1192,15 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    auto temp_root = std::filesystem::temp_directory_path(error_code);
-    if (error_code) {
-        error_code.clear();
-        temp_root = "/tmp";
-    }
-    std::string user_data_dir = (temp_root / ("solene-bridge-smoke-" + std::to_string(::getpid()))).string();
-    std::filesystem::create_directories(user_data_dir, error_code);
-    if (error_code) {
-        std::cerr << "FAIL: cannot create temporary user data directory: " << error_code.message() << '\n';
-        return 1;
-    }
-
-    auto saved_xdg_environment = save_xdg_environment();
-
     TestState state;
     solene_bridge_options options {};
     options.api_version = SOLENE_BRIDGE_API_VERSION;
-    options.user_data_directory = { user_data_dir.data(), user_data_dir.size() };
+    options.mode = SOLENE_BRIDGE_MODE_SMOKE_TEST;
 
     solene_bridge* bridge = nullptr;
     auto create_status = solene_bridge_create(&options, &event_callback, &state, &bridge);
     if (create_status != SOLENE_STATUS_OK || !bridge) {
         std::cerr << "FAIL: solene_bridge_create returned " << create_status << '\n';
-        std::filesystem::remove_all(user_data_dir, error_code);
         return 1;
     }
 
@@ -1285,9 +1235,6 @@ int main(int argc, char** argv)
         auto shutdown_status = solene_bridge_shutdown(bridge);
         if (shutdown_status != SOLENE_STATUS_OK)
             ok = fail("shutdown returned " + std::to_string(shutdown_status));
-
-        if (!xdg_environment_matches(saved_xdg_environment))
-            ok = fail("XDG environment was not restored after shutdown");
 
         // While this process is still alive, shutdown must have left no helper or zygote children.
         auto descendants = find_descendant_processes();
@@ -1330,15 +1277,6 @@ int main(int argc, char** argv)
 
     solene_bridge_destroy(bridge);
     bridge = nullptr;
-
-    for (int attempt = 0; attempt < 10; ++attempt) {
-        std::filesystem::remove_all(user_data_dir, error_code);
-        if (!error_code || !std::filesystem::exists(user_data_dir))
-            break;
-        std::this_thread::sleep_for(20ms);
-    }
-    if (error_code && std::filesystem::exists(user_data_dir))
-        std::cerr << "warning: could not remove temporary user data directory " << user_data_dir << ": " << error_code.message() << '\n';
 
     std::cout << (ok ? "bridge smoke test passed\n" : "bridge smoke test failed\n");
     return ok ? 0 : 1;

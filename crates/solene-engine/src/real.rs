@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-const BRIDGE_API_VERSION: u32 = 1;
+const BRIDGE_API_VERSION: u32 = 2;
 
 const SOLENE_STATUS_OK: i32 = 0;
 const SOLENE_STATUS_NOT_RUNNING: i32 = 1;
@@ -54,12 +54,17 @@ struct SoleneStr {
     len: usize,
 }
 
+const SOLENE_BRIDGE_MODE_NORMAL: i32 = 0;
+const SOLENE_BRIDGE_MODE_SMOKE_TEST: i32 = 1;
+
 #[repr(C)]
 struct SoleneBridgeOptions {
     api_version: u32,
     flags: u32,
     sdk_directory: SoleneStr,
-    user_data_directory: SoleneStr,
+    profile_directory: SoleneStr,
+    mode: i32,
+    reserved: i32,
 }
 
 #[repr(C)]
@@ -263,16 +268,41 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-/// Options for [`RealEngine::with_options`]. Empty paths use the bridge's
-/// compiled-in SDK directory and the process XDG environment.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Host mode for [`RealEngine`]. The app uses [`RealEngineMode::Normal`];
+/// smoke tests use [`RealEngineMode::SmokeTest`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RealEngineMode {
+    /// Normal app host: persistent profile, SQL database, helper sandboxes and
+    /// normal painting/zygote.
+    #[default]
+    Normal,
+    /// Headless test host for smoke tests: `HeadlessMode::Test`,
+    /// `IsTestMode::Yes`, CPU-only painting and a temporary profile.
+    SmokeTest,
+}
+
+/// Options for [`RealEngine::with_options`]. Empty `sdk_directory` uses the
+/// bridge's compiled-in SDK directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RealEngineOptions {
     /// Directory passed to `WebView::Application` (normally `<sdk>/bin` or
     /// `<sdk>/libexec`). `None` uses the SDK built into the bridge.
     pub sdk_directory: Option<PathBuf>,
-    /// Directory used as `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and
-    /// `XDG_CACHE_HOME` for the engine's profile and helper processes.
-    pub user_data_directory: Option<PathBuf>,
+    /// Absolute persistent profile root. Required in [`RealEngineMode::Normal`]
+    /// and ignored in [`RealEngineMode::SmokeTest`].
+    pub profile_directory: Option<PathBuf>,
+    /// Host mode.
+    pub mode: RealEngineMode,
+}
+
+impl Default for RealEngineOptions {
+    fn default() -> Self {
+        Self {
+            sdk_directory: None,
+            profile_directory: None,
+            mode: RealEngineMode::Normal,
+        }
+    }
 }
 
 struct CallbackState {
@@ -585,21 +615,27 @@ impl RealEngine {
                 })
             })
             .transpose()?;
-        let user_data_directory = options
-            .user_data_directory
+        let profile_directory = options
+            .profile_directory
             .as_ref()
             .map(|path| {
                 path.to_str().map(str::to_owned).ok_or_else(|| {
-                    EngineError::Backend("bridge user data path is not valid UTF-8".to_string())
+                    EngineError::Backend("bridge profile path is not valid UTF-8".to_string())
                 })
             })
             .transpose()?;
+        let mode = match options.mode {
+            RealEngineMode::Normal => SOLENE_BRIDGE_MODE_NORMAL,
+            RealEngineMode::SmokeTest => SOLENE_BRIDGE_MODE_SMOKE_TEST,
+        };
 
         let options_c = SoleneBridgeOptions {
             api_version: BRIDGE_API_VERSION,
             flags: 0,
             sdk_directory: solene_str_from_str(sdk_directory.as_deref()),
-            user_data_directory: solene_str_from_str(user_data_directory.as_deref()),
+            profile_directory: solene_str_from_str(profile_directory.as_deref()),
+            mode,
+            reserved: 0,
         };
 
         let state = Arc::new(CallbackState {
@@ -609,7 +645,7 @@ impl RealEngine {
         let user_data = Arc::as_ptr(&state) as *mut c_void;
         let mut handle: *mut SoleneBridge = ptr::null_mut();
         // SAFETY: `options_c` holds pointers to `sdk_directory` and
-        // `user_data_directory` which outlive this call, and the bridge copies
+        // `profile_directory` which outlive this call, and the bridge copies
         // the bytes before returning. `state` stays alive in the returned
         // RealEngine until after solene_bridge_destroy. `handle` and the
         // callback types match the C header.
@@ -837,7 +873,10 @@ mod tests {
         assert_eq!(size_of::<SoleneFrameReadyEvent>(), 72);
         assert_eq!(size_of::<SoleneEvent>(), 80);
         assert_eq!(offset_of!(SoleneEvent, data), 8);
-        assert_eq!(size_of::<SoleneBridgeOptions>(), 40);
+        assert_eq!(size_of::<SoleneBridgeOptions>(), 48);
+        assert_eq!(offset_of!(SoleneBridgeOptions, profile_directory), 24);
+        assert_eq!(offset_of!(SoleneBridgeOptions, mode), 40);
+        assert_eq!(offset_of!(SoleneBridgeOptions, reserved), 44);
     }
 
     fn frame_event(

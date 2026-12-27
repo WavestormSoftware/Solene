@@ -100,6 +100,17 @@ fn page_content(s: &State, t: &ThemeTokens) -> El {
     let Some(tab) = s.browser.active_tab() else {
         return new_tab_page(t, pad);
     };
+    let surface = match tab.navigation.load {
+        LoadState::Loading { .. } | LoadState::Loaded => s.active_surface(),
+        _ => None,
+    };
+    if let Some(surface) = surface {
+        return el()
+            .key("page-surface")
+            .w_full()
+            .h_full()
+            .native_surface(surface, rune::SurfaceFit::Fit);
+    }
     match &tab.navigation.load {
         LoadState::NewTab => new_tab_page(t, pad),
         LoadState::Loading { .. } => loading_page(t, tab, pad),

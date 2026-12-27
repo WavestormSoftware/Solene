@@ -207,6 +207,31 @@ pub fn default_config_path() -> PathBuf {
     default_config_path_from(xdg.as_deref(), home.as_deref())
 }
 
+fn default_profile_dir_from(
+    xdg_data_home: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> PathBuf {
+    if let Some(xdg) = xdg_data_home.filter(|value| !value.is_empty()) {
+        PathBuf::from(xdg).join("solene").join("profile")
+    } else if let Some(home) = home.filter(|value| !value.is_empty()) {
+        PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join("solene")
+            .join("profile")
+    } else {
+        PathBuf::from("solene-profile")
+    }
+}
+
+/// Persistent LibWebView profile directory in Solene's own data folder
+/// (`$XDG_DATA_HOME/solene/profile`, normally `~/.local/share/solene/profile`).
+pub fn default_profile_dir() -> PathBuf {
+    let xdg = std::env::var_os("XDG_DATA_HOME");
+    let home = std::env::var_os("HOME");
+    default_profile_dir_from(xdg.as_deref(), home.as_deref())
+}
+
 /// Intermediate TOML shape with every field optional so missing sections and
 /// missing keys fall back to the defaults in `Config::default()`.
 #[derive(Debug, Default, Deserialize)]

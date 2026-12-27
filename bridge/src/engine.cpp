@@ -19,7 +19,9 @@
 #include <chrono>
 #include <cmath>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
+#include <dirent.h>
 #include <cstring>
 #include <fcntl.h>
 #include <sys/wait.h>
@@ -39,31 +41,41 @@ class BridgeApplication final : public WebView::Application {
     WEB_VIEW_APPLICATION(BridgeApplication)
 
 public:
-    explicit BridgeApplication(Optional<ByteString> ladybird_binary_path)
+    BridgeApplication(Optional<ByteString> ladybird_binary_path, bool smoke_test)
         : WebView::Application(std::move(ladybird_binary_path))
+        , m_smoke_test(smoke_test)
     {
     }
 
 private:
     virtual void create_platform_options(WebView::BrowserOptions& browser_options, WebView::RequestServerOptions&, WebView::WebContentOptions& web_content_options) override
     {
-        // Headless host for this phase. is_test_mode forces CPU painting and a temporary profile.
-        // should_coordinate_browser_process() stays at its default (true); this callback does not set
-        // the parsed command-line headless mode, so Application still coordinates on the temporary profile.
-        browser_options.headless_mode = WebView::HeadlessMode::Test;
-        browser_options.disable_sql_database = WebView::DisableSQLDatabase::Yes;
         // The host has no popup blocker: requests become SOLENE_EVENT_POPUP_REQUESTED.
         browser_options.allow_popups = WebView::AllowPopups::Yes;
-        // A zygote started by one view would outlive Application teardown because LibWebView keeps it
-        // in static storage; this headless host spawns each renderer directly.
-        browser_options.disable_zygote = WebView::DisableZygote::Yes;
-        web_content_options.is_test_mode = WebView::IsTestMode::Yes;
+        // Full Linux sandbox for every helper (bubblewrap is not used by LibWebView; helpers install
+        // no_new_privs + Landlock + seccomp). Keep it explicit so a future default cannot weaken it.
+        browser_options.disable_sandbox = WebView::DisableSandbox::No;
+        if (m_smoke_test) {
+            // Headless smoke tests only: test mode forces CPU painting, temporary profile and test helpers.
+            browser_options.headless_mode = WebView::HeadlessMode::Test;
+            browser_options.disable_sql_database = WebView::DisableSQLDatabase::Yes;
+            browser_options.disable_zygote = WebView::DisableZygote::Yes;
+            web_content_options.is_test_mode = WebView::IsTestMode::Yes;
+        } else {
+            // Normal application host: persistent profile passed with --profile-path, SQL cookies/database on,
+            // normal painting/GPU feature decisions, and the WebContent zygote on.
+            browser_options.disable_sql_database = WebView::DisableSQLDatabase::No;
+            browser_options.disable_zygote = WebView::DisableZygote::No;
+            web_content_options.is_test_mode = WebView::IsTestMode::No;
+        }
     }
 
     virtual Core::EventLoop& create_platform_event_loop() override
     {
         return Core::EventLoop::current();
     }
+
+    bool m_smoke_test { false };
 };
 
 solene_str to_c_str(StringView view)
@@ -100,55 +112,6 @@ Optional<Web::DevicePixelSize> device_viewport_size(uint32_t width, uint32_t hei
     return Web::DevicePixelSize { device_width, device_height };
 }
 
-class ScopedXdgEnvironment {
-public:
-    ScopedXdgEnvironment()
-    {
-        char const* names[] { "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME" };
-        for (size_t i = 0; i < m_saved.size(); ++i) {
-            m_saved[i].name = names[i];
-            if (char const* value = ::getenv(names[i])) {
-                m_saved[i].was_set = true;
-                m_saved[i].value = value;
-            }
-        }
-    }
-
-    ~ScopedXdgEnvironment()
-    {
-        if (!m_applied)
-            return;
-        for (auto const& saved : m_saved) {
-            if (saved.was_set)
-                (void)::setenv(saved.name, saved.value.c_str(), 1);
-            else
-                (void)::unsetenv(saved.name);
-        }
-    }
-
-    ScopedXdgEnvironment(ScopedXdgEnvironment const&) = delete;
-    ScopedXdgEnvironment& operator=(ScopedXdgEnvironment const&) = delete;
-
-    void apply(std::string const& directory)
-    {
-        m_applied = true;
-        for (auto const& saved : m_saved) {
-            if (::setenv(saved.name, directory.c_str(), 1) != 0) {
-                warnln("solene-bridge: failed to set {}: {}", StringView { saved.name, strlen(saved.name) }, strerror(errno));
-            }
-        }
-    }
-
-private:
-    struct Saved {
-        char const* name { nullptr };
-        bool was_set { false };
-        std::string value;
-    };
-    std::array<Saved, 3> m_saved;
-    bool m_applied { false };
-};
-
 std::atomic<bool> s_engine_exists { false };
 
 std::vector<pid_t> collect_helper_pids()
@@ -167,6 +130,57 @@ std::vector<pid_t> collect_helper_pids()
         }
     });
     return pids;
+}
+
+// The LibWebView zygote lives in a function-local static and is not tracked by the ProcessManager, so its
+// socket stays open until this process exits. After the Application is destroyed, find any remaining direct
+// ladybird-* children (including that zygote) and reap them with the same bounded wait as other helpers.
+std::vector<pid_t> collect_direct_ladybird_children()
+{
+    std::vector<pid_t> pids;
+    DIR* directory = ::opendir("/proc");
+    if (!directory)
+        return pids;
+    auto self = ::getpid();
+    while (auto* entry = ::readdir(directory)) {
+        char* end = nullptr;
+        long pid_value = ::strtol(entry->d_name, &end, 10);
+        if (!end || *end != '\0' || pid_value <= 0)
+            continue;
+        auto stat_path = ByteString::formatted("/proc/{}/stat", pid_value);
+        int fd = ::open(stat_path.characters(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0)
+            continue;
+        char buffer[512];
+        ssize_t length = ::read(fd, buffer, sizeof(buffer) - 1);
+        ::close(fd);
+        if (length <= 0)
+            continue;
+        buffer[length] = '\0';
+        char* open_paren = ::strchr(buffer, '(');
+        char* close_paren = ::strrchr(buffer, ')');
+        if (!open_paren || !close_paren || close_paren <= open_paren)
+            continue;
+        StringView comm { open_paren + 1, static_cast<size_t>(close_paren - open_paren - 1) };
+        if (!comm.starts_with("ladybird-"sv))
+            continue;
+        char state = 0;
+        pid_t ppid = 0;
+        if (::sscanf(close_paren + 1, " %c %d", &state, &ppid) != 2)
+            continue;
+        if (ppid == self)
+            pids.push_back(static_cast<pid_t>(pid_value));
+    }
+    ::closedir(directory);
+    return pids;
+}
+
+void append_unique_pids(std::vector<pid_t>& destination, std::vector<pid_t> const& source)
+{
+    for (auto pid : source) {
+        if (std::find(destination.begin(), destination.end(), pid) == destination.end())
+            destination.push_back(pid);
+    }
 }
 
 void wait_for_helper_exit(std::vector<pid_t>& pids, std::chrono::milliseconds timeout)
@@ -214,8 +228,9 @@ BridgeEngine::BridgeEngine(solene_bridge_options const& options, solene_event_ca
 {
     if (options.sdk_directory.data && options.sdk_directory.len > 0)
         m_sdk_directory.assign(options.sdk_directory.data, options.sdk_directory.len);
-    if (options.user_data_directory.data && options.user_data_directory.len > 0)
-        m_user_data_directory.assign(options.user_data_directory.data, options.user_data_directory.len);
+    if (options.profile_directory.data && options.profile_directory.len > 0)
+        m_profile_directory.assign(options.profile_directory.data, options.profile_directory.len);
+    m_mode = options.mode;
 }
 
 BridgeEngine::~BridgeEngine()
@@ -336,24 +351,20 @@ void BridgeEngine::drain_wake_pipe()
 
 void BridgeEngine::run()
 {
-    ScopedXdgEnvironment xdg_environment;
-    if (!m_user_data_directory.empty()) {
-        ByteString user_data_directory { m_user_data_directory.c_str(), m_user_data_directory.size() };
-        if (auto result = Core::Directory::create(user_data_directory, Core::Directory::CreateDirectories::Yes); result.is_error()) {
-            warnln("solene-bridge: failed to create user data directory '{}': {}", user_data_directory, result.error());
-        } else {
-            xdg_environment.apply(m_user_data_directory);
-        }
-    }
-
     Core::EventLoop event_loop;
     m_event_loop = &event_loop;
 
     bool initialized = false;
     std::vector<pid_t> helper_pids;
+    bool smoke_test = m_mode == SOLENE_BRIDGE_MODE_SMOKE_TEST;
     {
+        Vector<ByteString> argument_backing;
+        argument_backing.append(ByteString { "solene-bridge"sv });
+        if (!smoke_test)
+            argument_backing.append(ByteString::formatted("--profile-path={}", m_profile_directory.c_str()));
         Vector<StringView> argument_strings;
-        argument_strings.append("solene-bridge"sv);
+        for (auto const& argument : argument_backing)
+            argument_strings.append(argument.view());
         Main::Arguments app_arguments {
             .argc = 0,
             .argv = nullptr,
@@ -367,11 +378,24 @@ void BridgeEngine::run()
             app_directory = LexicalPath::join(ByteString { SOLENE_BRIDGE_DEFAULT_SDK_DIR }, "bin"sv).string();
         }
 
-        auto app_or_error = BridgeApplication::create(app_arguments, Optional<ByteString> { app_directory });
+        auto app_or_error = BridgeApplication::create(app_arguments, Optional<ByteString> { app_directory }, smoke_test);
         if (app_or_error.is_error()) {
             warnln("solene-bridge: failed to initialize LibWebView: {}", app_or_error.error());
         } else {
             OwnPtr<WebView::Application> application = app_or_error.release_value();
+
+            // Telemetry stays off for both modes: no crash uploads/saving, no background networking, no update
+            // checks. Site issue reports have no host hook and are never triggered. The SDK is built with
+            // LADYBIRD_ENABLE_UPDATE_CHECK=OFF, and these settings remain off if that changes.
+            auto& settings = WebView::Application::settings();
+            settings.set_crash_report_sending(WebView::CrashReportSending::NeverSend);
+            settings.set_background_networking_enabled(false);
+            settings.set_filter_list_updates_enabled(false);
+#if defined(LADYBIRD_HAS_UPDATE_CHECK)
+            settings.set_update_checks_enabled(false);
+#endif
+            if (auto result = settings.complete_first_run(); result.is_error())
+                warnln("solene-bridge: could not complete first-run settings: {}", result.error());
 
             auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
             auto theme_or_error = Gfx::load_system_theme(theme_path.string());
@@ -408,7 +432,9 @@ void BridgeEngine::run()
         }
     }
 
-    // The Application is gone and its helper connections are closed; make sure no helper is left.
+    // The Application is gone and its helper connections are closed; make sure no helper or the
+    // LibWebView zygote (kept in a static after Application teardown) is left behind.
+    append_unique_pids(helper_pids, collect_direct_ladybird_children());
     reap_helper_processes(std::move(helper_pids));
     Core::ThreadEventQueue::destroy_current();
     m_event_loop = nullptr;
@@ -879,7 +905,7 @@ uint32_t solene_bridge_api_version(void)
 
 char const* solene_bridge_version(void)
 {
-    return "solene-bridge 0.1.0";
+    return "solene-bridge 0.2.0";
 }
 
 solene_status solene_bridge_create(solene_bridge_options const* options, solene_event_callback callback, void* user_data, solene_bridge** out_bridge)
@@ -891,8 +917,18 @@ solene_status solene_bridge_create(solene_bridge_options const* options, solene_
         return SOLENE_STATUS_BACKEND_ERROR;
     if (options->sdk_directory.len > 0 && !options->sdk_directory.data)
         return SOLENE_STATUS_INVALID_REQUEST;
-    if (options->user_data_directory.len > 0 && !options->user_data_directory.data)
+    if (options->profile_directory.len > 0 && !options->profile_directory.data)
         return SOLENE_STATUS_INVALID_REQUEST;
+    if (options->reserved != 0)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    if (options->mode != SOLENE_BRIDGE_MODE_NORMAL && options->mode != SOLENE_BRIDGE_MODE_SMOKE_TEST)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    if (options->mode == SOLENE_BRIDGE_MODE_NORMAL) {
+        if (options->profile_directory.len == 0)
+            return SOLENE_STATUS_INVALID_REQUEST;
+        if (options->profile_directory.data[0] != '/')
+            return SOLENE_STATUS_INVALID_REQUEST;
+    }
 
     bool expected = false;
     if (!solene::s_engine_exists.compare_exchange_strong(expected, true))
@@ -1055,6 +1091,57 @@ solene_status solene_bridge_answer_popup(solene_bridge* bridge, solene_request_i
     command.popup_id = popup_id;
     command.flag = accept != 0 ? 1 : 0;
     return enqueue_for(bridge, std::move(command));
+}
+
+// Input/clipboard/dialog commands are implemented in the input and everyday-basics build steps.
+solene_status solene_bridge_send_mouse_event(solene_bridge* bridge, solene_request_id, solene_mouse_event const* event)
+{
+    return (!bridge || !event) ? SOLENE_STATUS_INVALID_REQUEST : SOLENE_STATUS_UNSUPPORTED;
+}
+
+solene_status solene_bridge_send_key_event(solene_bridge* bridge, solene_request_id, solene_key_event const* event)
+{
+    return (!bridge || !event) ? SOLENE_STATUS_INVALID_REQUEST : SOLENE_STATUS_UNSUPPORTED;
+}
+
+solene_status solene_bridge_send_text_input(solene_bridge* bridge, solene_request_id, solene_text_input_event const* event)
+{
+    return (!bridge || !event) ? SOLENE_STATUS_INVALID_REQUEST : SOLENE_STATUS_UNSUPPORTED;
+}
+
+solene_status solene_bridge_set_view_focus(solene_bridge* bridge, solene_request_id, solene_view_id, int32_t)
+{
+    return bridge ? SOLENE_STATUS_UNSUPPORTED : SOLENE_STATUS_INVALID_REQUEST;
+}
+
+solene_status solene_bridge_set_view_visible(solene_bridge* bridge, solene_request_id, solene_view_id, int32_t)
+{
+    return bridge ? SOLENE_STATUS_UNSUPPORTED : SOLENE_STATUS_INVALID_REQUEST;
+}
+
+solene_status solene_bridge_set_clipboard_text(solene_bridge* bridge, solene_request_id, solene_str)
+{
+    return bridge ? SOLENE_STATUS_UNSUPPORTED : SOLENE_STATUS_INVALID_REQUEST;
+}
+
+solene_status solene_bridge_copy_selection(solene_bridge* bridge, solene_request_id, solene_view_id)
+{
+    return bridge ? SOLENE_STATUS_UNSUPPORTED : SOLENE_STATUS_INVALID_REQUEST;
+}
+
+solene_status solene_bridge_cut_selection(solene_bridge* bridge, solene_request_id, solene_view_id)
+{
+    return bridge ? SOLENE_STATUS_UNSUPPORTED : SOLENE_STATUS_INVALID_REQUEST;
+}
+
+solene_status solene_bridge_paste_from_clipboard(solene_bridge* bridge, solene_request_id, solene_view_id)
+{
+    return bridge ? SOLENE_STATUS_UNSUPPORTED : SOLENE_STATUS_INVALID_REQUEST;
+}
+
+solene_status solene_bridge_answer_dialog(solene_bridge* bridge, solene_request_id, solene_dialog_id, int32_t, solene_str)
+{
+    return bridge ? SOLENE_STATUS_UNSUPPORTED : SOLENE_STATUS_INVALID_REQUEST;
 }
 
 }

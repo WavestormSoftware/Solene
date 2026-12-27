@@ -3,13 +3,15 @@
 use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
-use rune::{ColorScheme, Key, KeyEvent, PointerEvent, TextEdit, Tx, Waker};
+use rune::native_surface::{ByteFrame, ColorInfo, Format};
+use rune::{ColorScheme, Key, KeyEvent, NativeSurface, PointerEvent, TextEdit, Tx, Waker};
 use solene_core::{
     AddressShows, AppearanceMode, BrowserState, Config, ConfigError, ConfigStore, LoadState,
     ReloadResult, RequestId, SidebarSide, TabId, TabState, ViewId,
 };
 use solene_engine::{
-    CreateViewOptions, Engine, EngineCommand, EngineError, EngineEvent, EngineReply, ViewportSize,
+    CreateViewOptions, Engine, EngineCommand, EngineError, EngineEvent, EngineReply, FrameData,
+    PixelFormat, ViewportSize,
 };
 
 use crate::theme::{ThemeTokens, resolve_theme};
@@ -131,6 +133,8 @@ pub(crate) struct State {
     applied_appearance: (AppearanceMode, bool),
     pub viewport: ViewportSize,
     pub extensions: Vec<&'static str>,
+    surfaces: HashMap<ViewId, NativeSurface>,
+    render_waker: Option<Waker>,
 }
 
 impl State {
@@ -167,6 +171,8 @@ impl State {
             next_config_check: 0.0,
             viewport: ViewportSize::new(1064, 700, 1.0),
             extensions: Vec::new(),
+            surfaces: HashMap::new(),
+            render_waker: None,
         };
         state.sync_address_text_now();
         state
@@ -206,6 +212,27 @@ impl State {
             self.sidebar_width_override
                 .unwrap_or(clamp_sidebar_width(self.config.layout.sidebar_width as f32))
         }
+    }
+
+    pub(crate) fn active_surface(&self) -> Option<&NativeSurface> {
+        let tab = self.browser.active_tab()?;
+        let view_id = tab.view?;
+        self.surfaces.get(&view_id)
+    }
+
+    pub(crate) fn install_render_waker(&mut self, waker: Waker) {
+        self.render_waker = Some(waker.clone());
+        for surface in self.surfaces.values() {
+            surface.set_waker(waker.clone());
+        }
+    }
+
+    fn surface_for_view(&mut self, view_id: ViewId) -> &NativeSurface {
+        let surface = self.surfaces.entry(view_id).or_default();
+        if let Some(waker) = &self.render_waker {
+            surface.set_waker(waker.clone());
+        }
+        surface
     }
 
     pub(crate) fn page_kind(&self) -> PageKind {
@@ -471,6 +498,7 @@ impl State {
                 self.browser.crash(tab_id, reason)
             }
             EngineEvent::ViewClosed { view_id } => {
+                self.surfaces.remove(&view_id);
                 let Some(tab_id) = self.tab_for_view(view_id) else {
                     return false;
                 };
@@ -481,10 +509,44 @@ impl State {
                 frame_id,
                 frame,
             } => {
-                // Phase 1 renders placeholder page content, never engine surfaces. Drop the
-                // frame payload and release the slot so the engine can reuse it.
-                drop(frame);
+                let mut changed = false;
                 if self.tab_for_view(view_id).is_some() {
+                    let mut pushed = false;
+                    if let FrameData::Cpu(cpu) = frame {
+                        let mut pixels = cpu.pixels;
+                        let format = match cpu.format {
+                            PixelFormat::Bgra8888Premultiplied => Format::Bgra,
+                            PixelFormat::Rgba8888Premultiplied => {
+                                // Rune's CPU NativeSurface has no RGBA8888 format; swizzle to BGRA.
+                                for pixel in pixels.as_chunks_mut::<4>().0 {
+                                    pixel.swap(0, 2);
+                                }
+                                Format::Bgra
+                            }
+                        };
+                        let byte_frame = ByteFrame::new(
+                            cpu.width,
+                            cpu.height,
+                            format,
+                            ColorInfo::default(),
+                            [pixels, Vec::new()],
+                        );
+                        let surface = self.surface_for_view(view_id);
+                        let result = if cpu.stride == cpu.width.saturating_mul(4) {
+                            surface.push_bytes(byte_frame, frame_id.get())
+                        } else {
+                            let stride = cpu.stride as usize;
+                            surface.push_strided_bytes(
+                                byte_frame.with_stride_bytes(stride),
+                                frame_id.get(),
+                            )
+                        };
+                        pushed = result.is_ok();
+                        if let Err(error) = result {
+                            eprintln!("solene: failed to present page frame: {error}");
+                        }
+                    }
+                    changed = pushed;
                     let request_id = self.next_request();
                     self.send_untracked(EngineCommand::ReleaseFrame {
                         request_id,
@@ -492,7 +554,7 @@ impl State {
                         frame_id,
                     });
                 }
-                false
+                changed
             }
             EngineEvent::PopupRequested {
                 popup_id,
@@ -1250,6 +1312,7 @@ pub(crate) fn desired_color_scheme(config: &Config) -> ColorScheme {
 
 pub(crate) fn setup_state(s: &mut State, waker: Waker) {
     let wake: Waker = waker.clone();
+    s.install_render_waker(waker);
     s.engine.set_wake_callback(Some(Box::new(move || wake())));
 }
 
@@ -1695,6 +1758,7 @@ pub(crate) fn on_app_key(state: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool 
 fn reset_browser(state: &mut State) {
     state.browser.tabs.clear();
     state.browser.active_tab = None;
+    state.surfaces.clear();
 }
 
 fn push_tab(
@@ -2626,7 +2690,8 @@ mod tests {
                 }),
             },
         );
-        assert!(!state.drain_engine());
+        assert!(state.drain_engine());
+        assert!(state.active_surface().is_some());
         let sent = take_commands(&commands);
         assert_eq!(sent.len(), 1);
         match &sent[0] {

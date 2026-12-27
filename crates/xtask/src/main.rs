@@ -15,7 +15,7 @@ usage:
   cargo xtask engine status
   cargo xtask engine fetch
   cargo xtask engine build
-  cargo xtask dev --mock [-- <app args>...]
+  cargo xtask dev [--mock] [-- <app args>...]
   cargo xtask check
 ";
 
@@ -24,7 +24,7 @@ enum Command {
     EngineStatus,
     EngineFetch,
     EngineBuild,
-    Dev { args: Vec<String> },
+    Dev { mock: bool, args: Vec<String> },
     Check,
     Help,
 }
@@ -54,13 +54,10 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
                     forwarded.push(arg.clone());
                 }
             }
-            if !has_mock {
-                return Err(
-                    "`dev` currently runs only the mock UI; pass `--mock` (the real engine is not connected yet)"
-                        .to_string(),
-                );
-            }
-            Ok(Command::Dev { args: forwarded })
+            Ok(Command::Dev {
+                mock: has_mock,
+                args: forwarded,
+            })
         }
         [command] if command == "check" => Ok(Command::Check),
         [] => Err("missing command".to_string()),
@@ -107,11 +104,11 @@ fn execute(command: Command) -> Result<(), String> {
             Ok(())
         }
         Command::EngineBuild => engine_build(&root),
-        Command::Dev { args } => dev(&root, &args),
+        Command::Dev { mock, args } => dev(&root, mock, &args),
     }
 }
 
-fn dev(root: &Path, args: &[String]) -> Result<(), String> {
+fn dev(root: &Path, mock: bool, args: &[String]) -> Result<(), String> {
     // `rune dev` gives watch-and-restart (or dx hot patching when installed) for the
     // interactive app. Headless snapshots pass extra args and exit immediately, so
     // use a plain cargo run for those.
@@ -122,14 +119,24 @@ fn dev(root: &Path, args: &[String]) -> Result<(), String> {
             .arg("dev")
             .arg("--manifest-path")
             .arg(&manifest)
-            .args(["--bin", "solene", "--", "--mock"]);
+            .args(["--bin", "solene"]);
+        if !mock {
+            rune.args(["--features", "real"]);
+        }
         if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
             let socket = PathBuf::from(runtime_dir).join("solene-dev.sock");
             rune.arg("--inspect-socket").arg(socket);
         }
+        rune.arg("--");
+        if mock {
+            rune.arg("--mock");
+        }
         match rune.status() {
             Ok(status) if status.success() => return Ok(()),
-            Ok(status) => return Err(format!("mock UI exited with {}", check_status(status))),
+            Ok(status) => {
+                let label = if mock { "mock UI" } else { "Solene" };
+                return Err(format!("{label} exited with {}", check_status(status)));
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 // Fall through to cargo run when the Rune CLI is not installed.
             }
@@ -138,17 +145,23 @@ fn dev(root: &Path, args: &[String]) -> Result<(), String> {
     }
 
     let mut command = ProcessCommand::new("cargo");
-    command
-        .current_dir(root)
-        .args(["run", "-p", "solene", "--", "--mock"])
-        .args(args);
+    command.current_dir(root).args(["run", "-p", "solene"]);
+    if !mock {
+        command.args(["--features", "real"]);
+    }
+    command.arg("--");
+    if mock {
+        command.arg("--mock");
+    }
+    command.args(args);
     let status = command
         .status()
         .map_err(|error| format!("failed to run cargo: {error}"))?;
     if status.success() {
         Ok(())
     } else {
-        Err(format!("mock UI exited with {}", check_status(status)))
+        let label = if mock { "mock UI" } else { "Solene" };
+        Err(format!("{label} exited with {}", check_status(status)))
     }
 }
 
@@ -218,11 +231,22 @@ mod tests {
         assert_eq!(parse_args(&args(&["check"])), Ok(Command::Check));
         assert_eq!(
             parse_args(&args(&["dev", "--mock"])),
-            Ok(Command::Dev { args: vec![] })
+            Ok(Command::Dev {
+                mock: true,
+                args: vec![]
+            })
+        );
+        assert_eq!(
+            parse_args(&args(&["dev"])),
+            Ok(Command::Dev {
+                mock: false,
+                args: vec![]
+            })
         );
         assert_eq!(
             parse_args(&args(&["dev", "--mock", "--snap", "out.png"])),
             Ok(Command::Dev {
+                mock: true,
                 args: vec!["--snap".to_string(), "out.png".to_string()],
             })
         );
@@ -238,7 +262,6 @@ mod tests {
         assert!(parse_args(&args(&["engine"])).is_err());
         assert!(parse_args(&args(&["engine", "unknown"])).is_err());
         assert!(parse_args(&args(&["engine", "status", "extra"])).is_err());
-        assert!(parse_args(&args(&["dev"])).is_err());
         assert!(parse_args(&args(&["unknown"])).is_err());
     }
 }

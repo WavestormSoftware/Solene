@@ -1,11 +1,21 @@
-//! Solene browser binary: wires the mock engine (phase 1) into the Rune UI.
+//! Solene browser binary: wires the engine into the Rune UI.
+//!
+//! `cargo xtask dev` builds with the `real` feature and runs LibWebView.
+//! `cargo xtask dev --mock` (and a default `cargo build`) uses the mock engine.
 
 #![forbid(unsafe_code)]
 
 use std::path::PathBuf;
 
+#[cfg(feature = "real")]
+use solene_core::default_profile_dir;
 use solene_core::{ConfigStore, default_config_path};
+use solene_engine::Engine;
+
+#[cfg(any(feature = "mock", not(feature = "real")))]
 use solene_engine::mock::MockEngine;
+#[cfg(feature = "real")]
+use solene_engine::real::{RealEngine, RealEngineMode, RealEngineOptions};
 
 fn config_path_from_args(mut args: impl Iterator<Item = String>) -> Option<PathBuf> {
     while let Some(arg) = args.next() {
@@ -61,13 +71,111 @@ fn theme_name() -> Option<String> {
     theme_name_from_args(std::env::args().skip(1))
 }
 
+fn initial_url_from_args(mut args: impl Iterator<Item = String>) -> Option<String> {
+    while let Some(arg) = args.next() {
+        if let Some(value) = arg.strip_prefix("--url=") {
+            if !value.trim().is_empty() {
+                return Some(value.trim().to_string());
+            }
+            continue;
+        }
+        if arg == "--url"
+            && let Some(value) = args.next()
+            && !value.trim().is_empty()
+        {
+            return Some(value.trim().to_string());
+        }
+        if arg.starts_with("http://")
+            || arg.starts_with("https://")
+            || arg.starts_with("about:")
+            || arg.starts_with("data:")
+            || arg.starts_with("file://")
+        {
+            return Some(arg);
+        }
+    }
+    None
+}
+
+fn initial_url() -> Option<String> {
+    if let Ok(url) = std::env::var("SOLENE_URL")
+        && !url.trim().is_empty()
+    {
+        return Some(url.trim().to_string());
+    }
+    initial_url_from_args(std::env::args().skip(1))
+}
+
+fn mock_requested() -> bool {
+    std::env::args().skip(1).any(|arg| arg == "--mock")
+}
+
+#[cfg(any(feature = "real", test))]
+fn profile_dir_from_args(mut args: impl Iterator<Item = String>) -> Option<PathBuf> {
+    while let Some(arg) = args.next() {
+        if let Some(value) = arg.strip_prefix("--profile-dir=") {
+            if !value.trim().is_empty() {
+                return Some(PathBuf::from(value));
+            }
+            continue;
+        }
+        if arg == "--profile-dir"
+            && let Some(value) = args.next()
+            && !value.trim().is_empty()
+        {
+            return Some(PathBuf::from(value));
+        }
+    }
+    None
+}
+
+#[cfg(feature = "real")]
+fn profile_dir() -> PathBuf {
+    if let Ok(path) = std::env::var("SOLENE_PROFILE")
+        && !path.trim().is_empty()
+    {
+        return PathBuf::from(path);
+    }
+    profile_dir_from_args(std::env::args().skip(1)).unwrap_or_else(default_profile_dir)
+}
+
+fn build_engine(use_mock: bool) -> Box<dyn Engine> {
+    if !use_mock {
+        #[cfg(feature = "real")]
+        {
+            let options = RealEngineOptions {
+                sdk_directory: None,
+                profile_directory: Some(profile_dir()),
+                mode: RealEngineMode::Normal,
+            };
+            match RealEngine::with_options(options) {
+                Ok(engine) => return Box::new(engine),
+                Err(error) => {
+                    eprintln!("solene: failed to start the real engine: {error}");
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
+    #[cfg(feature = "mock")]
+    {
+        Box::new(MockEngine::new())
+    }
+    #[cfg(not(feature = "mock"))]
+    {
+        eprintln!("solene: this build has no mock engine; rebuild with --features mock");
+        std::process::exit(1);
+    }
+}
+
 fn main() {
-    // `--mock` is accepted and is the only engine wired in phase 1. Rune owns its own
-    // tooling flags (`--snap`, `--tree`, `--scene`, ...); app arguments stay in extra_args().
-    let engine = Box::new(MockEngine::new());
+    // Rune owns its own tooling flags (`--snap`, `--tree`, `--scene`, ...);
+    // app arguments stay in extra_args().
+    let engine = build_engine(mock_requested());
     let store = ConfigStore::new(config_path());
     let options = solene_ui::RunOptions {
         theme: theme_name(),
+        initial_url: initial_url(),
     };
     solene_ui::run_with_options(engine, store, options);
 }
@@ -103,6 +211,36 @@ mod tests {
             None
         );
         assert_eq!(config_path_from_args(args(&["--config"])), None);
+    }
+
+    #[test]
+    fn profile_argument_accepts_both_forms() {
+        assert_eq!(
+            profile_dir_from_args(args(&["--profile-dir", "/tmp/solene-profile"])),
+            Some(PathBuf::from("/tmp/solene-profile"))
+        );
+        assert_eq!(
+            profile_dir_from_args(args(&["--profile-dir=/tmp/solene-profile", "--mock"])),
+            Some(PathBuf::from("/tmp/solene-profile"))
+        );
+        assert_eq!(profile_dir_from_args(args(&["--profile-dir", ""])), None);
+    }
+
+    #[test]
+    fn initial_url_argument_accepts_url_forms() {
+        assert_eq!(
+            initial_url_from_args(args(&["--url", "https://example.com/"])),
+            Some("https://example.com/".to_string())
+        );
+        assert_eq!(
+            initial_url_from_args(args(&["--mock", "--url=https://github.com/"])),
+            Some("https://github.com/".to_string())
+        );
+        assert_eq!(
+            initial_url_from_args(args(&["https://www.wikipedia.org/"])),
+            Some("https://www.wikipedia.org/".to_string())
+        );
+        assert_eq!(initial_url_from_args(args(&["--mock", "not-a-url"])), None);
     }
 
     #[test]

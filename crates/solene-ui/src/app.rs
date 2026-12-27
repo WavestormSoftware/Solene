@@ -19,6 +19,8 @@ pub struct RunOptions {
     /// Theme name override (e.g. `wavestorm`) applied after loading config and before
     /// the first frame; snapshot scenes and app arguments use this.
     pub theme: Option<String>,
+    /// Optional URL to open at startup in the active tab.
+    pub initial_url: Option<String>,
 }
 
 /// Run the Solene UI against `engine`.
@@ -38,6 +40,9 @@ pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, opti
         .filter(|theme| !theme.trim().is_empty())
     {
         state.set_theme_override(theme);
+    }
+    if let Some(url) = options.initial_url.as_deref() {
+        state.navigate_active(url);
     }
     let initial_scheme = desired_color_scheme(&state.config);
     let mut spec = AppSpec::without_init("Solene", (1280.0, 800.0), view);
