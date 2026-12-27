@@ -16,17 +16,19 @@ The Rune skill was copied from `skills/rune/SKILL.md` at that commit
 ## Setup checks
 
 - System: Artix Linux, x86-64, glibc 2.44, 32 cores, 30 GiB RAM, 382 GiB free on `/home`.
-- Toolchain: default rustc/cargo 1.97.1, rust-analyzer 1.97.1, clangd 23.1.7, cmake, ninja, zstd, gh (authenticated as `Damianttje`). `rustup` also has 1.98.0 and 1.99.0 installed; default still needs to move to 1.99+ for Rune.
+- Toolchain: `rust-toolchain.toml` pins Rust 1.99.0 with rust-analyzer, rustfmt and clippy; 1.98.0 and 1.99.0 toolchains are installed. clangd 23.1.7, cmake, ninja, zstd, gh (authenticated as `Damianttje`).
 - `opencode.json`: valid JSON and valid against the OpenCode v2.6.7 config schema (`https://opencode.ai/config.json`).
 - Language servers: `rust-analyzer` and `clangd` both answered an LSP `initialize` request.
 - `rune` CLI is not installed yet; its MCP entry is disabled until phase 1, as planned.
 
 ## Phase 0: engine SDK
 
-Approved; interfaces committed, builders starting. Image pin: Fedora 43 by
-digest (glibc 2.42, Qt 6.10.3). Key contract and SDK layout are in
-`engine/README.md`; `engine/fix-sdk-headers.sh` runs from scratch and is part
-of the key.
+Interfaces and builder work are committed locally (key `7b40895d…` for the
+current inputs). Image pin: Fedora 43 by manifest-list digest (glibc 2.42,
+Qt 6.10.3). Key contract and SDK layout are in `engine/README.md`;
+`engine/fix-sdk-headers.sh` is written from scratch, runs after install, and is
+part of the key. CI has not run yet: the rewritten root history needs a
+force-push approval first. No SDK has been fetched or measured yet.
 
 ### Source-check findings (27 Dec 2026)
 
@@ -57,11 +59,22 @@ Contradictions between `plan.md` and the pinned sources, recorded in
 
 ## What works
 
-- Repository scaffolding, plan and agent setup (phase 0 not started).
+- Repository scaffolding, setup checks, clean root history.
+- Engine pin, key script, header-fix script, SDK layout documentation.
+- `cargo xtask engine status/fetch/build` and `cargo xtask check`; 28 unit
+  tests pass, including key parity with `engine/build-sdk.sh key`.
+- `.github/workflows/engine.yml`: pinned container, split deps/engine jobs,
+  caches, release publication; YAML and action versions checked.
+- `tools/sdk-smoke`: C++ LibWebView smoke host written against the pinned
+  headers; CMake configure checked against a fake SDK.
+- `engine/fix-sdk-headers.sh` logic checked with a synthetic SDK tree.
 
 ## What does not work yet
 
-- No engine SDK, bridge, `xtask`, Rust crates or UI exist yet.
+- No CI-built SDK or committed checksum (`engine/checksums/<key>.sha256`
+  missing), so `engine fetch` stops with the intended error.
+- `tools/sdk-smoke` has not been compiled or run against the real SDK.
+- No bridge, UI or other crates yet.
 
 ## Measurements
 
