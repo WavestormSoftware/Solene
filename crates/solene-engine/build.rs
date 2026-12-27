@@ -30,6 +30,8 @@ fn main() {
         "src/bridge_internal.h",
         "src/engine.cpp",
         "src/view.cpp",
+        "src/input.cpp",
+        "src/basics.cpp",
     ] {
         println!(
             "cargo:rerun-if-changed={}",

@@ -114,19 +114,21 @@ void BridgeView::install_callbacks()
         });
     };
 
-    on_new_web_view = [this](Web::HTML::ActivateTab, Web::HTML::WebViewHints, WebView::CanonicalTraversable& traversable) -> String {
-        return m_engine.create_popup_view(*this, traversable);
+    on_new_web_view = [this](Web::HTML::ActivateTab activate_tab, Web::HTML::WebViewHints hints, WebView::CanonicalTraversable& traversable) -> String {
+        return m_engine.create_popup_view(*this, traversable, activate_tab == Web::HTML::ActivateTab::Yes, hints.popup);
     };
 
-    // There is no dialog UI yet: answer prompts without blocking the page.
-    on_request_alert = [this](Utf16String const&) {
-        alert_closed();
+    on_request_alert = [this](Utf16String const& message) {
+        request_alert(message);
     };
-    on_request_confirm = [this](Utf16String const&) {
-        confirm_closed(false);
+    on_request_confirm = [this](Utf16String const& message) {
+        request_confirm(message);
     };
-    on_request_prompt = [this](Utf16String const&, Utf16String const&) {
-        prompt_closed({});
+    on_request_prompt = [this](Utf16String const& message, Utf16String const& default_text) {
+        request_prompt(message, default_text);
+    };
+    on_request_set_prompt_text = [this](Utf16String const& text) {
+        request_set_prompt_text(text);
     };
     on_request_before_unload = [](String const&, Function<void(bool)> on_complete) {
         on_complete(true);
@@ -140,6 +142,8 @@ void BridgeView::install_callbacks()
     on_request_permission = [](WebView::PermissionPromptRequest const&, WebView::PermissionPromptCallback on_outcome) {
         on_outcome(Web::Permissions::PromptOutcome::Dismissed);
     };
+
+    install_input_callbacks();
 }
 
 void BridgeView::detach_navigation_listener()
@@ -154,6 +158,8 @@ void BridgeView::detach_handlers()
 {
     m_detached = true;
     detach_navigation_listener();
+    detach_input_callbacks();
+    detach_basics();
 
     on_ready_to_paint = nullptr;
     on_close = nullptr;

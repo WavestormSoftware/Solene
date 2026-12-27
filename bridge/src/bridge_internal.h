@@ -16,6 +16,7 @@
 #include <LibGfx/Bitmap.h>
 #include <LibGfx/SharedImageBuffer.h>
 #include <LibURL/URL.h>
+#include <LibWebCommon/Clipboard/SystemClipboard.h>
 #include <LibWebCommon/PixelUnits.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/CanonicalTraversable.h>
@@ -32,6 +33,13 @@
 
 namespace solene {
 
+inline solene_str to_c_str(StringView view)
+{
+    if (view.is_empty())
+        return { nullptr, 0 };
+    return { view.characters_without_null_termination(), view.length() };
+}
+
 enum class CommandKind {
     CreateView,
     CloseView,
@@ -43,6 +51,16 @@ enum class CommandKind {
     Resize,
     ReleaseFrame,
     AnswerPopup,
+    SendMouseEvent,
+    SendKeyEvent,
+    SendTextInput,
+    SetFocus,
+    SetVisible,
+    SetClipboardText,
+    CopySelection,
+    CutSelection,
+    PasteFromClipboard,
+    AnswerDialog,
     Shutdown,
 };
 
@@ -52,12 +70,36 @@ struct Command {
     solene_view_id view_id { 0 };
     solene_frame_id frame_id { 0 };
     solene_popup_id popup_id { 0 };
+    solene_dialog_id dialog_id { 0 };
     solene_view_id opener { 0 };
     std::string text;
     uint32_t viewport_width { 0 };
     uint32_t viewport_height { 0 };
     float scale { 1.0f };
     int32_t flag { 0 };
+    // Input event fields (plain data copied from the C ABI structs).
+    int32_t mouse_type { 0 };
+    int32_t mouse_button { 0 };
+    int32_t click_count { 0 };
+    int32_t wheel_precision { 0 };
+    int32_t scroll_phase { 0 };
+    int32_t pointer_type { 0 };
+    uint32_t buttons { 0 };
+    uint32_t modifiers { 0 };
+    float x { 0.0f };
+    float y { 0.0f };
+    float wheel_delta_x { 0.0f };
+    float wheel_delta_y { 0.0f };
+    int32_t key_type { 0 };
+    int32_t repeat { 0 };
+    int32_t should_insert_text { 0 };
+    uint32_t key_code { 0 };
+    uint32_t physical_key { 0 };
+    uint32_t unmodified_key { 0 };
+    uint32_t code_point { 0 };
+    int32_t text_input_type { 0 };
+    int32_t replacement_start { 0 };
+    int32_t replacement_length { 0 };
 };
 
 class BridgeEngine;
@@ -79,6 +121,17 @@ public:
     void resize(Web::DevicePixelSize viewport_size, double device_pixel_ratio);
     void activate_after_popup_accept();
     void detach_handlers();
+
+    // Input hooks implemented in input.cpp.
+    void install_input_callbacks();
+    void detach_input_callbacks();
+
+    // Everyday-basics hooks implemented in basics.cpp.
+    void request_alert(Utf16String const& message);
+    void request_confirm(Utf16String const& message);
+    void request_prompt(Utf16String const& message, Utf16String const& default_text);
+    void request_set_prompt_text(Utf16String const& text);
+    void detach_basics();
 
     solene_view_id bridge_id() const { return m_bridge_id; }
     solene_view_id opener_id() const { return m_opener; }
@@ -103,6 +156,9 @@ private:
     virtual void did_accept_presented_backing_store(i32 bitmap_id, Gfx::IntRect damage_rect) override;
     virtual void release_backing_store(i32 bitmap_id) override;
     virtual void did_change_state() override;
+    virtual Web::Clipboard::SystemClipboardItem clipboard_item() const override;
+    virtual void read_clipboard_item(Function<void(Web::Clipboard::SystemClipboardItem)>) const override;
+    virtual void insert_clipboard_item(Web::Clipboard::SystemClipboardItem) override;
 
     BridgeEngine& m_engine;
     solene_view_id m_bridge_id;
@@ -140,6 +196,7 @@ private:
     Optional<URL::URL> m_pending_initial_url;
     u64 m_navigation_listener_id { 0 };
     bool m_has_navigation_listener { false };
+    solene_dialog_id m_pending_dialog_id { 0 };
 };
 
 class BridgeEngine {
@@ -162,10 +219,35 @@ public:
     void emit_load_failed(solene_view_id view_id, StringView url, StringView message);
     void emit_frame_ready(solene_view_id view_id, Gfx::Bitmap const& bitmap);
     void emit_crashed(solene_view_id view_id, StringView reason);
-    void emit_popup_requested(solene_popup_id popup_id, solene_view_id opener, StringView url);
+    void emit_popup_requested(solene_popup_id popup_id, solene_view_id opener, StringView url,
+        bool activate, bool is_popup);
     void emit_view_closed(solene_view_id view_id);
 
-    String create_popup_view(BridgeView& opener, WebView::CanonicalTraversable& traversable);
+    // Implemented in input.cpp.
+    void emit_cursor_changed(solene_view_id view_id, Gfx::Cursor const& cursor);
+    void emit_input_method_state(solene_view_id view_id, WebView::ViewImplementation::InputMethodState const& state,
+        double device_pixel_ratio);
+    void handle_mouse_event(Command const& command);
+    void handle_key_event(Command const& command);
+    void handle_text_input(Command const& command);
+    void handle_set_focus(Command const& command);
+
+    // Implemented in basics.cpp.
+    void emit_clipboard_changed(solene_view_id view_id, StringView text);
+    void emit_dialog_requested(solene_dialog_id dialog_id, solene_view_id view_id, int32_t dialog_type,
+        StringView message, StringView default_text);
+    void handle_set_visible(Command const& command);
+    void handle_set_clipboard_text(Command const& command);
+    void handle_copy_selection(Command const& command);
+    void handle_cut_selection(Command const& command);
+    void handle_paste_from_clipboard(Command const& command);
+    void handle_answer_dialog(Command const& command);
+    std::string const& clipboard_text() const { return m_clipboard_text; }
+    void set_clipboard_text(std::string text) { m_clipboard_text = std::move(text); }
+    solene_dialog_id next_dialog_id() { return m_next_dialog_id++; }
+
+    String create_popup_view(BridgeView& opener, WebView::CanonicalTraversable& traversable,
+        bool activate_tab, bool is_popup);
     void request_view_close_from_page(solene_view_id view_id);
 
 private:
@@ -217,9 +299,12 @@ private:
     std::unordered_map<solene_view_id, std::unique_ptr<BridgeView>> m_views;
     std::unordered_map<solene_popup_id, solene_view_id> m_pending_popups;
     std::unordered_map<solene_view_id, std::deque<solene_frame_id>> m_outstanding_frames;
+    std::unordered_map<solene_dialog_id, solene_view_id> m_pending_dialogs;
+    std::string m_clipboard_text;
     solene_view_id m_next_view_id { 1 };
     solene_popup_id m_next_popup_id { 1 };
     solene_frame_id m_next_frame_id { 1 };
+    solene_dialog_id m_next_dialog_id { 1 };
 };
 
 }

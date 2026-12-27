@@ -78,13 +78,6 @@ private:
     bool m_smoke_test { false };
 };
 
-solene_str to_c_str(StringView view)
-{
-    if (view.is_empty())
-        return { nullptr, 0 };
-    return { view.characters_without_null_termination(), view.length() };
-}
-
 bool copy_string(solene_str value, std::string& out)
 {
     if (value.len == 0) {
@@ -532,6 +525,36 @@ void BridgeEngine::handle_command(Command const& command)
     case CommandKind::AnswerPopup:
         handle_answer_popup(command);
         break;
+    case CommandKind::SendMouseEvent:
+        handle_mouse_event(command);
+        break;
+    case CommandKind::SendKeyEvent:
+        handle_key_event(command);
+        break;
+    case CommandKind::SendTextInput:
+        handle_text_input(command);
+        break;
+    case CommandKind::SetFocus:
+        handle_set_focus(command);
+        break;
+    case CommandKind::SetVisible:
+        handle_set_visible(command);
+        break;
+    case CommandKind::SetClipboardText:
+        handle_set_clipboard_text(command);
+        break;
+    case CommandKind::CopySelection:
+        handle_copy_selection(command);
+        break;
+    case CommandKind::CutSelection:
+        handle_cut_selection(command);
+        break;
+    case CommandKind::PasteFromClipboard:
+        handle_paste_from_clipboard(command);
+        break;
+    case CommandKind::AnswerDialog:
+        handle_answer_dialog(command);
+        break;
     case CommandKind::Shutdown:
         destroy_all_views(true);
         if (m_event_loop)
@@ -678,6 +701,12 @@ bool BridgeEngine::destroy_view(solene_view_id view_id, bool notify_closed, bool
         else
             ++popup;
     }
+    for (auto dialog = m_pending_dialogs.begin(); dialog != m_pending_dialogs.end();) {
+        if (dialog->second == view_id)
+            dialog = m_pending_dialogs.erase(dialog);
+        else
+            ++dialog;
+    }
 
     view->detach_handlers();
     if (prepare_close && view->has_traversable()) {
@@ -704,9 +733,11 @@ void BridgeEngine::destroy_all_views(bool notify)
     for (auto view_id : view_ids)
         destroy_view(view_id, notify);
     m_pending_popups.clear();
+    m_pending_dialogs.clear();
 }
 
-String BridgeEngine::create_popup_view(BridgeView& opener, WebView::CanonicalTraversable& traversable)
+String BridgeEngine::create_popup_view(BridgeView& opener, WebView::CanonicalTraversable& traversable,
+    bool activate_tab, bool is_popup)
 {
     auto id = m_next_view_id++;
     auto view = std::make_unique<BridgeView>(*this, id, opener.device_viewport_size(), opener.device_scale(),
@@ -725,7 +756,7 @@ String BridgeEngine::create_popup_view(BridgeView& opener, WebView::CanonicalTra
 
     auto popup_id = m_next_popup_id++;
     m_pending_popups.emplace(popup_id, id);
-    emit_popup_requested(popup_id, opener.bridge_id(), url_bytes.view());
+    emit_popup_requested(popup_id, opener.bridge_id(), url_bytes.view(), activate_tab, is_popup);
 
     return view_pointer->handle();
 }
@@ -876,13 +907,16 @@ void BridgeEngine::emit_crashed(solene_view_id view_id, StringView reason)
     emit(event);
 }
 
-void BridgeEngine::emit_popup_requested(solene_popup_id popup_id, solene_view_id opener, StringView url)
+void BridgeEngine::emit_popup_requested(solene_popup_id popup_id, solene_view_id opener, StringView url,
+    bool activate, bool is_popup)
 {
     solene_event event {};
     event.type = SOLENE_EVENT_POPUP_REQUESTED;
     event.u.popup_requested.popup_id = popup_id;
     event.u.popup_requested.opener = opener;
     event.u.popup_requested.url = to_c_str(url);
+    event.u.popup_requested.activate = activate ? 1 : 0;
+    event.u.popup_requested.is_popup = is_popup ? 1 : 0;
     emit(event);
 }
 
@@ -1093,55 +1127,145 @@ solene_status solene_bridge_answer_popup(solene_bridge* bridge, solene_request_i
     return enqueue_for(bridge, std::move(command));
 }
 
-// Input/clipboard/dialog commands are implemented in the input and everyday-basics build steps.
-solene_status solene_bridge_send_mouse_event(solene_bridge* bridge, solene_request_id, solene_mouse_event const* event)
+// Input events.
+solene_status solene_bridge_send_mouse_event(solene_bridge* bridge, solene_request_id request_id, solene_mouse_event const* event)
 {
-    return (!bridge || !event) ? SOLENE_STATUS_INVALID_REQUEST : SOLENE_STATUS_UNSUPPORTED;
+    if (!bridge || !event)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    solene::Command command;
+    command.kind = solene::CommandKind::SendMouseEvent;
+    command.request_id = request_id;
+    command.view_id = event->view_id;
+    command.mouse_type = event->type;
+    command.mouse_button = event->button;
+    command.buttons = event->buttons;
+    command.modifiers = event->modifiers;
+    command.click_count = event->click_count;
+    command.x = event->x;
+    command.y = event->y;
+    command.wheel_delta_x = event->wheel_delta_x;
+    command.wheel_delta_y = event->wheel_delta_y;
+    command.wheel_precision = event->wheel_precision;
+    command.scroll_phase = event->scroll_phase;
+    command.pointer_type = event->pointer_type;
+    return enqueue_for(bridge, std::move(command));
 }
 
-solene_status solene_bridge_send_key_event(solene_bridge* bridge, solene_request_id, solene_key_event const* event)
+solene_status solene_bridge_send_key_event(solene_bridge* bridge, solene_request_id request_id, solene_key_event const* event)
 {
-    return (!bridge || !event) ? SOLENE_STATUS_INVALID_REQUEST : SOLENE_STATUS_UNSUPPORTED;
+    if (!bridge || !event)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    solene::Command command;
+    command.kind = solene::CommandKind::SendKeyEvent;
+    command.request_id = request_id;
+    command.view_id = event->view_id;
+    command.key_type = event->type;
+    command.modifiers = event->modifiers;
+    command.key_code = event->key_code;
+    command.physical_key = event->physical_key;
+    command.unmodified_key = event->unmodified_key;
+    command.code_point = event->code_point;
+    command.repeat = event->repeat;
+    command.should_insert_text = event->should_insert_text;
+    return enqueue_for(bridge, std::move(command));
 }
 
-solene_status solene_bridge_send_text_input(solene_bridge* bridge, solene_request_id, solene_text_input_event const* event)
+solene_status solene_bridge_send_text_input(solene_bridge* bridge, solene_request_id request_id, solene_text_input_event const* event)
 {
-    return (!bridge || !event) ? SOLENE_STATUS_INVALID_REQUEST : SOLENE_STATUS_UNSUPPORTED;
+    if (!bridge || !event)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    solene::Command command;
+    command.kind = solene::CommandKind::SendTextInput;
+    command.request_id = request_id;
+    command.view_id = event->view_id;
+    command.text_input_type = event->type;
+    command.replacement_start = event->replacement_start;
+    command.replacement_length = event->replacement_length;
+    if (!solene::copy_string(event->text, command.text))
+        return SOLENE_STATUS_INVALID_REQUEST;
+    return enqueue_for(bridge, std::move(command));
 }
 
-solene_status solene_bridge_set_view_focus(solene_bridge* bridge, solene_request_id, solene_view_id, int32_t)
+solene_status solene_bridge_set_view_focus(solene_bridge* bridge, solene_request_id request_id, solene_view_id view_id, int32_t focused)
 {
-    return bridge ? SOLENE_STATUS_UNSUPPORTED : SOLENE_STATUS_INVALID_REQUEST;
+    if (!bridge)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    solene::Command command;
+    command.kind = solene::CommandKind::SetFocus;
+    command.request_id = request_id;
+    command.view_id = view_id;
+    command.flag = focused != 0 ? 1 : 0;
+    return enqueue_for(bridge, std::move(command));
 }
 
-solene_status solene_bridge_set_view_visible(solene_bridge* bridge, solene_request_id, solene_view_id, int32_t)
+solene_status solene_bridge_set_view_visible(solene_bridge* bridge, solene_request_id request_id, solene_view_id view_id, int32_t visible)
 {
-    return bridge ? SOLENE_STATUS_UNSUPPORTED : SOLENE_STATUS_INVALID_REQUEST;
+    if (!bridge)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    solene::Command command;
+    command.kind = solene::CommandKind::SetVisible;
+    command.request_id = request_id;
+    command.view_id = view_id;
+    command.flag = visible != 0 ? 1 : 0;
+    return enqueue_for(bridge, std::move(command));
 }
 
-solene_status solene_bridge_set_clipboard_text(solene_bridge* bridge, solene_request_id, solene_str)
+solene_status solene_bridge_set_clipboard_text(solene_bridge* bridge, solene_request_id request_id, solene_str text)
 {
-    return bridge ? SOLENE_STATUS_UNSUPPORTED : SOLENE_STATUS_INVALID_REQUEST;
+    if (!bridge)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    solene::Command command;
+    command.kind = solene::CommandKind::SetClipboardText;
+    command.request_id = request_id;
+    if (!solene::copy_string(text, command.text))
+        return SOLENE_STATUS_INVALID_REQUEST;
+    return enqueue_for(bridge, std::move(command));
 }
 
-solene_status solene_bridge_copy_selection(solene_bridge* bridge, solene_request_id, solene_view_id)
+solene_status solene_bridge_copy_selection(solene_bridge* bridge, solene_request_id request_id, solene_view_id view_id)
 {
-    return bridge ? SOLENE_STATUS_UNSUPPORTED : SOLENE_STATUS_INVALID_REQUEST;
+    if (!bridge)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    solene::Command command;
+    command.kind = solene::CommandKind::CopySelection;
+    command.request_id = request_id;
+    command.view_id = view_id;
+    return enqueue_for(bridge, std::move(command));
 }
 
-solene_status solene_bridge_cut_selection(solene_bridge* bridge, solene_request_id, solene_view_id)
+solene_status solene_bridge_cut_selection(solene_bridge* bridge, solene_request_id request_id, solene_view_id view_id)
 {
-    return bridge ? SOLENE_STATUS_UNSUPPORTED : SOLENE_STATUS_INVALID_REQUEST;
+    if (!bridge)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    solene::Command command;
+    command.kind = solene::CommandKind::CutSelection;
+    command.request_id = request_id;
+    command.view_id = view_id;
+    return enqueue_for(bridge, std::move(command));
 }
 
-solene_status solene_bridge_paste_from_clipboard(solene_bridge* bridge, solene_request_id, solene_view_id)
+solene_status solene_bridge_paste_from_clipboard(solene_bridge* bridge, solene_request_id request_id, solene_view_id view_id)
 {
-    return bridge ? SOLENE_STATUS_UNSUPPORTED : SOLENE_STATUS_INVALID_REQUEST;
+    if (!bridge)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    solene::Command command;
+    command.kind = solene::CommandKind::PasteFromClipboard;
+    command.request_id = request_id;
+    command.view_id = view_id;
+    return enqueue_for(bridge, std::move(command));
 }
 
-solene_status solene_bridge_answer_dialog(solene_bridge* bridge, solene_request_id, solene_dialog_id, int32_t, solene_str)
+solene_status solene_bridge_answer_dialog(solene_bridge* bridge, solene_request_id request_id, solene_dialog_id dialog_id, int32_t accept, solene_str text)
 {
-    return bridge ? SOLENE_STATUS_UNSUPPORTED : SOLENE_STATUS_INVALID_REQUEST;
+    if (!bridge)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    solene::Command command;
+    command.kind = solene::CommandKind::AnswerDialog;
+    command.request_id = request_id;
+    command.dialog_id = dialog_id;
+    command.flag = accept != 0 ? 1 : 0;
+    if (!solene::copy_string(text, command.text))
+        return SOLENE_STATUS_INVALID_REQUEST;
+    return enqueue_for(bridge, std::move(command));
 }
-
 }

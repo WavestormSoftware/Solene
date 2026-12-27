@@ -5,8 +5,9 @@
 //! the FFI declarations, the event callback, and the handle lifetime.
 
 use crate::{
-    CpuFrame, Engine, EngineCapabilities, EngineCommand, EngineError, EngineEvent, EngineReply,
-    FrameData, PixelFormat, WakeCallback,
+    CpuFrame, CursorShape, DialogKind, Engine, EngineCapabilities, EngineCommand, EngineError,
+    EngineEvent, EngineReply, FrameData, InputMethodState, InputMode, MouseButton, MouseEventType,
+    PixelFormat, PointerType, ScrollGesturePhase, TextInputEvent, WakeCallback, WheelPrecision,
 };
 use solene_core::{FrameId, RequestId, ViewId};
 use std::collections::VecDeque;
@@ -37,6 +38,10 @@ const SOLENE_EVENT_FRAME_READY: i32 = 9;
 const SOLENE_EVENT_CRASHED: i32 = 10;
 const SOLENE_EVENT_POPUP_REQUESTED: i32 = 11;
 const SOLENE_EVENT_VIEW_CLOSED: i32 = 12;
+const SOLENE_EVENT_CURSOR_CHANGED: i32 = 13;
+const SOLENE_EVENT_INPUT_METHOD_STATE: i32 = 14;
+const SOLENE_EVENT_CLIPBOARD_CHANGED: i32 = 15;
+const SOLENE_EVENT_DIALOG_REQUESTED: i32 = 16;
 
 const SOLENE_FRAME_KIND_CPU: i32 = 1;
 const SOLENE_PIXEL_FORMAT_BGRA8888_PREMULTIPLIED: i32 = 1;
@@ -178,12 +183,104 @@ struct SolenePopupRequestedEvent {
     popup_id: u64,
     opener: u64,
     url: SoleneStr,
+    activate: i32,
+    is_popup: i32,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct SoleneViewClosedEvent {
     view_id: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SoleneCursorChangedEvent {
+    view_id: u64,
+    cursor: i32,
+    reserved: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SoleneInputMethodStateEvent {
+    view_id: u64,
+    enabled: i32,
+    sensitive: i32,
+    cursor_position: i32,
+    anchor_position: i32,
+    text_before_cursor: SoleneStr,
+    text_after_cursor: SoleneStr,
+    has_caret_rect: i32,
+    caret_x: f32,
+    caret_y: f32,
+    caret_width: f32,
+    caret_height: f32,
+    input_mode: i32,
+    reserved: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SoleneClipboardChangedEvent {
+    view_id: u64,
+    text: SoleneStr,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SoleneDialogRequestedEvent {
+    dialog_id: u64,
+    view_id: u64,
+    dialog_type: i32,
+    reserved: i32,
+    message: SoleneStr,
+    default_text: SoleneStr,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SoleneMouseEvent {
+    view_id: u64,
+    event_type: i32,
+    button: i32,
+    buttons: u32,
+    modifiers: u32,
+    click_count: i32,
+    x: f32,
+    y: f32,
+    wheel_delta_x: f32,
+    wheel_delta_y: f32,
+    wheel_precision: i32,
+    scroll_phase: i32,
+    pointer_type: i32,
+    reserved: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SoleneKeyEvent {
+    view_id: u64,
+    event_type: i32,
+    modifiers: u32,
+    key_code: u32,
+    physical_key: u32,
+    unmodified_key: u32,
+    code_point: u32,
+    repeat: i32,
+    should_insert_text: i32,
+    reserved: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SoleneTextInputEvent {
+    view_id: u64,
+    event_type: i32,
+    replacement_start: i32,
+    replacement_length: i32,
+    reserved: i32,
+    text: SoleneStr,
 }
 
 #[repr(C)]
@@ -201,6 +298,10 @@ union SoleneEventData {
     crashed: SoleneCrashedEvent,
     popup_requested: SolenePopupRequestedEvent,
     view_closed: SoleneViewClosedEvent,
+    cursor_changed: SoleneCursorChangedEvent,
+    input_method_state: SoleneInputMethodStateEvent,
+    clipboard_changed: SoleneClipboardChangedEvent,
+    dialog_requested: SoleneDialogRequestedEvent,
 }
 
 #[repr(C)]
@@ -265,6 +366,57 @@ unsafe extern "C" {
         request_id: u64,
         popup_id: u64,
         accept: i32,
+    ) -> i32;
+    fn solene_bridge_send_mouse_event(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        event: *const SoleneMouseEvent,
+    ) -> i32;
+    fn solene_bridge_send_key_event(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        event: *const SoleneKeyEvent,
+    ) -> i32;
+    fn solene_bridge_send_text_input(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        event: *const SoleneTextInputEvent,
+    ) -> i32;
+    fn solene_bridge_set_view_focus(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+        focused: i32,
+    ) -> i32;
+    fn solene_bridge_set_view_visible(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+        visible: i32,
+    ) -> i32;
+    fn solene_bridge_set_clipboard_text(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        text: SoleneStr,
+    ) -> i32;
+    fn solene_bridge_copy_selection(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+    ) -> i32;
+    fn solene_bridge_cut_selection(bridge: *mut SoleneBridge, request_id: u64, view_id: u64)
+    -> i32;
+    fn solene_bridge_paste_from_clipboard(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+    ) -> i32;
+    fn solene_bridge_answer_dialog(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        dialog_id: u64,
+        accept: i32,
+        text: SoleneStr,
     ) -> i32;
 }
 
@@ -335,6 +487,104 @@ fn format_from_c(value: i32) -> Option<PixelFormat> {
         SOLENE_PIXEL_FORMAT_BGRA8888_PREMULTIPLIED => Some(PixelFormat::Bgra8888Premultiplied),
         SOLENE_PIXEL_FORMAT_RGBA8888_PREMULTIPLIED => Some(PixelFormat::Rgba8888Premultiplied),
         _ => None,
+    }
+}
+
+fn cursor_from_c(value: i32) -> CursorShape {
+    match value {
+        0 => CursorShape::None,
+        1 => CursorShape::Hidden,
+        2 => CursorShape::Arrow,
+        3 => CursorShape::Crosshair,
+        4 => CursorShape::IBeam,
+        5 => CursorShape::ResizeHorizontal,
+        6 => CursorShape::ResizeVertical,
+        7 => CursorShape::ResizeDiagonalTlbr,
+        8 => CursorShape::ResizeDiagonalBltr,
+        9 => CursorShape::ResizeColumn,
+        10 => CursorShape::ResizeRow,
+        11 => CursorShape::Hand,
+        12 => CursorShape::Help,
+        13 => CursorShape::OpenHand,
+        14 => CursorShape::Drag,
+        15 => CursorShape::DragCopy,
+        16 => CursorShape::DragLink,
+        17 => CursorShape::Move,
+        18 => CursorShape::Wait,
+        19 => CursorShape::Progress,
+        20 => CursorShape::Disallowed,
+        21 => CursorShape::Eyedropper,
+        22 => CursorShape::ZoomIn,
+        23 => CursorShape::ZoomOut,
+        _ => CursorShape::Arrow,
+    }
+}
+
+fn input_mode_from_c(value: i32) -> InputMode {
+    match value {
+        0 => InputMode::None,
+        2 => InputMode::Telephone,
+        3 => InputMode::Url,
+        4 => InputMode::Email,
+        5 => InputMode::Numeric,
+        6 => InputMode::Decimal,
+        7 => InputMode::Search,
+        _ => InputMode::Text,
+    }
+}
+
+fn dialog_kind_from_c(value: i32) -> Option<DialogKind> {
+    match value {
+        1 => Some(DialogKind::Alert),
+        2 => Some(DialogKind::Confirm),
+        3 => Some(DialogKind::Prompt),
+        _ => None,
+    }
+}
+
+fn mouse_event_type_from_rust(value: MouseEventType) -> i32 {
+    match value {
+        MouseEventType::Move => 1,
+        MouseEventType::Down => 2,
+        MouseEventType::Up => 3,
+        MouseEventType::Leave => 4,
+        MouseEventType::Cancel => 5,
+        MouseEventType::Wheel => 6,
+    }
+}
+
+fn mouse_button_to_c(value: MouseButton) -> i32 {
+    match value {
+        MouseButton::None => 0,
+        MouseButton::Primary => 1,
+        MouseButton::Middle => 2,
+        MouseButton::Secondary => 4,
+        MouseButton::Backward => 8,
+        MouseButton::Forward => 16,
+    }
+}
+
+fn wheel_precision_to_c(value: WheelPrecision) -> i32 {
+    match value {
+        WheelPrecision::Discrete => 0,
+        WheelPrecision::Precise => 1,
+    }
+}
+
+fn scroll_phase_to_c(value: ScrollGesturePhase) -> i32 {
+    match value {
+        ScrollGesturePhase::None => 0,
+        ScrollGesturePhase::Ongoing => 1,
+        ScrollGesturePhase::Momentum => 2,
+        ScrollGesturePhase::Ended => 3,
+    }
+}
+
+fn pointer_type_to_c(value: PointerType) -> i32 {
+    match value {
+        PointerType::Mouse => 0,
+        PointerType::Pen => 1,
+        PointerType::Touch => 2,
     }
 }
 
@@ -504,6 +754,8 @@ fn convert_event(event: &SoleneEvent) -> Option<EngineEvent> {
                 popup_id: RequestId::new(payload.popup_id),
                 opener: (payload.opener != 0).then(|| ViewId::new(payload.opener)),
                 url: copy_solene_str(payload.url),
+                activate: payload.activate != 0,
+                is_popup: payload.is_popup != 0,
             })
         }
         SOLENE_EVENT_VIEW_CLOSED => {
@@ -511,6 +763,57 @@ fn convert_event(event: &SoleneEvent) -> Option<EngineEvent> {
             let payload = unsafe { event.data.view_closed };
             Some(EngineEvent::ViewClosed {
                 view_id: ViewId::new(payload.view_id),
+            })
+        }
+        SOLENE_EVENT_CURSOR_CHANGED => {
+            // SAFETY: The union holds `cursor_changed` for this event type.
+            let payload = unsafe { event.data.cursor_changed };
+            Some(EngineEvent::CursorChanged {
+                view_id: ViewId::new(payload.view_id),
+                cursor: cursor_from_c(payload.cursor),
+            })
+        }
+        SOLENE_EVENT_INPUT_METHOD_STATE => {
+            // SAFETY: The union holds `input_method_state` for this event type.
+            let payload = unsafe { event.data.input_method_state };
+            let caret_rect = (payload.has_caret_rect != 0).then_some((
+                payload.caret_x,
+                payload.caret_y,
+                payload.caret_width,
+                payload.caret_height,
+            ));
+            Some(EngineEvent::InputMethodStateChanged {
+                view_id: ViewId::new(payload.view_id),
+                state: InputMethodState {
+                    enabled: payload.enabled != 0,
+                    sensitive: payload.sensitive != 0,
+                    cursor_position: payload.cursor_position,
+                    anchor_position: payload.anchor_position,
+                    text_before_cursor: copy_solene_str(payload.text_before_cursor),
+                    text_after_cursor: copy_solene_str(payload.text_after_cursor),
+                    caret_rect,
+                    input_mode: input_mode_from_c(payload.input_mode),
+                },
+            })
+        }
+        SOLENE_EVENT_CLIPBOARD_CHANGED => {
+            // SAFETY: The union holds `clipboard_changed` for this event type.
+            let payload = unsafe { event.data.clipboard_changed };
+            Some(EngineEvent::ClipboardChanged {
+                view_id: ViewId::new(payload.view_id),
+                text: copy_solene_str(payload.text),
+            })
+        }
+        SOLENE_EVENT_DIALOG_REQUESTED => {
+            // SAFETY: The union holds `dialog_requested` for this event type.
+            let payload = unsafe { event.data.dialog_requested };
+            let kind = dialog_kind_from_c(payload.dialog_type)?;
+            Some(EngineEvent::DialogRequested {
+                dialog_id: RequestId::new(payload.dialog_id),
+                view_id: ViewId::new(payload.view_id),
+                kind,
+                message: copy_solene_str(payload.message),
+                default_text: copy_solene_str(payload.default_text),
             })
         }
         _ => None,
@@ -821,6 +1124,180 @@ impl Engine for RealEngine {
                 };
                 check_sync(status, 0, request_id.get())
             }
+            EngineCommand::MouseInput {
+                request_id,
+                view_id,
+                event,
+            } => {
+                let event_c = SoleneMouseEvent {
+                    view_id: view_id.get(),
+                    event_type: mouse_event_type_from_rust(event.event_type),
+                    button: mouse_button_to_c(event.button),
+                    buttons: event.buttons.bits(),
+                    modifiers: event.modifiers.bits(),
+                    click_count: event.click_count,
+                    x: event.x,
+                    y: event.y,
+                    wheel_delta_x: event.wheel_delta_x,
+                    wheel_delta_y: event.wheel_delta_y,
+                    wheel_precision: wheel_precision_to_c(event.wheel_precision),
+                    scroll_phase: scroll_phase_to_c(event.scroll_phase),
+                    pointer_type: pointer_type_to_c(event.pointer_type),
+                    reserved: 0,
+                };
+                // SAFETY: The handle is valid until Drop and `event_c` is a
+                // plain-old-data struct valid for this call.
+                let status = unsafe {
+                    solene_bridge_send_mouse_event(self.handle, request_id.get(), &event_c)
+                };
+                check_sync(status, view_id.get(), request_id.get())
+            }
+            EngineCommand::KeyInput {
+                request_id,
+                view_id,
+                event,
+            } => {
+                let event_c = SoleneKeyEvent {
+                    view_id: view_id.get(),
+                    event_type: match event.event_type {
+                        crate::KeyEventType::Down => 1,
+                        crate::KeyEventType::Up => 2,
+                    },
+                    modifiers: event.modifiers.bits(),
+                    key_code: event.key_code,
+                    physical_key: event.physical_key,
+                    unmodified_key: event.unmodified_key,
+                    code_point: event.code_point,
+                    repeat: i32::from(event.repeat),
+                    should_insert_text: i32::from(event.should_insert_text),
+                    reserved: 0,
+                };
+                // SAFETY: The handle is valid until Drop and `event_c` is a
+                // plain-old-data struct valid for this call.
+                let status = unsafe {
+                    solene_bridge_send_key_event(self.handle, request_id.get(), &event_c)
+                };
+                check_sync(status, view_id.get(), request_id.get())
+            }
+            EngineCommand::TextInput {
+                request_id,
+                view_id,
+                event,
+            } => {
+                let (event_type, text, replacement_start, replacement_length) = match event {
+                    TextInputEvent::SetMarked(text) => (1, text, 0, 0),
+                    TextInputEvent::Commit {
+                        text,
+                        replacement_start,
+                        replacement_length,
+                    } => (2, text, replacement_start, replacement_length),
+                    TextInputEvent::Unmark => (3, String::new(), 0, 0),
+                };
+                let event_c = SoleneTextInputEvent {
+                    view_id: view_id.get(),
+                    event_type,
+                    replacement_start,
+                    replacement_length,
+                    reserved: 0,
+                    text: solene_str_from_str((!text.is_empty()).then_some(text.as_str())),
+                };
+                // SAFETY: `event_c.text` points into `text` which outlives this
+                // call and the bridge copies UTF-8 bytes before returning.
+                let status = unsafe {
+                    solene_bridge_send_text_input(self.handle, request_id.get(), &event_c)
+                };
+                check_sync(status, view_id.get(), request_id.get())
+            }
+            EngineCommand::SetFocus {
+                request_id,
+                view_id,
+                focused,
+            } => {
+                // SAFETY: handle valid, plain arguments.
+                let status = unsafe {
+                    solene_bridge_set_view_focus(
+                        self.handle,
+                        request_id.get(),
+                        view_id.get(),
+                        i32::from(focused),
+                    )
+                };
+                check_sync(status, view_id.get(), request_id.get())
+            }
+            EngineCommand::SetVisible {
+                request_id,
+                view_id,
+                visible,
+            } => {
+                // SAFETY: handle valid, plain arguments.
+                let status = unsafe {
+                    solene_bridge_set_view_visible(
+                        self.handle,
+                        request_id.get(),
+                        view_id.get(),
+                        i32::from(visible),
+                    )
+                };
+                check_sync(status, view_id.get(), request_id.get())
+            }
+            EngineCommand::SetClipboardText { request_id, text } => {
+                let text_c = solene_str_from_str((!text.is_empty()).then_some(text.as_str()));
+                // SAFETY: `text_c` borrows `text` for this call and is copied by the bridge.
+                let status = unsafe {
+                    solene_bridge_set_clipboard_text(self.handle, request_id.get(), text_c)
+                };
+                check_sync(status, 0, request_id.get())
+            }
+            EngineCommand::CopySelection {
+                request_id,
+                view_id,
+            } => {
+                // SAFETY: handle valid, plain arguments.
+                let status = unsafe {
+                    solene_bridge_copy_selection(self.handle, request_id.get(), view_id.get())
+                };
+                check_sync(status, view_id.get(), request_id.get())
+            }
+            EngineCommand::CutSelection {
+                request_id,
+                view_id,
+            } => {
+                // SAFETY: handle valid, plain arguments.
+                let status = unsafe {
+                    solene_bridge_cut_selection(self.handle, request_id.get(), view_id.get())
+                };
+                check_sync(status, view_id.get(), request_id.get())
+            }
+            EngineCommand::PasteFromClipboard {
+                request_id,
+                view_id,
+            } => {
+                // SAFETY: handle valid, plain arguments.
+                let status = unsafe {
+                    solene_bridge_paste_from_clipboard(self.handle, request_id.get(), view_id.get())
+                };
+                check_sync(status, view_id.get(), request_id.get())
+            }
+            EngineCommand::AnswerDialog {
+                request_id,
+                dialog_id,
+                accept,
+                text,
+            } => {
+                let text_str = text.as_deref().unwrap_or("");
+                let text_c = solene_str_from_str((!text_str.is_empty()).then_some(text_str));
+                // SAFETY: `text_c` borrows `text` for this call and is copied by the bridge.
+                let status = unsafe {
+                    solene_bridge_answer_dialog(
+                        self.handle,
+                        request_id.get(),
+                        dialog_id.get(),
+                        i32::from(accept),
+                        text_c,
+                    )
+                };
+                check_sync(status, 0, request_id.get())
+            }
         }
     }
 
@@ -871,7 +1348,15 @@ mod tests {
         assert_eq!(size_of::<SoleneCpuFrame>(), 32);
         assert_eq!(size_of::<SoleneDmabufFrame>(), 48);
         assert_eq!(size_of::<SoleneFrameReadyEvent>(), 72);
-        assert_eq!(size_of::<SoleneEvent>(), 80);
+        assert_eq!(size_of::<SolenePopupRequestedEvent>(), 40);
+        assert_eq!(size_of::<SoleneCursorChangedEvent>(), 16);
+        assert_eq!(size_of::<SoleneInputMethodStateEvent>(), 88);
+        assert_eq!(size_of::<SoleneClipboardChangedEvent>(), 24);
+        assert_eq!(size_of::<SoleneDialogRequestedEvent>(), 56);
+        assert_eq!(size_of::<SoleneMouseEvent>(), 64);
+        assert_eq!(size_of::<SoleneKeyEvent>(), 48);
+        assert_eq!(size_of::<SoleneTextInputEvent>(), 40);
+        assert_eq!(size_of::<SoleneEvent>(), 96);
         assert_eq!(offset_of!(SoleneEvent, data), 8);
         assert_eq!(size_of::<SoleneBridgeOptions>(), 48);
         assert_eq!(offset_of!(SoleneBridgeOptions, profile_directory), 24);

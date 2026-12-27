@@ -107,6 +107,207 @@ impl fmt::Display for EngineError {
 
 impl std::error::Error for EngineError {}
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct KeyModifiers {
+    pub alt: bool,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub super_key: bool,
+    pub keypad: bool,
+}
+
+impl KeyModifiers {
+    pub const fn bits(self) -> u32 {
+        (if self.alt { 1 } else { 0 })
+            | (if self.ctrl { 2 } else { 0 })
+            | (if self.shift { 4 } else { 0 })
+            | (if self.super_key { 8 } else { 0 })
+            | (if self.keypad { 16 } else { 0 })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseEventType {
+    Move,
+    Down,
+    Up,
+    Leave,
+    Cancel,
+    Wheel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MouseButton {
+    #[default]
+    None,
+    Primary,
+    Middle,
+    Secondary,
+    Backward,
+    Forward,
+}
+
+impl MouseButton {
+    pub const fn bit(self) -> u32 {
+        match self {
+            Self::None => 0,
+            Self::Primary => 1,
+            Self::Middle => 2,
+            Self::Secondary => 4,
+            Self::Backward => 8,
+            Self::Forward => 16,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MouseButtons {
+    pub primary: bool,
+    pub middle: bool,
+    pub secondary: bool,
+    pub backward: bool,
+    pub forward: bool,
+}
+
+impl MouseButtons {
+    pub const fn bits(self) -> u32 {
+        (if self.primary { 1 } else { 0 })
+            | (if self.middle { 2 } else { 0 })
+            | (if self.secondary { 4 } else { 0 })
+            | (if self.backward { 8 } else { 0 })
+            | (if self.forward { 16 } else { 0 })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WheelPrecision {
+    Discrete,
+    Precise,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollGesturePhase {
+    None,
+    Ongoing,
+    Momentum,
+    Ended,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointerType {
+    Mouse,
+    Pen,
+    Touch,
+}
+
+/// Mouse input in logical CSS pixels relative to the page viewport.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MouseInput {
+    pub event_type: MouseEventType,
+    pub x: f32,
+    pub y: f32,
+    pub button: MouseButton,
+    pub buttons: MouseButtons,
+    pub modifiers: KeyModifiers,
+    pub click_count: i32,
+    pub wheel_delta_x: f32,
+    pub wheel_delta_y: f32,
+    pub wheel_precision: WheelPrecision,
+    pub scroll_phase: ScrollGesturePhase,
+    pub pointer_type: PointerType,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyEventType {
+    Down,
+    Up,
+}
+
+/// Keyboard input. `key_code`, `physical_key` and `unmodified_key` are
+/// Ladybird `Web::UIEvents::KeyCode` numeric values (0 = invalid).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyInput {
+    pub event_type: KeyEventType,
+    pub modifiers: KeyModifiers,
+    pub key_code: u32,
+    pub physical_key: u32,
+    pub unmodified_key: u32,
+    pub code_point: u32,
+    pub repeat: bool,
+    pub should_insert_text: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TextInputEvent {
+    SetMarked(String),
+    Commit {
+        text: String,
+        replacement_start: i32,
+        replacement_length: i32,
+    },
+    Unmark,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorShape {
+    None,
+    Hidden,
+    Arrow,
+    Crosshair,
+    IBeam,
+    ResizeHorizontal,
+    ResizeVertical,
+    ResizeDiagonalTlbr,
+    ResizeDiagonalBltr,
+    ResizeColumn,
+    ResizeRow,
+    Hand,
+    Help,
+    OpenHand,
+    Drag,
+    DragCopy,
+    DragLink,
+    Move,
+    Wait,
+    Progress,
+    Disallowed,
+    Eyedropper,
+    ZoomIn,
+    ZoomOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputMode {
+    None,
+    Text,
+    Telephone,
+    Url,
+    Email,
+    Numeric,
+    Decimal,
+    Search,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct InputMethodState {
+    pub enabled: bool,
+    pub sensitive: bool,
+    pub cursor_position: i32,
+    pub anchor_position: i32,
+    pub text_before_cursor: String,
+    pub text_after_cursor: String,
+    /// Logical-pixel caret rectangle relative to the page viewport.
+    pub caret_rect: Option<(f32, f32, f32, f32)>,
+    pub input_mode: InputMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialogKind {
+    Alert,
+    Confirm,
+    Prompt,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateViewOptions {
     pub url: String,
@@ -160,6 +361,53 @@ pub enum EngineCommand {
         request_id: RequestId,
         popup_id: RequestId,
         accept: bool,
+    },
+    MouseInput {
+        request_id: RequestId,
+        view_id: ViewId,
+        event: MouseInput,
+    },
+    KeyInput {
+        request_id: RequestId,
+        view_id: ViewId,
+        event: KeyInput,
+    },
+    TextInput {
+        request_id: RequestId,
+        view_id: ViewId,
+        event: TextInputEvent,
+    },
+    SetFocus {
+        request_id: RequestId,
+        view_id: ViewId,
+        focused: bool,
+    },
+    SetVisible {
+        request_id: RequestId,
+        view_id: ViewId,
+        visible: bool,
+    },
+    SetClipboardText {
+        request_id: RequestId,
+        text: String,
+    },
+    CopySelection {
+        request_id: RequestId,
+        view_id: ViewId,
+    },
+    CutSelection {
+        request_id: RequestId,
+        view_id: ViewId,
+    },
+    PasteFromClipboard {
+        request_id: RequestId,
+        view_id: ViewId,
+    },
+    AnswerDialog {
+        request_id: RequestId,
+        dialog_id: RequestId,
+        accept: bool,
+        text: Option<String>,
     },
 }
 
@@ -218,9 +466,30 @@ pub enum EngineEvent {
         popup_id: RequestId,
         opener: Option<ViewId>,
         url: String,
+        activate: bool,
+        is_popup: bool,
     },
     ViewClosed {
         view_id: ViewId,
+    },
+    CursorChanged {
+        view_id: ViewId,
+        cursor: CursorShape,
+    },
+    InputMethodStateChanged {
+        view_id: ViewId,
+        state: InputMethodState,
+    },
+    ClipboardChanged {
+        view_id: ViewId,
+        text: String,
+    },
+    DialogRequested {
+        dialog_id: RequestId,
+        view_id: ViewId,
+        kind: DialogKind,
+        message: String,
+        default_text: String,
     },
 }
 

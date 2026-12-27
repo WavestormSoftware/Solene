@@ -724,6 +724,18 @@ fn dispatch(state: &mut MockState, command: EngineCommand) {
         EngineCommand::AnswerPopup { request_id, .. } => {
             enqueue_reply(state, request_id, Ok(EngineReply::Empty));
         }
+        EngineCommand::MouseInput { request_id, .. }
+        | EngineCommand::KeyInput { request_id, .. }
+        | EngineCommand::TextInput { request_id, .. }
+        | EngineCommand::SetFocus { request_id, .. }
+        | EngineCommand::SetVisible { request_id, .. }
+        | EngineCommand::SetClipboardText { request_id, .. }
+        | EngineCommand::CopySelection { request_id, .. }
+        | EngineCommand::CutSelection { request_id, .. }
+        | EngineCommand::PasteFromClipboard { request_id, .. }
+        | EngineCommand::AnswerDialog { request_id, .. } => {
+            enqueue_reply(state, request_id, Ok(EngineReply::Empty));
+        }
     }
 }
 
@@ -884,6 +896,8 @@ fn start_load(state: &mut MockState, view_id: ViewId, url: String, push_history:
                         popup_id,
                         opener: Some(view_id),
                         url: POPUP_URL.to_string(),
+                        activate: true,
+                        is_popup: false,
                     },
                 );
             }
@@ -1602,6 +1616,7 @@ mod tests {
                     popup_id,
                     opener,
                     url,
+                    ..
                 } => Some((*popup_id, *opener, url.clone())),
                 _ => None,
             })
