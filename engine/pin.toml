@@ -1,0 +1,20 @@
+[engine]
+name = "ladybird"
+version = "2026.52.0"
+commit = "839165a3e293f736395ac4268ce3c5ea1f489e99"
+source_url = "https://github.com/LadybirdBrowser/ladybird.git"
+
+[build]
+image = "docker.io/library/fedora:43@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5"
+cmake_build_type = "Release"
+flags = [
+    "BUILD_SHARED_LIBS=ON",
+    "BUILD_TESTING=OFF",
+    "ENABLE_GUI_TARGETS=ON",
+    "ENABLE_INSTALL_HEADERS=ON",
+    "LADYBIRD_BASELINE_CPU_TARGET=ON",
+    "LADYBIRD_ENABLE_LTO=OFF",
+    "LADYBIRD_ENABLE_UPDATE_CHECK=OFF",
+    "LADYBIRD_ENABLE_CCACHE=ON",
+    "ENABLE_INSTALL_FREEDESKTOP_FILES=OFF",
+]

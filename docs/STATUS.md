@@ -23,7 +23,10 @@ The Rune skill was copied from `skills/rune/SKILL.md` at that commit
 
 ## Phase 0: engine SDK
 
-Approved; interfaces in progress.
+Approved; interfaces committed, builders starting. Image pin: Fedora 43 by
+digest (glibc 2.42, Qt 6.10.3). Key contract and SDK layout are in
+`engine/README.md`; `engine/fix-sdk-headers.sh` runs from scratch and is part
+of the key.
 
 ### Source-check findings (27 Dec 2026)
 

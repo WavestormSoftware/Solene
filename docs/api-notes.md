@@ -70,6 +70,39 @@ Line numbers are from the pinned source tree; paths are relative to each repo.
   `on_load_finish` `:775`. `take_frame_snapshot` pattern:
   `Tests/LibWebView/TestFullPageScreenshot.cpp:143-148`; note initial
   `about:blank` load at `:60-64`.
+- Helper/resource path resolution (`LibWebCommon/WebView/Utilities.cpp`):
+  `s_ladybird_binary_path` (the `Application` ctor argument) is treated as a
+  directory (`:52-59`), not an executable path. `find_prefix` strips
+  compile-time `libexec_path` if present else takes the parent (`:61-71`);
+  resource root is `<prefix>/share/Lagom` (`:73-84`, installed at `:86`).
+  `Application` ctor calls `platform_init(...)` (`Application.cpp:243,263`);
+  ctor signature `Application(Optional<ByteString> ladybird_binary_path = {})`
+  `Application.h:601`. `get_paths_for_helper_process` (`Utilities.h:26-30`,
+  `Utilities.cpp:89-112`) tries `<prefix>/<libexec>/<name>`, `<prefix>/bin/<name>`,
+  then `<app_dir>/<name>`; it never searches `PATH`. Helpers are installed in
+  `libexec` (output names `ladybird-gpu`, `ladybird-net`, `ladybird-render`,
+  `ladybird-image`, `ladybird-media`, `ladybird-audio`, `ladybird-camera`,
+  `ladybird-video`, `ladybird-webrtc`, `ladybird-hub`, `ladybird-probe`,
+  `ladybird-symbolizer`; `ProcessManager.cpp:18-44`). Passing `<sdk>/bin` or
+  `<sdk>/libexec` as the `Application` directory argument makes prefix/sdk
+  resolve; resources at `<sdk>/share/Lagom` and helpers at `<sdk>/libexec`.
+- Minimal smoke host pattern: `WebView::Application` subclass with
+  `WEB_VIEW_APPLICATION`, override `create_platform_options(...)` (`:608`),
+  `create_platform_event_loop()` (`:610`), `should_coordinate_browser_process()`
+  (`:614`) as `Tests/LibWebView/HeadlessTest.h:15-24` does (Test mode, no
+  SQLite, IsTestMode::Yes, current event loop, false). Load theme from
+  `s_ladybird_resource_root/themes/Default.ini`, create
+  `HeadlessWebView::create(theme, {800,600})`, wait out initial `about:blank`
+  load, then `load_from_browser_ui(URL::Parser::basic_parse(...))`; spin
+  `Core::EventLoop::current().spin_until(...)` instead of `Application::execute()`
+  (`HeadlessMode::Test` hits `VERIFY_NOT_REACHED` at `Application.cpp:3933-3934`).
+  `take_screenshot(ScreenshotType::Full)` returns a `Core::Promise<LexicalPath>`
+  (`ViewImplementation.h:731`); attach both resolved/rejected callbacks before
+  spinning. `PNGWriter::encode` (`LibGfx/ImageFormats/PNGWriter.h:37`) is the
+  direct PNG encoder; `--screenshot-path` sets `browser_options().screenshot_path`
+  (`Application.cpp:506,735-736`). Installed CMake package is `LagomConfig.cmake`
+  (`Meta/CMake/lagom_install.cmake:9-25`), target alias `Lagom::WebView`
+  (`Meta/CMake/targets.cmake:165-180`).
 
 ### Extensions
 
