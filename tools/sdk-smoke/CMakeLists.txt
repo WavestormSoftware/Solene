@@ -54,6 +54,7 @@ target_link_libraries(sdk-smoke PRIVATE
     Lagom::Core
     Lagom::FileSystem
     Lagom::Gfx
+    Lagom::IPC
     Lagom::Main
     Lagom::URL
     Lagom::WebView
