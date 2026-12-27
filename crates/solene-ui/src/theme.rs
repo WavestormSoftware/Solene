@@ -74,21 +74,21 @@ impl ThemeTokens {
             tab_hover_bg: c("#e2e2e6"),
             tab_active_bg: c("#e4e4e8"),
             tab_text: c("#1c1c1e"),
-            tab_text_muted: c("#64646c"),
+            tab_text_muted: c("#5e5e66"),
             page_bg: c("#f4f4f5"),
             page_card_bg: c("#ffffff"),
             page_card_border: c("#d4d4da"),
             text: c("#1c1c1e"),
             text_secondary: c("#55555e"),
-            text_muted: c("#7a7a84"),
+            text_muted: c("#5e5e68"),
             address_bg: c("#ffffff"),
             address_border: c("#d4d4da"),
             address_text: c("#1c1c1e"),
-            address_placeholder: c("#85858e"),
+            address_placeholder: c("#666670"),
             control_hover: c("#e5e5e9"),
             control_pressed: c("#d9d9df"),
             divider: c("#dcdce1"),
-            accent: c("#d95d39"),
+            accent: c("#c24d28"),
             accent_text: c("#ffffff"),
             accent_soft: c("#f7e3db"),
             gradient_start: c("#f2b84b"),
@@ -125,11 +125,11 @@ impl ThemeTokens {
             page_card_border: c("#363642"),
             text: c("#f1f1f4"),
             text_secondary: c("#b4b4c0"),
-            text_muted: c("#858592"),
+            text_muted: c("#a6a6b2"),
             address_bg: c("#282830"),
             address_border: c("#3d3d4a"),
             address_text: c("#f1f1f4"),
-            address_placeholder: c("#7d7d8a"),
+            address_placeholder: c("#a0a0ac"),
             control_hover: c("#30303a"),
             control_pressed: c("#3c3c48"),
             divider: c("#30303a"),
@@ -170,11 +170,11 @@ impl ThemeTokens {
             page_card_border: c("#222232"),
             text: c("#f7f7fb"),
             text_secondary: c("#b0b0c0"),
-            text_muted: c("#6f6f82"),
+            text_muted: c("#88889e"),
             address_bg: c("#0d0d14"),
             address_border: c("#252536"),
             address_text: c("#f7f7fb"),
-            address_placeholder: c("#666678"),
+            address_placeholder: c("#7d7d92"),
             control_hover: c("#171722"),
             control_pressed: c("#222232"),
             divider: c("#1b1b28"),
@@ -239,5 +239,55 @@ mod tests {
             "wavestorm"
         );
         assert_eq!(ThemeTokens::wavestorm().radius_card, 0.0);
+    }
+
+    fn contrast(a: Color, b: Color) -> f32 {
+        let (a, b) = (a.luminance(), b.luminance());
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn text_tokens_meet_wcag_aa_contrast() {
+        for t in [
+            ThemeTokens::neutral_light(),
+            ThemeTokens::neutral_dark(),
+            ThemeTokens::wavestorm(),
+        ] {
+            let pairs = [
+                ("text/page", t.text, t.page_bg),
+                ("text/card", t.text, t.page_card_bg),
+                ("text/toolbar", t.text, t.toolbar_bg),
+                ("text/sidebar", t.text, t.sidebar_bg),
+                ("tab_text/active", t.tab_text, t.tab_active_bg),
+                ("tab_text/sidebar", t.tab_text, t.sidebar_bg),
+                ("tab_text_muted/sidebar", t.tab_text_muted, t.sidebar_bg),
+                ("tab_text_muted/hover", t.tab_text_muted, t.tab_hover_bg),
+                ("text_secondary/card", t.text_secondary, t.page_card_bg),
+                ("text_muted/card", t.text_muted, t.page_card_bg),
+                ("text_muted/page", t.text_muted, t.page_bg),
+                ("text_muted/sidebar", t.text_muted, t.sidebar_bg),
+                ("text_muted/toolbar", t.text_muted, t.toolbar_bg),
+                ("text_muted/hover", t.text_muted, t.control_hover),
+                ("text_muted/pressed", t.text_muted, t.control_pressed),
+                ("text_muted/tab_active", t.text_muted, t.tab_active_bg),
+                ("address_text/address_bg", t.address_text, t.address_bg),
+                (
+                    "address_placeholder/address_bg",
+                    t.address_placeholder,
+                    t.address_bg,
+                ),
+                ("accent_text/accent", t.accent_text, t.accent),
+                ("danger/card", t.danger, t.page_card_bg),
+                ("danger/page", t.danger, t.page_bg),
+            ];
+            for (name, fg, bg) in pairs {
+                let ratio = contrast(fg, bg);
+                assert!(
+                    ratio >= 4.5,
+                    "{}: {name} contrast {ratio:.2} is below 4.5",
+                    t.name
+                );
+            }
+        }
     }
 }

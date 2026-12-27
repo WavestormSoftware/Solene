@@ -1,1 +1,8 @@
 pub mod theme;
+
+pub(crate) mod app;
+pub(crate) mod icons;
+pub(crate) mod state;
+pub(crate) mod view;
+
+pub use app::{RunOptions, run, run_with_options};

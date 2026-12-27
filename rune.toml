@@ -1,0 +1,7 @@
+[dev]
+package = "solene"
+bin = "solene"
+patch = [
+    "crates/solene-ui/src/**/*.rs",
+    "crates/solene/src/**/*.rs",
+]
