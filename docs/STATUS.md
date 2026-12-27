@@ -23,12 +23,15 @@ The Rune skill was copied from `skills/rune/SKILL.md` at that commit
 
 ## Phase 0: engine SDK
 
-Interfaces and builder work are committed locally (key `7b40895d…` for the
-current inputs). Image pin: Fedora 43 by manifest-list digest (glibc 2.42,
-Qt 6.10.3). Key contract and SDK layout are in `engine/README.md`;
-`engine/fix-sdk-headers.sh` is written from scratch, runs after install, and is
-part of the key. CI has not run yet: the rewritten root history needs a
-force-push approval first. No SDK has been fetched or measured yet.
+**Gate passed on Artix Linux (glibc 2.44), 27 Dec 2026.** Current engine key:
+`cd1fb1dde71a6beef22314cbd402ddc486cc0159dc7de2e47dee594fc48e7e70`. Image pin:
+Fedora 43 by manifest-list digest (glibc 2.42, Qt 6.10.3). Key contract and SDK
+layout are in `engine/README.md`; `engine/fix-sdk-headers.sh` is written from
+scratch, runs after install, and is part of the key. CI run
+[52151292141](https://github.com/WavestormSoftware/Solene/actions/runs/52151292141)
+succeeded and published the SDK release asset. The cache was emptied, then
+`cargo xtask engine fetch` verified checksum `5db5ae07…` and extracted the SDK
+outside its build folder. Phase 1 has not been started.
 
 ### Source-check findings (27 Dec 2026)
 
@@ -64,18 +67,33 @@ Contradictions between `plan.md` and the pinned sources, recorded in
 - `cargo xtask engine status/fetch/build` and `cargo xtask check`; 28 unit
   tests pass, including key parity with `engine/build-sdk.sh key`.
 - `.github/workflows/engine.yml`: pinned container, split deps/engine jobs,
-  caches, release publication; YAML and action versions checked.
-- `tools/sdk-smoke`: C++ LibWebView smoke host written against the pinned
-  headers; CMake configure checked against a fake SDK.
-- `engine/fix-sdk-headers.sh` logic checked with a synthetic SDK tree.
+  caches, release publication; publishes the SDK on the `engine-sdk` release.
+- `engine fetch` from an empty `~/.cache/solene/engine`: verifies the committed
+  checksum and extracts the SDK atomically.
+- `ldd` check on every SDK ELF (99 files in `lib/`, `libexec/`, `bin/`): all
+  dependencies resolved on Artix glibc 2.44.
+- `tools/sdk-smoke`: compiles and links against the fetched SDK outside its
+  folder; loads `https://example.com` and writes an 800×726 PNG; exits 0 with
+  no leftover helper processes.
 
 ## What does not work yet
 
-- No CI-built SDK or committed checksum (`engine/checksums/<key>.sha256`
-  missing), so `engine fetch` stops with the intended error.
-- `tools/sdk-smoke` has not been compiled or run against the real SDK.
-- No bridge, UI or other crates yet.
+- No bridge, UI or other crates yet (phase 1 not started).
+- `docs/STATUS.md` phase 0 gate awaits owner review/approval.
 
 ## Measurements
 
-None yet.
+- SDK tarball asset: 120,766,669 bytes (115.2 MiB).
+- Extracted SDK: 399,867,428 bytes; `lib/` 310,396,383 bytes, `include/`
+  11,589,016 bytes (203 entries in `lib/`, 12 helpers in `libexec/`).
+- Gate CI run `52151292141`: total 12m53s. Dependency job 2m23s with warm
+  caches (cold first build 19m58s); engine job 10m16s with warm ccache (cold
+  compile reached 53m03s before the header-fix iteration). The first cold
+  deps job built 75 vcpkg ports.
+- `cargo xtask engine fetch` on this machine: ~55 s download (network
+  dependent), checksum verified.
+- `tools/sdk-smoke` clean configure + build with Clang 23.1.7: 2.46 s;
+  runtime output PNG `800 x 726`, 53,273 bytes.
+- Bridge build time: not applicable yet; there is no bridge until phase 2.
+- `engine-flags.cmake`: `USE_FONTCONFIG=1`, `USE_VULKAN=1`,
+  `USE_VULKAN_DMABUF_IMAGES=1`, `USE_VAAPI=1`, `HAVE_PULSEAUDIO=1`.
