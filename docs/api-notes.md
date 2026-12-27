@@ -275,3 +275,18 @@ Line numbers are from the pinned source tree; paths are relative to each repo.
   `[dev] patch = [...] bin = ...`; `rune dev` uses dx 0.7.10 hot patch when
   installed with that feature, else watch-and-restart. Rune CLI `rune 0.0.1
   (46d482a99c57)` installed from the pin.
+
+### Bridge implementation notes
+
+- `bridge/README.md` records the LibWebView source file:line citations used by
+  the real engine host (`WebView::Application`, `ViewImplementation`, backing
+  stores, PNG writer, headless test pattern).
+- CPU frames come from `ViewImplementation::backing_stores().displayed_frame()`
+  in `did_accept_presented_backing_store`; `set_presents_from_cpu_memory(true)`.
+  `release_backing_store` stays with the base implementation after the copy.
+- `DisableZygote::Yes` in the headless bridge avoids a surviving zygote after
+  `solene_bridge_shutdown`; XDG env overrides are restored on engine-thread exit.
+- Bridge ABI v1 emits CPU frames (BGRA/RGBA premultiplied); DMA-BUF structs are
+  declared for later. One engine per process lifetime (LibCore event-loop
+  static state); popup requests are replayed on accept; crash events wired but
+  not smoke-tested by killing a renderer.

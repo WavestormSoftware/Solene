@@ -19,7 +19,7 @@ The Rune skill was copied from `skills/rune/SKILL.md` at that commit
 - Toolchain: `rust-toolchain.toml` pins Rust 1.99.0 with rust-analyzer, rustfmt and clippy; 1.98.0 and 1.99.0 toolchains are installed. clangd 23.1.7, cmake, ninja, zstd, gh (authenticated as `Damianttje`).
 - `opencode.json`: valid JSON and valid against the OpenCode v2.6.7 config schema (`https://opencode.ai/config.json`).
 - Language servers: `rust-analyzer` and `clangd` both answered an LSP `initialize` request.
-- `rune` CLI is not installed yet; its MCP entry is disabled until phase 1, as planned.
+- `rune` CLI installed from the pinned commit: `rune 0.0.1 (46d482a99c57)`. Its MCP entry is enabled in `opencode.json` and verified connected on a live `--inspect-socket`.
 
 ## Phase 0: engine SDK
 
@@ -31,7 +31,7 @@ scratch, runs after install, and is part of the key. CI run
 [52151292141](https://github.com/WavestormSoftware/Solene/actions/runs/52151292141)
 succeeded and published the SDK release asset. The cache was emptied, then
 `cargo xtask engine fetch` verified checksum `5db5ae07…` and extracted the SDK
-outside its build folder. Phase 1 has not been started.
+outside its build folder. Phase 1 followed on branch `phase-1`.
 
 ### Source-check findings (27 Dec 2026)
 
@@ -62,44 +62,89 @@ Contradictions between `plan.md` and the pinned sources, recorded in
 
 ## Phase 1: UI on the mock engine
 
-Working branch `phase-1` (main stays at the approved phase 0 state). Housekeeping
-commit added `/reference/` to `.gitignore`, changed `engine.yml` to skip
-existing release assets without `--clobber`, smoke-test the packed SDK before
-publish, and set `persist-credentials: false`. `plan.md` corrected from
-`docs/api-notes.md`.
+**Work complete on branch `phase-1`; awaiting owner gate review.** Main stays at
+the approved phase 0 state. Housekeeping commit added `/reference/` to
+`.gitignore`, made `engine.yml` skip existing release assets (no `--clobber`),
+smoke-test the packed SDK before publish, and set `persist-credentials: false`;
+`plan.md` was corrected from `docs/api-notes.md`.
 
-- Rune CLI installed from the pinned commit: `rune 0.0.1 (46d482a99c57)`;
-  `opencode.json` rune MCP enabled (pending a live `--inspect-socket`).
 - Interfaces committed: `solene-core` IDs/state/config types, `solene-engine`
-  Engine trait/commands/events/frames, `solene-ui` theme tokens, workspace
-  pins for Rune, `crates/solene` stub.
-- `cargo xtask dev --mock` and boundary/licence/notice checks added to
-  `cargo xtask check`.
-- Three builders running: core+mock engine, Rune UI, bridge+real engine
-  (headless phase 2 half). Real engine is not connected to the UI.
+  Engine trait/commands/events/frames, `solene-ui` theme tokens, Rune workspace
+  pins. Rune CLI `rune 0.0.1 (46d482a99c57)` installed; MCP enabled in
+  `opencode.json` and verified connected (`✓ rune connected`) on a live
+  `--inspect-socket`.
+- `solene-core`: full TOML config parsing with 1-based line errors, validation,
+  last-good retention and mtime reload; tabs/navigation state actions.
+- `solene-engine` mock: async replies with request IDs, fake pages, slow loads
+  with progress, CPU frames, errors, crashes, popups, history, resize, stop,
+  close; `solene://newtab`, `solene://slow`, `solene://error`, `solene://crash`,
+  `solene://popup`. 17 mock tests + 19 core tests.
+- `solene-ui`: Rune window with custom 40 px titlebar/toolbar, address bar with
+  host/full URL, suggestions, bookmark star, back/forward/reload, sidebar
+  160–360 resizable/snaps to 200, collapsed 44 px rail, left/right, vertical
+  tabs (32 px rows, 8 px radius, hover/active close, fade, pinned divider, New
+  Tab row), page card with loading/error/crash/new-tab loaded mock page states,
+  frameless hide/reveal, menus/extensions placeholders, full keyboard/focus
+  labels. Neutral light/dark and Wavestorm themes; Lucide 1.96.0 icons (ISC +
+  MIT notice in `THIRD_PARTY_NOTICES.md`); Solene split-sun logo from
+  `solene-logos/`.
+- Config reload verified live: changing `mode = "light"` to `"dark"` in the
+  config file changed the inspect snapshot without restart; bad config shows a
+  line-number banner and keeps the last good settings. `rune check --a11y`:
+  no issues; reduced-motion tree reports `true`.
+- `cargo xtask dev --mock` launches via `rune dev --manifest-path
+  crates/solene/Cargo.toml` (watch-and-restart because `dx` 0.7.10 is absent)
+  and passes `--inspect-socket` when `XDG_RUNTIME_DIR` is set; falls back to
+  `cargo run`. Headless snapshot args go through `cargo run`.
+- Headless gate images: 36 PNGs in `target/ui-check/` (ignored): all 10 states
+  × 3 themes (1280×800 @2× = 2560×1600; small window 720×480 @2× = 1440×960) +
+  6 supplementary states. `target/ui-check/README.md` lists commands.
+- Phase 2 headless half: `bridge/` C ABI + `libsolene_bridge.so`, engine thread,
+  `WebView::Application`/`ViewImplementation` host, create/close/navigate/
+  resize, CPU frames, popups with replay, crash events, XDG restore, zygote/
+  helper cleanup; `RealEngine` implements the fixed `Engine` trait behind the
+  `real` feature; `real-smoke` passes. Not connected to the UI.
+- Headless bridge test loads `https://example.com`, `https://wikipedia.org`,
+  `https://github.com`, resizes Wikipedia to 900×700, closes a slow local page
+  while loading, tests load failure/popup reject/accept/duplicate-engine/no
+  descendants, saves PNGs (`target/bridge-smoke/`), quits cleanly with no
+  `ladybird-*` processes. Reviewer re-check: no remaining blockers.
 
 ## What works
 
 - Repository scaffolding, setup checks, clean root history.
 - Engine pin, key script, header-fix script, SDK layout documentation.
-- `cargo xtask engine status/fetch/build` and `cargo xtask check`; 28 unit
-  tests pass, including key parity with `engine/build-sdk.sh key`.
+- `cargo xtask engine status/fetch/build`, `cargo xtask dev --mock`, and
+  `cargo xtask check` (fmt, clippy, tests, forbidden-name, boundary, code-safety
+  and notice checks).
 - `.github/workflows/engine.yml`: pinned container, split deps/engine jobs,
-  caches, release publication; publishes the SDK on the `engine-sdk` release.
-- `engine fetch` from an empty `~/.cache/solene/engine`: verifies the committed
-  checksum and extracts the SDK atomically.
-- `ldd` check on every SDK ELF (99 files in `lib/`, `libexec/`, `bin/`): all
-  dependencies resolved on Artix glibc 2.44.
-- `tools/sdk-smoke`: compiles and links against the fetched SDK outside its
-  folder; loads `https://example.com` and writes an 800×726 PNG; exits 0 with
-  no leftover helper processes.
-- Phase 1 interfaces, Rune CLI/MCP setup, xtask dev/check scaffolding.
+  caches, SDK smoke test before publish, immutable release assets.
+- `engine fetch` from empty cache; committed checksum verification; SDK `ldd`
+  check all resolved.
+- `tools/sdk-smoke` and `tools/bridge-smoke` real-page headless runs.
+- Phase 1 mock UI, themes, config reload, snapshots, and headless real engine
+  bridge/real wrapper.
 
 ## What does not work yet
 
-- Phase 1 UI, mock engine, config loader and bridge are in progress; gate not
-  yet reached.
-- Real engine is deliberately not connected to the UI yet.
+- Real engine is deliberately **not connected to the UI** yet.
+- Bridge CPU frames only (DMA-BUF structs declared, not emitted); crash event
+  wired/mapped but not smoke-tested by killing a renderer; popup tests are
+  timing-based; one engine per process lifetime (LibCore event-loop static
+  state).
+- Phase 1 placeholders: horizontal tabs ignored until phase 5; custom theme
+  files and accents beyond sunset not loaded; extension buttons appear only in
+  the fixture; mock popup requests are auto-denied.
+- `reference/helium.png` was absent from the working tree, so the proportional
+  comparison was against `plan.md` section 5 and the requested states. Neutral
+  light default 1280×800 (2560×1600 @2×) is
+  `target/ui-check/neutral-light-sidebar-open-tabs-one-address-idle.png`.
+  Intentional differences from the Helium reference description: Solene's own
+  split-sun logo instead of Helium artwork; accessible Lucide icons instead of
+  copied icons; mock page content uses neutral placeholder blocks; window
+  controls follow Rune/desktop side; min window 720×480; Wavestorm has its own
+  square/mono/grid treatment. Ask owner to place `reference/helium.png` for an
+  exact visual diff.
 
 ## Measurements
 
@@ -108,12 +153,19 @@ publish, and set `persist-credentials: false`. `plan.md` corrected from
   11,589,016 bytes (203 entries in `lib/`, 12 helpers in `libexec/`).
 - Gate CI run `52151292141`: total 12m53s. Dependency job 2m23s with warm
   caches (cold first build 19m58s); engine job 10m16s with warm ccache (cold
-  compile reached 53m03s before the header-fix iteration). The first cold
-  deps job built 75 vcpkg ports.
-- `cargo xtask engine fetch` on this machine: ~55 s download (network
-  dependent), checksum verified.
-- `tools/sdk-smoke` clean configure + build with Clang 23.1.7: 2.46 s;
-  runtime output PNG `800 x 726`, 53,273 bytes.
-- Bridge build time: not applicable yet; there is no bridge until phase 2.
+  compile reached 53m03s before the header-fix iteration).
+- `cargo xtask engine fetch`: ~55 s download, checksum verified.
+- `tools/sdk-smoke` clean configure + build: 2.46 s; output 800×726 PNG.
+- Bridge clean CMake configure 0.286 s + build 3.032 s = 3.318 s; incremental
+  rebuild after touching `view.cpp`: 2.503 s; `bridge-smoke` twice and
+  `real-smoke` exit 0; PNGs: example.com 800×600 (44,689 B), wikipedia.org
+  1024×768 (105,157 B), github.com 1200×800 (52,947 B), resized wikipedia
+  900×700 (91,184 B); no leftover processes.
+- UI edit-to-restart latency via `cargo xtask dev --mock` (`rune dev`
+  watch-and-restart, `dx` not installed): 3.99 s measured (incremental rebuild
+  ~1.23 s + restart/ready); headless Rune snapshot ~0.1 s after startup; scale
+  1×/1.25×/1.5×/2× snapshots produced valid 1280×800-equivalent PNGs.
+- Tests: `cargo xtask check` passes (19 core, 17 mock, 16 UI, 2 solene, 30
+  xtask, 2 `solene-engine --features real` tests, plus headless C++ smoke).
 - `engine-flags.cmake`: `USE_FONTCONFIG=1`, `USE_VULKAN=1`,
   `USE_VULKAN_DMABUF_IMAGES=1`, `USE_VAAPI=1`, `HAVE_PULSEAUDIO=1`.
