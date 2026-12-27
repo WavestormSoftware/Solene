@@ -15,6 +15,10 @@ from Ladybird.
 - `src/view.cpp` — `WebView::ViewImplementation` subclass: navigation/title/
   history/load/crash/popup callbacks and CPU frame capture from the displayed
   backing store.
+- `src/input.cpp` — mouse, wheel, keyboard, IME, focus, visibility, cursor
+  events and input-method state.
+- `src/basics.cpp` — clipboard, page dialogs (alert/confirm/prompt) and
+  visibility commands.
 - `test/bridge_smoke.cpp` — headless C++ smoke test (links the bridge and the
   SDK's `LibGfx` PNG writer).
 
@@ -27,27 +31,36 @@ from Ladybird.
   as non-OK reply events.
 - Strings and frame pixels handed to the event callback are borrowed and valid
   only during the callback. The Rust wrapper copies them immediately.
-- `user_data_directory` overrides `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and
-  `XDG_CACHE_HOME` on the engine thread; the previous values are snapshotted
-  before the override and restored on every exit path of the engine thread
-  (startup failure or shutdown). LibWebView test mode still forces a temporary
-  profile under the system temp directory while those XDG directories point at
-  `user_data_directory`.
+- `mode` selects `SOLENE_BRIDGE_MODE_NORMAL` (no headless/test mode, persistent
+  `--profile-path` from `profile_directory`, SQL database, helper sandboxes and
+  zygote on, normal painting) or `SOLENE_BRIDGE_MODE_SMOKE_TEST`
+  (`HeadlessMode::Test` + `IsTestMode::Yes`, temporary profile, CPU-only; only
+  for smoke tests). Normal mode requires an absolute `profile_directory`.
+  The bridge never calls `setenv`; LibWebView parses `--profile-path=<dir>`
+  from its arguments. Crash report saving, background networking and update
+  checks are disabled in Settings right after Application creation; site issue
+  reports are never requested by the host. On Linux helpers install
+  no_new_privs + Landlock + seccomp (`disable_sandbox = No`). The WebContent
+  zygote is left enabled in normal mode; after Application teardown the bridge
+  reaps any remaining direct `ladybird-*` children (including the static
+  zygote) so shutdown leaves no process behind.
 - The single callback runs on the engine thread, so it must be non-blocking and
   must not call shutdown/destroy. Call `solene_bridge_shutdown()` (blocking,
   idempotent) to close views, stop the event loop, destroy the application,
   join the engine thread and reap helper processes; then
   `solene_bridge_destroy()` to free the handle. No callback runs after shutdown
-  returns. The headless host disables the LibWebView zygote (`disable_zygote`)
-  so no static-storage zygote survives shutdown.
+  returns. Smoke-test mode disables the LibWebView zygote; normal mode reaps it
+  during teardown.
 - One engine per process (LibCore keeps process-global event-loop signal state,
   so sequential engines after destroy are not supported). View IDs start at 1;
   0 means "no view/opener".
-- API version 1 emits CPU frames only (`SOLENE_FRAME_KIND_CPU`). Shared CPU
+- API version 2 emits CPU frames only (`SOLENE_FRAME_KIND_CPU`). Shared CPU
   buffers are normally `BGRA8888` premultiplied; `BGRx8888` maps to
   `BGRA8888_PREMULTIPLIED` and `RGBA8888`/`RGBx8888` map to
   `RGBA8888_PREMULTIPLIED`. The dma-buf payload structs are declared in the
-  header for a later version and are not emitted yet.
+  header for a later version and are not emitted yet. Version 2 adds normal
+  host mode, mouse/key/IME input commands, cursor and input-method state
+  events, clipboard commands/events, and page dialog events/commands.
 - The C++ bridge is built with `-fno-exceptions`; allocation failure there
   terminates rather than returning a status.
 
@@ -117,7 +130,7 @@ The test checks:
   processes while the test process is still alive, command-after-shutdown
   returning `CLOSED`, idempotent shutdown, and exit status 0.
 
-It uses a temporary user data directory and removes it. The `Crashed` event is
+It runs in `SOLENE_BRIDGE_MODE_SMOKE_TEST` mode (temporary test profile). The `Crashed` event is
 wired to `on_web_content_crashed` and mapped in Rust, but the smoke test does
 not kill a renderer process, so crash delivery is not covered by this test.
 `bridge-smoke` can be run twice in a row.
