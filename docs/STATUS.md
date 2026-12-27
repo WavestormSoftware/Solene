@@ -62,8 +62,8 @@ Contradictions between `plan.md` and the pinned sources, recorded in
 
 ## Phase 1: UI on the mock engine
 
-**Work complete on branch `phase-1`; awaiting owner gate review.** Main stays at
-the approved phase 0 state. Housekeeping commit added `/reference/` to
+**Merged to `main` at `df99caf` and pushed (27 Dec 2026); phase 2 branched from
+it.** Housekeeping commit added `/reference/` to
 `.gitignore`, made `engine.yml` skip existing release assets (no `--clobber`),
 smoke-test the packed SDK before publish, and set `persist-credentials: false`;
 `plan.md` was corrected from `docs/api-notes.md`.
@@ -103,52 +103,172 @@ smoke-test the packed SDK before publish, and set `persist-credentials: false`;
   `WebView::Application`/`ViewImplementation` host, create/close/navigate/
   resize, CPU frames, popups with replay, crash events, XDG restore, zygote/
   helper cleanup; `RealEngine` implements the fixed `Engine` trait behind the
-  `real` feature; `real-smoke` passes. Not connected to the UI.
+  `real` feature; `real-smoke` passes (phase 2 connected it to the UI).
 - Headless bridge test loads `https://example.com`, `https://wikipedia.org`,
   `https://github.com`, resizes Wikipedia to 900×700, closes a slow local page
   while loading, tests load failure/popup reject/accept/duplicate-engine/no
   descendants, saves PNGs (`target/bridge-smoke/`), quits cleanly with no
   `ladybird-*` processes. Reviewer re-check: no remaining blockers.
 
-## Phase 2: real pages (in progress)
+## Phase 2: real pages (gate complete; awaiting owner one-hour trial)
 
-Branch `phase-2` from main `df99caf`.
+Branch `phase-2` from main `df99caf`. Run with `cargo xtask dev` (or
+`cargo xtask dev --url <url>`); `cargo xtask dev --mock` still works without an
+SDK. Default profile root is `~/.local/share/solene/profile`, overridden by
+`SOLENE_PROFILE` or `--profile-dir`; `--url`/`SOLENE_URL`/a bare URL opens a
+page at startup.
 
 - Host mode: `solene_bridge_options.mode = SOLENE_BRIDGE_MODE_NORMAL` leaves
   `headless_mode` empty, SQL database on, `is_test_mode = No`, helper sandboxes
   on, and zygote on; `SOLENE_BRIDGE_MODE_SMOKE_TEST` keeps the old
   HeadlessMode::Test/IsTestMode::Yes path only for smoke tests. Normal mode
-  passes `--profile-path=<profile>` in LibWebView args (default
-  `~/.local/share/solene/profile`, override `SOLENE_PROFILE`/`--profile-dir`),
-  so helpers read that profile with no `setenv` anywhere in the bridge.
-- Normal-host verification (27 Dec 2026): `real-smoke --normal /tmp/...`
-  loaded example/wikipedia/github with CPU frames, created
-  `<profile>/data/Ladybird.db`, `<profile>/config/Settings.json` with
-  `crashReportSending: never`, `backgroundNetworking.enabled: false` and no
-  update-check file; helper `/proc/<pid>/status` showed `NoNewPrivs: 1`,
-  `Seccomp: 2` for net/gpu/image and the forked renderer (one extra renderer
-  process is the zygote; it stays unsandboxed until forked); shutdown left zero
-  `ladybird-*` children (host reaps the static zygote after Application
-  teardown). SDK built with `LADYBIRD_ENABLE_UPDATE_CHECK=OFF` has no
-  `UpdateChecker` symbols; site reports are never triggered by the host.
-  `real-smoke` normal mode is the host check; `bridge-smoke` stays smoke-test
-  mode. Source citations in `docs/api-notes.md`.
-- Real UI connection: `cargo xtask dev` builds `solene` with `--features real`
-  and runs the normal host; `--mock` keeps the mock engine and needs no SDK.
-  `--url`/`SOLENE_URL` or a bare URL opens a page at startup. CPU frames from
-  the bridge are pushed into Rune `NativeSurface` (strided push moves the
-  Rust-owned pixel Vec without a second copy). Verified real
-  `en.wikipedia.org/wiki/Web_browser` in the real window via inspect socket.
-- API v2 shared interfaces committed: header input/clipboard/dialog/IME types
-  and functions, `solene-engine` Rust trait types/commands/events
-  (`MouseInput`, `KeyInput`, `TextInputEvent`, `CursorShape`,
-  `InputMethodState`, `DialogKind`, etc.), and `bridge/src/input.cpp` /
-  `bridge/src/basics.cpp` ownership split for builders A and C.
-- Split: A = bridge input (`bridge/src/input.cpp`, input smoke tests); B = UI
-  page view/input (`crates/solene-ui/src/state.rs`, `view/page.rs`, `app.rs`);
-  C = everyday basics (`bridge/src/basics.cpp`, `basics.rs`,
-  `view/basics.rs`). Lead owns integration, tests, measurements, gate; reviewer
-  checks every bridge/unsafe/threading diff.
+  passes `--profile-path=<profile>` in LibWebView args, so helpers read that
+  profile with no `setenv` anywhere in the bridge.
+- Normal-host verification: `real-smoke --normal` loads real pages with CPU
+  frames, creates `<profile>/data/Ladybird.db` and
+  `<profile>/config/Settings.json` with `crashReportSending: never` and
+  `backgroundNetworking.enabled: false`, with no update-check files; helper
+  sandboxes install `NoNewPrivs: 1` + `Seccomp: 2`; shutdown leaves zero
+  `ladybird-*` processes. The SDK is built with `LADYBIRD_ENABLE_UPDATE_CHECK=OFF`
+  (no `UpdateChecker` symbols); site reports are never triggered.
+- Real window and pages: CPU frames arrive in the bridge and move into Rune
+  `NativeSurface` (`push_bytes`/`push_strided_bytes`, RGBA swizzled to BGRA);
+  only the visible tab's frames are pushed and every frame is released once,
+  including frames for closed/hidden tabs. Page viewport is resized (scale
+  clamped to 1–2×), loading/error/crash/certificate pages render in the page
+  card, and address bar/sidebar/tabs follow the real engine state.
+- Input and IME: Rune pointer, wheel, keyboard, text/IME, cursor, focus and
+  visibility flow through `crates/solene-ui/src/input_map.rs` and
+  `state.rs/view/page.rs` to the bridge; held keys get synthetic key-up,
+  held pointer buttons cancel to the view that received the press before tab
+  switches, IME caret rectangles drive the Rune IME cursor, and cursor shape
+  updates reach the page surface. Bridge handlers reject invalid input fields,
+  hidden-view input/focus and invalid UTF-8/WTF-8 text.
+- Everyday basics: `bridge/src/basics.cpp`, `crates/solene-ui/src/basics.rs`
+  and `view/basics.rs` implement clipboard, visibility and alert/confirm/prompt
+  dialogs. Copy/cut/paste and page clipboard events are wired both ways; the
+  system clipboard is mirrored into the engine on Rune `on_clipboard_change`
+  and on the first poll. Dialog queue/focus/buttons/Enter/Esc work, and
+  dialogs belonging to a closed or crashed view are pruned; invalid UTF-8
+  prompt replies are rejected without dropping the pending dialog. Popups open
+  as tabs (activating or background, inheriting private state) with
+  event-based bridge tests. Renderer crashes show a crash page; reload restores
+  the tab.
+- Persistence and shutdown: `on_close` and `on_quit` both call
+  `engine.shutdown()` (Rune's inspect/Ctrl+Q/menu quit path only runs
+  `on_quit`), so the profile SQLite/CookieJar flushes on every clean quit.
+  Verified login cookie survives restart on `/protected` (DB row
+  `solene_session=ok`) and clean quit returns in ~0.2 s. Shutdown scans `/proc`
+  for all descendant `ladybird-*` processes (including the static zygote and
+  zygote-forked renderers) and reaps them with a bounded SIGTERM/SIGKILL
+  sequence, leaving no processes and creating no CrashReports/UpdateCheck
+  files. Settings telemetry remains `crashReportSending: never`,
+  `backgroundNetworking.enabled: false`, filter updates off.
+- Split and review: A = bridge input (`bridge/src/input.cpp`, event-based
+  input smoke tests), B = UI page view/input (`input_map.rs`, `state.rs`,
+  `view/page.rs`, `app.rs`), C = everyday basics (`basics.cpp`, `basics.rs`,
+  `view/basics.rs`); lead owns host/integration, FFI/ABI, docs and gate.
+  Reviewer checked every bridge/unsafe/threading diff; C++ `static_assert`s
+  mirror the Rust ABI layout test. Follow-up fixes covered suppressed popup
+  event leaks, bounded non-blocking helper reaping with start-time PID reuse
+  guards, Tab focus escape on non-view pages, well-formed UTF-8 output strings,
+  pending-dialog cleanup on renderer crash, superseded CreateView orphan
+  closing, popup cursor/IME replay, press-view pointer release, nested-popup
+  and suppressed-shutdown event isolation, queued suppressed clipboard
+  replay, clipboard UTF-8 sanitization, crash-cleared cursor/IME state, and
+  automated gate coverage (normal host checks,
+  renderer kill/reload and pending-dialog crash cleanup, normal-mode 20-tab
+  shutdown with exact zygote assertion, YouTube smoke page, clipboard
+  hook/priming/copy assertions and frame byte/stride assertions). Final
+  reviewer re-check after those fixes: no remaining blockers.
+
+### Gate checks and results
+
+- `cargo xtask check`: pass (fmt, clippy `-D warnings`, boundary/forbidden-name/
+  notice checks; 4 `solene` + 19 `solene-core` + 17 mock + 51 `solene-ui` +
+  30 `xtask` tests, 0 failures). `cargo test -p solene-engine --features real`
+  passes its 2 layout/geometry tests, and `cargo clippy -p solene-engine
+  --features real --all-targets -- -D warnings` / the same for `solene` pass.
+- `bridge-smoke` (run twice, exit 0 both): loads example.com, Wikipedia,
+  GitHub and YouTube and saves their PNGs (`target/bridge-smoke/`); includes
+  input/IME/cursor/wheel, clipboard round trip, alert/confirm/prompt and
+  invalid UTF-8 dialog checks, event-based popup tests, suppressed-popup
+  dialog/clipboard/copy gating, accepted-popup dialog/clipboard/IME replay,
+  nested-popup dropping, unanswered suppressed popup at shutdown (all event
+  streams checked against exposed view IDs), pending-dialog cleanup on view
+  close, well-formed UTF-8 title encoding for lone surrogates, slow-load
+  close, a 20-view shutdown check, and no-descendant shutdown check.
+- `real-smoke` and `real-smoke --normal <profile>`: exit 0, including input
+  focus/key/text, clipboard paste, visibility and prompt answer through the
+  real engine trait, automated renderer kill -> Crashed -> reload -> recovered
+  load/frame, and a second renderer-kill test with an alert pending that
+  rejects the stale dialog answer. Normal mode also opens 20 loaded tabs
+  before shutdown, asserts every view reports closed, the profile DB and
+  `Settings.json` telemetry/filter-update values, absence of crash/update/
+  report files, NoNewPrivs+Seccomp on net/GPU/image/media helpers, at least one
+  forked sandboxed renderer, exactly one unsandboxed render zygote, and zero
+  `ladybird-*` descendants after shutdown. `cargo xtask dev` (real) and
+  `cargo xtask dev --mock` both opened a window via inspect socket and exited
+  cleanly via inspect quit (no-args `cargo xtask dev` fixed to pass
+  `--inspect-socket` after `--`).
+- Renderer kill by hand: killed the active `ladybird-render` PID -> crash page
+  appeared; another tab continued to load and scroll (`Wheel 120` title
+  update); Ctrl+R on the crashed tab restored `Scroll Test`; no crash/update
+  report files; zero leftover processes. GPU kill by hand: killed
+  `ladybird-gpu` PID -> a new GPU PID appeared, window stayed idle/responsive,
+  tabs remained, clean exit with zero leftovers.
+- Fast resize: 30 rapid `window.resize` calls (`awaitFrame: false`) completed
+  in 0.156 s with 0 failures; final 1280×800 settled (`Size 1080x760 dpr1`),
+  window idle, clean exit.
+- Tab switching/closing while loading: `/slow` streams for 25 s; created it in
+  a new tab, switched to the loaded `/scrollprobe` tab while it loaded
+  (scrolling still worked), switched back and closed the loading tab; app
+  stayed idle and exited cleanly with zero leftovers.
+- Quit with 20 tabs: opened 20 loaded `/scroll` tabs (20 tab keys and 20
+  `Scroll Test` titles in tree), quit via inspect `quit`; clean exit, zero
+  leftovers. Same-origin tabs share one WebContent renderer (plus zygote), so
+  the two renderer processes are expected.
+- Login + restart: form login reached `Protected OK`; clean quit wrote SQLite
+  cookie (`solene_session=ok`, persistent=1) in 0.158 s; fresh process on
+  `/protected` reached `Protected OK`; zero leftovers.
+- ASan: built `target/asan-bridge` with clang++ 23 and
+  `-fsanitize=address` for `solene_bridge` + `bridge-smoke`. Full smoke test
+  passes with `ASAN_OPTIONS=detect_leaks=0` (exit 0, no AddressSanitizer
+  errors). Default leak detection exits 134 reporting 599 bytes leaked in 6
+  allocations from system fontconfig (`FcPatternObject...`/`FcValueSave`) in
+  the prebuilt unsanitized SDK environment; no bridge allocation leaked. This
+  is a known environment limitation, not a test failure.
+- Real-window screenshots (1280×800, in `target/phase2-gate/`):
+  `wikipedia.png` (Web browser article), `github.png` (GitHub home), and
+  `youtube.png` (YouTube home after rejecting the cookie consent page);
+  reviewed visually. Headless gate PNGs remain in `target/ui-check/`.
+
+### Known problems (ordered by daily-use impact)
+
+1. CPU frames only: page pixels are copied from LibWebView CPU backing stores
+   and pushed into Rune `NativeSurface`; no GPU/DMA-BUF frame path yet, so
+   large/animated pages spend more CPU and are not expected to hit high frame
+   rates. Frame times below are debug-build measurements.
+2. Not yet browser-parity basics: no history, bookmarks, downloads, find,
+   tab restore or extension UI; popup blocker UI is absent (phase 2 accepts
+   every popup), and permission prompts are auto-dismissed while certificate
+   failures show an error page.
+3. Page viewport scale is clamped to 1.0–2.0×; displays/HiDPI with a larger
+   scale will show a scaled-down/blurred page until viewport scale handling
+   is widened.
+4. Clipboard covers plain text only; external clipboard changes are watched
+   and mirrored asynchronously, and page copy/cut/paste is event-driven. Rich
+   MIME/HTML/file clipboard workflows are not supported yet.
+5. IME state C ABI still carries full before/after text strings (validated by
+   bridge tests); the Rust engine event drops them to avoid copying, but a
+   very large composition field still pays the bridge conversion cost.
+6. A single engine per process is supported (LibCore process-global event loop
+   state); no multi-window support yet. Crash recovery is manual reload of the
+   crashed tab (renderer kill tested; repeated GPU failures rely on SDK
+   fallback behavior).
+7. Phase 1 placeholders remain: horizontal tabs are ignored until phase 5;
+   custom theme files and accents beyond sunset are not loaded; extension
+   buttons appear only in the fixture; frameless/menus remain shell-only.
 
 ## What works
 
@@ -164,14 +284,19 @@ Branch `phase-2` from main `df99caf`.
 - `tools/sdk-smoke` and `tools/bridge-smoke` real-page headless runs.
 - Phase 1 mock UI, themes, config reload, snapshots, and headless real engine
   bridge/real wrapper.
+- Phase 2 real window: `cargo xtask dev` runs LibWebView pages in the Rune
+  window (input/IME/cursor/focus/visibility, clipboard, dialogs, popups,
+  crash/certificate pages, persistent cookie/profile, CPU frames, clean
+  shutdown); `cargo xtask dev --mock` remains SDK-free. Screenshots and
+  measurement evidence are in `target/phase2-gate/` and above.
 
 ## What does not work yet
 
-- Real engine is deliberately **not connected to the UI** yet.
-- Bridge CPU frames only (DMA-BUF structs declared, not emitted); crash event
-  wired/mapped but not smoke-tested by killing a renderer; popup tests are
-  timing-based; one engine per process lifetime (LibCore event-loop static
-  state).
+- Phase 2 limits are listed under "Known problems" above: CPU frames only
+  (DMA-BUF structs declared, not emitted), no history/bookmarks/downloads/
+  extensions UI, all popups accepted, page scale clamped 1–2×, plain-text
+  clipboard, and single engine per process. Bridge tests are now event-based
+  for popups; renderer/GPU kills and 20-tab quit are tested in the live window.
 - Phase 1 placeholders: horizontal tabs ignored until phase 5; custom theme
   files and accents beyond sunset not loaded; extension buttons appear only in
   the fixture; mock popup requests are auto-denied.
@@ -207,3 +332,23 @@ Branch `phase-2` from main `df99caf`.
   xtask, 2 `solene-engine --features real` tests, plus headless C++ smoke).
 - `engine-flags.cmake`: `USE_FONTCONFIG=1`, `USE_VULKAN=1`,
   `USE_VULKAN_DMABUF_IMAGES=1`, `USE_VAAPI=1`, `HAVE_PULSEAUDIO=1`.
+- Phase 2 startup (debug build `target/debug/solene`, Artix/X11, local
+  `/scroll`): fresh profile spawn-to-page-title **0.686 s**; warm runs
+  0.613 s / 0.600 s / 0.615 s = median **0.613 s** (socket ready 0.26–0.34 s).
+  Rune's own first-frame log: 334–390 ms (setup 264–323 ms, first view
+  21–23 ms, window+GPU 45–56 ms).
+- Phase 2 memory (debug build, total RSS of process tree, sums shared library
+  pages across processes): 1 loaded tab **594,472 kB (~580 MiB)** vs 20 loaded
+  `/scroll` tabs **788,380 kB (~770 MiB)**, delta **193,908 kB (~189 MiB)**,
+  about 10.2 MB per extra tab; process count stayed 1 app + 2 net + 1 GPU +
+  2 renderer (one zygote, one same-origin shared renderer).
+- Phase 2 scroll frame time (debug measurement build with
+  `RUNE_FRAME_LOG` / `--features real,rune/frame-profile`, 30 wheel events on
+  `/scroll` = 30 scroll frames): total frame **median 8.1 ms, p95 9.0 ms,
+  max 9.8 ms**; CPU median 8.1 ms (build 6.8 ms, paint 3.0 ms, commit 3.2 ms
+  sub-phases overlap); view/paint work dominated, upload/encode/submit small.
+- Phase 2 idle CPU (same debug build, 10 s sample after idle): **0.040 s total
+  across the whole process tree = 0.4% of one core** (4 ticks; helpers 0).
+- Phase 2 ASan: bridge+bridge-smoke built with `-fsanitize=address`;
+  `detect_leaks=0` run exit 0; default LSan reports 599 B system fontconfig
+  leak (see Gate checks).

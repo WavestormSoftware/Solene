@@ -135,13 +135,13 @@ fn dev(root: &Path, mock: bool, args: &[String]) -> Result<(), String> {
         if !mock {
             rune.args(["--features", "real"]);
         }
-        if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-            let socket = PathBuf::from(runtime_dir).join("solene-dev.sock");
-            rune.arg("--inspect-socket").arg(socket);
-        }
         rune.arg("--");
         if mock {
             rune.arg("--mock");
+        }
+        if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+            let socket = PathBuf::from(runtime_dir).join("solene-dev.sock");
+            rune.arg("--inspect-socket").arg(socket);
         }
         match rune.status() {
             Ok(status) if status.success() => return Ok(()),

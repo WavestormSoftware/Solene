@@ -317,9 +317,11 @@ Ladybird `839165a3e293f736395ac4268ce3c5ea1f489e99`:
   `disable_sandbox` is the only switch; test mode does not disable it.
 - Zygote: `Process.cpp:370-403` starts a static `Core::Zygote`; its socket lives
   in a function-local `NeverDestroyed` and has no public stop API. The bridge
-  leaves it on in normal mode and, after destroying `Application`, reaps direct
-  `ladybird-*` children with SIGTERM/SIGKILL so shutdown leaves none behind.
-  In test mode `disable_zygote = Yes`.
+  leaves it on in normal mode and, after destroying `Application`, scans `/proc`
+  for descendant `ladybird-*` processes (including the zygote and renderers it
+  forked) and reaps them with a bounded SIGTERM/SIGKILL sequence so shutdown
+  leaves none behind without a long UI-blocking wait. In test mode
+  `disable_zygote = Yes`.
 - Telemetry: `Settings` keys `crashReportSending = "never"` and
   `backgroundNetworking.enabled = false` (plus filter updates off) are set
   immediately after `Application` creation (`Settings.h:269-274`,
@@ -394,4 +396,19 @@ Rune `46d482a99c575cacd11a435662526dd2b35d618f`:
   `rune-el/src/el/tx/window.rs:668`; `App::on_focus`/`on_visibility`
   `rune-host/src/app/hooks.rs:46,76`. Clipboard `Tx::copy`
   `rune-el/src/clipboard/tx.rs:167`, `Tx::read_clipboard`
-  `:510` (callback a later frame).
+  `:510` (callback a later frame). `App::on_clipboard_change`
+  `rune-host/src/app/hooks.rs:374` registers the lazy OS watcher; Solene also
+  mirrors the initial clipboard on the first poll.
+- Lifecycle: `App::on_close` runs on window close
+  (`rune-host/src/window/host/lifecycle/close.rs:415`), while programmatic quit
+  (inspect `quit`, Ctrl+Q/menu) runs `App::on_quit`
+  (`rune-host/src/app/hooks.rs:279`, `rune-devtools/.../live.rs:338,354`)
+  without `on_close`. Solene calls `engine.shutdown()` from both hooks so the
+  profile SQLite/CookieJar teardown flushes on every clean quit. UTF-8/WTF-8
+  validation uses `Utf16String::from_well_formed_utf8`
+  (`AK/Utf16String.h:62-66`, `Utf16String.cpp:67-75`).
+- Frame profile evidence: `RUNE_FRAME_LOG=FILE` with Rune's `frame-profile`
+  feature writes one JSON row per drawn frame (`rune-host/src/frame/live_log.rs:1-4,66`;
+  `rune/Cargo.toml:174`). The feature can be enabled for a measurement build
+  with `cargo build -p solene --features real,rune/frame-profile`; normal
+  builds omit the instrumentation.
