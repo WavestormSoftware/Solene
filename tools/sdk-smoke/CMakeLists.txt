@@ -37,6 +37,7 @@ include("${SOLENE_ENGINE_SDK}/engine-flags.cmake")
 if (NOT TARGET Vulkan::Headers)
     find_package(Vulkan QUIET)
 endif()
+find_package(OpenSSL REQUIRED)
 
 find_package(Lagom CONFIG REQUIRED PATHS "${SOLENE_ENGINE_SDK}/share/Lagom" NO_DEFAULT_PATH)
 

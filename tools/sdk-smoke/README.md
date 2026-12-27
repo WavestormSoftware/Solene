@@ -79,7 +79,7 @@ a failed load or screenshot exit non-zero instead of hanging.
 
 The CMake build expects `share/Lagom/LagomConfig.cmake` to export headers under
 `<sdk>/include` (via the exported targets' include directories) and libraries
-under `<sdk>/lib`. It also calls `find_package(Vulkan QUIET)` when needed to
-provide `Vulkan::Headers`, because `Lagom::Gfx` exposes that imported target
-when the engine was built with Vulkan while `LagomConfig.cmake` does not call
+under `<sdk>/lib`. It also finds `OpenSSL` and `Vulkan` on the host, because the
+exported `Lagom::Crypto` and `Lagom::Gfx` targets reference `OpenSSL::Crypto`
+and `Vulkan::Headers` while `LagomConfig.cmake` does not call
 `find_dependency()` itself.
