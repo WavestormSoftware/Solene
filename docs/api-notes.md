@@ -1,0 +1,206 @@
+# API notes
+
+Facts checked against pinned sources so they do not need looking up twice.
+Line numbers are from the pinned source tree; paths are relative to each repo.
+
+## Ladybird `2026.52.0` (`839165a3e293f736395ac4268ce3c5ea1f489e99`)
+
+### LibWebView host API
+
+- `WebView::Application`: `Libraries/LibWebView/Application.h:91`. Protected ctor
+  `explicit Application(Optional<ByteString> ladybird_binary_path = {})` `:601`.
+  `ErrorOr<int> execute()` `:99`. Macro `WEB_VIEW_APPLICATION(Type)` `:1041`
+  provides `static ErrorOr<NonnullOwnPtr<ApplicationType>> create(Main::Arguments const&, ApplicationArguments&&...)`
+  `:1044`. Existing subclasses: `Services/Hub/Application.h:29-30`,
+  `Tests/LibWebView/HeadlessTest.h:15-16`.
+- `WebView::ViewImplementation`: `Libraries/LibWebView/ViewImplementation.h:152`.
+  Protected ctor `explicit ViewImplementation(IsPrivate = IsPrivate::No)` `:984`.
+  Pure virtuals `viewport_size()`, `to_content_position()`, `to_widget_position()`
+  `:950-952`. Protected `initialize_tab(...)` `:1064`. Existing subclasses:
+  `Services/Hub/View.h:15`, `Libraries/LibWebView/HeadlessWebView.h:20`.
+- `Documentation/Porting.md` exists and says to subclass both (`:38`, `:43`).
+- `UI/Qt/Application.cpp` is a Hub IPC client, **not** a `WebView::Application`
+  subclass: `UI/Qt/Application.h:67-69`. Its `platform_presentation_*` methods
+  (`:365`, `:367`) send `Hub::UIInfo` (`UI/Qt/Application.cpp:600-602`). The real
+  overrides live in `Services/Hub/Application.cpp:874-892`.
+- `UI/Qt/RemoteView.cpp` is the Hub proxy, **not** a `ViewImplementation`
+  (`UI/Qt/RemoteView.h:29-32`); `set_presents_from_cpu_memory` forwards IPC at
+  `UI/Qt/RemoteView.cpp:100`.
+- `virtual bool should_coordinate_browser_process() const { return true; }`
+  `Application.h:614`. Ownership is passed to extensions as
+  `ProfileOwnership::Owner` when true (`Application.cpp:930`), but forced false
+  for headless, WebDriver and stats (`Application.cpp:811`).
+- `void ViewImplementation::set_presents_from_cpu_memory(bool)`
+  `ViewImplementation.h:299`, implementation `ViewImplementation.cpp:1017`.
+  It sets a Compositor context flag.
+- `platform_presentation_gpu_device()`, `platform_presentation_drm_format_modifiers()`,
+  `platform_presentation_render_node()` are virtuals with empty defaults at
+  `Application.h:283-285`.
+- Frame handoff (public path): `PageBackingStores const& ViewImplementation::backing_stores() const`
+  `ViewImplementation.h:721` (public; class public starts `:159`, protected
+  `:954`). `PageBackingStores::Frame` has `Gfx::SharedImageBuffer const* shared_image_buffer`,
+  `Gfx::IntSize size`, `double device_pixel_ratio`, `Optional<i32> bitmap_id`
+  (`Libraries/LibWebView/PageBackingStores.h:29-35`); `Optional<Frame> displayed_frame() const`
+  `PageBackingStores.h:39` (implementation `.cpp:11-18`).
+  `Gfx::SharedImageBuffer::linux_dmabuf_handle() const` returns
+  `LinuxDmaBufHandle const*` under `#elif defined(USE_VULKAN_DMABUF_IMAGES)`
+  (`Libraries/LibGfx/SharedImageBuffer.h:50-51`); `LinuxDmaBufHandle` has
+  `size`, `drm_format`, `modifier`, `objects`, `planes`
+  (`LibGfx/LinuxDmaBufHandle.h:26-35`).
+- Protected virtual hooks to override in the view subclass:
+  `virtual void did_accept_presented_backing_store(i32, Gfx::IntRect) { }`
+  `ViewImplementation.h:971`, and `virtual void release_backing_store(i32 bitmap_id)`
+  `ViewImplementation.h:975` (comment: lets the Compositor paint into a backing
+  store again; a view whose frames something else still reads may wait first).
+  Called from `server_did_paint` at `ViewImplementation.cpp:626,629`; default
+  implementation `ViewImplementation.cpp:675`. Frames can also arrive through
+  Compositor remote layers (`Application.h:440-455`) or via
+  `take_frame_snapshot(...)` `ViewImplementation.h:314` and
+  `take_screenshot(...)` `:731`.
+- A minimal host: subclass `WebView::Application` + `WEB_VIEW_APPLICATION`,
+  override `create_platform_options`, call `ApplicationType::create(...)`.
+  `execute()` at `Application.cpp:3896-3940`; in headless mode it requires
+  exactly one URL `:3904-3917`, and `HeadlessMode::Test` hits
+  `VERIFY_NOT_REACHED` `:3933-3934` (tests spin
+  `Core::EventLoop::current().spin_until`, see
+  `Tests/LibWebView/TestCompositorStartup.cpp:94-100`).
+- `HeadlessWebView::create(theme, size)` `HeadlessWebView.h:25`.
+  `load_from_browser_ui(...)` `ViewImplementation.h:327`, `load_html(...)`
+  `:351`. Completion callbacks `on_ready_to_paint` `:758`,
+  `on_load_finish` `:775`. `take_frame_snapshot` pattern:
+  `Tests/LibWebView/TestFullPageScreenshot.cpp:143-148`; note initial
+  `about:blank` load at `:60-64`.
+
+### Extensions
+
+- `Application::begin_extension_install(StringView, ExtensionInstallSource = ExtensionInstallSource::File)`
+  `Application.h:172`; `answer_extension_install(u64, bool)` `:173`.
+  `show_extension_install_prompt(ExtensionInstallPrompt const&)` `:297`.
+- `show_extension_permission_prompt(ExtensionPermissionPrompt const&)` `:300`;
+  `answer_extension_permission_prompt(u64, bool)` `:190`.
+- `ExtensionActions` is a namespace (`Libraries/LibWebView/ExtensionActions.h:24`).
+  `WEBVIEW_API bool dispatch_command(ViewImplementation&, StringView shortcut, bool repeat = false)`
+  `:33`.
+- `ExtensionRegistry::set_pinned_to_toolbar(StringView id, bool pinned)`
+  `ExtensionRegistry.h:160`.
+  `reserve_browser_shortcuts(Vector<String> const&)` `:138`.
+  `installed() const` `:209`; `InstalledExtension` `:71-92`.
+- `create_extension_popup(ViewImplementation&, String)` `Application.h:291`,
+  `ExtensionPopup` `ExtensionPopup.h:30`, pure virtual `view()` `:50`.
+- `create_extension_sidebar(ViewImplementation&, u64, String)` `Application.h:290`,
+  `ExtensionSidebar` `ExtensionSidebar.h:17`, pure virtual `view()` `:26`.
+- `virtual bool ui_places_tabs_in_windows() const { return false; }`
+  `Application.h:470`; Hub override `Services/Hub/Application.cpp:353`.
+- MV3 service-worker-only manifests refused: `Rust/src/web_extensions/manifest.rs:1089-1091`.
+  Unsigned extensions blocked unless `allow_unsigned`:
+  `Rust/src/web_extensions/registry.rs:554,1186`, setting wired at
+  `Application.cpp:942`.
+
+### Build, SDK and toolchain
+
+- CMake options (`Meta/CMake/cmake_options.cmake`): `BUILD_SHARED_LIBS` ON `:1`,
+  `ENABLE_GUI_TARGETS` ON `:37`, `ENABLE_INSTALL_HEADERS` ON `:39`,
+  `LADYBIRD_ENABLE_UPDATE_CHECK` ON `:42`, `LADYBIRD_BASELINE_CPU_TARGET` OFF
+  `:50`, `LADYBIRD_ENABLE_CCACHE` ON `:79`, `LADYBIRD_ENABLE_LTO` OFF `:82`.
+  `BUILD_TESTING` comes from `include(CTest)` at `CMakeLists.txt:133-136`
+  (default ON). `CMAKE_BUILD_TYPE` is standard CMake; preset `Release` is actually
+  `RelWithDebInfo` (`Meta/CMake/presets/CMakeBasePresets.json:23-27`), while
+  `Distribution` is Release + static + LTO + baseline CPU (`:84-90`).
+- `ENABLE_GUI_TARGETS=ON` builds helpers (`CMakeLists.txt:139-141`) but also
+  gates LibWebView/LibWeb/LibGfx (`Libraries/CMakeLists.txt:32-50`) and the Qt
+  app, so it requires Qt. `LADYBIRD_ENABLE_UPDATE_CHECK=OFF` removes the public
+  `LADYBIRD_HAS_UPDATE_CHECK` define (`Libraries/LibWebView/CMakeLists.txt:242-244`),
+  changing public headers (`Application.h:504,838`, `Settings.h:196,273,412`).
+- Header install rules cover `<LibX>/*.h` (`Meta/CMake/targets.cmake:46-61`),
+  generated `Export.h` (`:185-187`), LibWeb generated headers
+  (`Meta/CMake/libweb_generators.cmake`), service IPC endpoints
+  (`Libraries/LibWebCommon/CMakeLists.txt:206-218`). Libraries in `lib/`,
+  binaries in `bin/`, helpers in `libexec/`, resources in `share/Lagom`
+  (`UI/cmake/InstallRules.cmake:14-16,39-61,107-121,361-363`).
+- Headers still missing for LibWebView consumers at this tag:
+  - `RustFFI.h` has no install rule (`LibWebView/CMakeLists.txt:249`), needed by
+    installed `LibWebView/SecurityKeyFFI.h:12`, `LibGC/BlockDescriptor.h:15`,
+    `LibRegex/RustRegex.h:16`.
+  - `LibMediaCodecs/VocabularyRustFFI.h` and `FFmpeg/FFmpegShimRustFFI.h`
+    generated at `LibMediaCodecs/CMakeLists.txt:4-11` but not installed; needed
+    by installed `CodecID.h:12`, `DecoderError.h:15`, `Limits.h:10`,
+    `TrackType.h:9`.
+  - `Services/RequestServer/SiteBinding.h` not installed; needed by installed
+    `LibWebView/Application.h:71`, `RequestServerManager.h:25`,
+    `HelperProcess.h:23`.
+  - Compositor `*Endpoint.h` install under `include/Libraries/LibCompositing`
+    (`Meta/CMake/code_generators.cmake:35,80`), but `CompositorClient.h:10-11`
+    and `CompositorPresentationClient.h:11-12` include `<Compositor/...>`.
+  - `LibWebView/BuildInformation.h` (`LibWebView/CMakeLists.txt:213`) not installed.
+- Qt minimum 6.10 (`Meta/CMake/check_for_dependencies.cmake:237,244`,
+  `Documentation/BuildInstructionsLadybird.md:5`); Linux Qt components include
+  DBus, Positioning and pkg-config `gio-2.0`, `gio-unix-2.0`, `xcb-icccm`
+  (`UI/Qt/CMakeLists.txt:5-12`). Compiler minima Clang 19 / GCC 14 / Xcode 16.3
+  (`Meta/Utils/find_compiler.py:21-23`), C++23
+  (`Meta/CMake/compile_options.cmake:2-4`); docs use clang-22/gcc-16.
+  CMake presets need 3.30 (`CMakePresets.json:3-7`), though `CMakeLists.txt:1`
+  declares 3.25. Ninja, nasm, Python 3, Git, pkg-config, vcpkg, autoconf/automake/
+  libtool/zip/unzip/tar; optional ccache/sccache
+  (`Meta/CMake/setup_ccache.cmake:9-11`).
+- Rust pinned `1.98.0` + rustfmt/clippy (`rust-toolchain.toml:1-3`). LGPL list
+  `Meta/CMake/lgpl-libraries.txt` (`Meta/CMake/licenses.cmake:16`).
+- Helper processes (`Meta/CMake/ladybird_helper_processes.cmake:1-13`):
+  AudioServer, CameraServer, Compositor, Hub, ImageDecoder, MediaServer,
+  RequestServer, SystemProbe, VideoDecoderServer, WebContent, WebRTCClient,
+  plus Linux CrashSymbolizer `:16-18`. Installed to libexecdir; output names
+  `ladybird-*` (e.g. WebContent → `ladybird-render`,
+  `Services/WebContent/CMakeLists.txt:63`).
+- Vulkan flags are auto-detected, not CMake options:
+  `Meta/CMake/check_for_dependencies.cmake:94-117` sets global `USE_VULKAN=1`
+  and Linux `USE_VULKAN_DMABUF_IMAGES=1` when Vulkan + glslang are found;
+  `ENABLE_VAAPI` default ON (`cmake_options.cmake:23`) requires libva 1.8+ with
+  dmabuf images (`check_for_dependencies.cmake:121-131`). Also `USE_FONTCONFIG`
+  `:90-91`; `HAVE_PULSEAUDIO=1` PRIVATE on LibWebView
+  (`LibWebView/CMakeLists.txt:274`). Export derived values, not as options.
+
+## Rune `dev` (`46d482a99c575cacd11a435662526dd2b35d618f`)
+
+- MSRV is Rust 1.99: root `Cargo.toml:215` (`rust-version = "1.99"`),
+  `rust-toolchain.toml:2` (`channel = "1.99.1"`), inherited by
+  `crates/rune/Cargo.toml:5`. Plan's "Rune needs 1.99 or newer" matches source;
+  this machine currently has Rust 1.97.1.
+- Native surface (`crates/rune-media-surface/src/native_surface/`):
+  - `pub fn push_bytes(&self, frame: ByteFrame, frame_id: u64) -> Result<(), String>`
+    `mod.rs:331`.
+  - `pub fn push_dmabuf(&self, frame: linux::Dmabuf, frame_id: u64) -> Result<(), String>`
+    `mod.rs:521-522`, Linux only.
+  - `ByteFrame` fields `width, height, format, color, planes: [Vec<u8>; 2]`
+    `types.rs:257-263`.
+  - `Dmabuf::on_read(self, f: impl FnOnce(Result<(), String>) + Send + 'static) -> Self`
+    Linux `linux.rs:350`. Fires after GPU sampling finishes / copy completes;
+    replacing the callback drops the old one; keep 2-3 buffers (`linux.rs:315-349`).
+  - `GpuFrame::on_release(mut self, f: impl FnOnce() + Send + 'static) -> Self`
+    `gpu_frame.rs:464`.
+  - GPU selection: `linux::import_target() -> Option<ImportTarget>` `linux.rs:426`,
+    `linux::import_formats() -> Vec<(u32, u64)>` `:433`,
+    `linux::device_uuid() -> Option<[u8; 16]>` `:419`. Explicit modifiers only;
+    `DRM_FORMAT_MOD_INVALID` forbidden (`linux.rs:5-6`).
+  - **Not found in Rune:** `release_backing_store`,
+    `platform_presentation_gpu_device`, `platform_presentation_drm_format_modifiers`.
+- `rune` re-exports `NativeSurface` and `native_surface` with the default `media`
+  feature (`crates/rune/src/lib.rs:874-880`, `Cargo.toml:11,229`). `rune-kit`
+  only re-exports `rune-kit-core` (`crates/rune-kit/src/lib.rs:3-12`). No
+  `[patch.crates-io]` is needed (`README.md:56-57`).
+- CLI flags in `crates/rune-host/src/app/flags.rs`: `--snap` `:150`, `--settle`
+  `:245`, `--size` `:255`, `--scale` `:265` (default 2), `--tree` `:396`,
+  `--script` `:295`, `--inspect-socket` `:213` (experimental; optional headless
+  with `--realtime`). Parsed only when `dev_tooling_enabled()` `:8-13`: debug +
+  default `devtools`, or `hot`/`tooling`. Release builds need
+  `features = ["tooling"]` (`crates/rune/README.md:466-468`,
+  `crates/rune/Cargo.toml:129-136`).
+- `rune inspect mcp --socket <path>` requires `--socket`
+  (`crates/rune-cli/src/inspect/parse.rs:69,101-106`); binary is package
+  `rune-cli` (`crates/rune-cli/Cargo.toml:2,9-10`, `publish = false` `:6`).
+- Hot reload via `dx`: exact `dioxus-cli 0.7.10` (`REQUIRED_DX_VERSION`,
+  `crates/rune-cli/src/lib.rs:53`; `dx.rs:43-46`) **and** project `[features] hot`;
+  other versions skipped unless `RUNE_DX`/`RUNE_DX_UNPINNED=1`
+  (`crates/rune-cli/README.md:21-22`). On Windows stock `dx 0.7.10` is skipped
+  and `rune dev` defaults to watch-and-restart (`crates/rune-cli/src/dev/mod.rs:94,209-210`).
+- Headless works without a display (`crates/rune/README.md:79,466-481`); no-Vulkan
+  falls back to `CpuPainter` (`:79-80,432-436`). Linux runtime needs
+  `libxkbcommon.so.0`, `libwayland-client.so.0` via `dlopen` (`:65-77`).
