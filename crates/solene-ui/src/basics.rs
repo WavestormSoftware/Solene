@@ -105,4 +105,6 @@ impl State {
     pub(crate) fn request_page_cut(&mut self) {}
 
     pub(crate) fn request_page_paste(&mut self, _tx: &mut Tx) {}
+
+    pub(crate) fn flush_basics_side_effects(&mut self, _tx: &mut Tx) {}
 }

@@ -1284,6 +1284,7 @@ pub(crate) fn setup_state(s: &mut State, waker: Waker) {
 pub(crate) fn poll_state(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let mut changed = s.drain_engine();
     changed |= s.finish_poll(t, tx);
+    s.flush_basics_side_effects(tx);
     changed
 }
 
