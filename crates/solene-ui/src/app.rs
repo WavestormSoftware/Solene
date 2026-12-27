@@ -5,11 +5,19 @@ use solene_core::ConfigStore;
 use solene_engine::Engine;
 
 use crate::state::{
-    SCENES, State, TOOLBAR_HEIGHT, desired_color_scheme, on_app_key, poll_state, setup_state,
+    SCENES, State, TOOLBAR_HEIGHT, app_clipboard_change_hook, app_ime_hook, desired_color_scheme,
+    on_app_key, poll_state, setup_state, window_focus_hook, window_visibility_hook,
 };
 use crate::view::view;
 
 fn on_close(state: &mut State, _tx: &mut Tx) {
+    let _ = state.engine.shutdown();
+}
+
+fn on_quit(state: &mut State, _tx: &mut Tx) {
+    // Rune's programmatic quit (inspect `quit`, Ctrl+Q/Quit menu) runs `on_quit`
+    // without `on_close`; shut the engine down here too so the profile database
+    // flushes and helpers are reaped. `Engine::shutdown` is idempotent.
     let _ = state.engine.shutdown();
 }
 
@@ -59,5 +67,64 @@ pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, opti
         )
         .color_scheme(initial_scheme)
         .on_close(on_close)
+        .on_quit(on_quit)
+        .on_focus(window_focus_hook)
+        .on_visibility(window_visibility_hook)
+        .on_ime(app_ime_hook)
+        .on_clipboard_change(app_clipboard_change_hook)
         .run();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use solene_engine::{
+        EngineCapabilities, EngineCommand, EngineError, EngineEvent, WakeCallback,
+    };
+
+    struct ShutdownEngine {
+        shutdowns: Arc<AtomicUsize>,
+    }
+
+    impl Engine for ShutdownEngine {
+        fn capabilities(&self) -> EngineCapabilities {
+            EngineCapabilities {
+                cpu_frames: false,
+                dmabuf_frames: false,
+                popups: false,
+                crash_events: false,
+            }
+        }
+
+        fn send(&self, _command: EngineCommand) -> Result<(), EngineError> {
+            Ok(())
+        }
+
+        fn poll_event(&self) -> Option<EngineEvent> {
+            None
+        }
+
+        fn set_wake_callback(&self, _callback: Option<WakeCallback>) {}
+
+        fn shutdown(&self) -> Result<(), EngineError> {
+            self.shutdowns.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn close_and_quit_hooks_shut_down_the_engine() {
+        let shutdowns = Arc::new(AtomicUsize::new(0));
+        let mut state = State::for_test(Box::new(ShutdownEngine {
+            shutdowns: Arc::clone(&shutdowns),
+        }));
+        let mut tx = Tx::default();
+        on_quit(&mut state, &mut tx);
+        assert_eq!(shutdowns.load(Ordering::SeqCst), 1);
+        on_close(&mut state, &mut tx);
+        assert_eq!(shutdowns.load(Ordering::SeqCst), 2);
+    }
 }

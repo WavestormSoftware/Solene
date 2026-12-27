@@ -4,16 +4,21 @@ use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use rune::native_surface::{ByteFrame, ColorInfo, Format};
-use rune::{ColorScheme, Key, KeyEvent, NativeSurface, PointerEvent, TextEdit, Tx, Waker};
+use rune::{
+    ColorScheme, Cursor, Drag, Ime, Key, KeyEvent, NativeSurface, Phase, PhysicalKeyCode,
+    PointerEvent, TextEdit, Tx, Waker, WheelEvent,
+};
 use solene_core::{
     AddressShows, AppearanceMode, BrowserState, Config, ConfigError, ConfigStore, LoadState,
     ReloadResult, RequestId, SidebarSide, TabId, TabState, ViewId,
 };
 use solene_engine::{
-    CreateViewOptions, Engine, EngineCommand, EngineError, EngineEvent, EngineReply, FrameData,
-    PixelFormat, ViewportSize,
+    CpuFrame, CreateViewOptions, Engine, EngineCommand, EngineError, EngineEvent, EngineReply,
+    FrameData, KeyEventType, KeyInput, MouseButton, MouseButtons, MouseEventType, MouseInput,
+    PixelFormat, ScrollGesturePhase, TextInputEvent, ViewportSize,
 };
 
+use crate::input_map;
 use crate::theme::{ThemeTokens, resolve_theme};
 
 pub(crate) const TOOLBAR_HEIGHT: f32 = 40.0;
@@ -105,6 +110,52 @@ struct AddressSig {
     shows: AddressShows,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+struct PageImeState {
+    enabled: bool,
+    caret_rect: Option<(f32, f32, f32, f32)>,
+}
+
+#[derive(Debug, Clone)]
+struct HeldPageKey {
+    view_id: ViewId,
+    key: Key,
+    physical: Option<PhysicalKeyCode>,
+    input: KeyInput,
+}
+
+/// Convert engine CPU pixels into the single BGRA buffer Rune's NativeSurface
+/// accepts, keeping the source row stride for padded frames.
+fn cpu_frame_to_byte_frame(cpu: CpuFrame) -> (ByteFrame, u32) {
+    let CpuFrame {
+        width,
+        height,
+        stride,
+        format,
+        mut pixels,
+    } = cpu;
+    let format = match format {
+        PixelFormat::Bgra8888Premultiplied => Format::Bgra,
+        PixelFormat::Rgba8888Premultiplied => {
+            // Rune's CPU NativeSurface has no RGBA8888 format; swizzle to BGRA.
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
+            Format::Bgra
+        }
+    };
+    (
+        ByteFrame::new(
+            width,
+            height,
+            format,
+            ColorInfo::default(),
+            [pixels, Vec::new()],
+        ),
+        stride,
+    )
+}
+
 /// Everything the Rune view and event handlers need for one Solene window.
 pub(crate) struct State {
     pub browser: BrowserState,
@@ -114,6 +165,7 @@ pub(crate) struct State {
     pub engine: Box<dyn Engine>,
     next_request_id: u64,
     pending: HashMap<RequestId, PendingRequest>,
+    pending_creates: HashMap<TabId, RequestId>,
 
     pub address_edit: TextEdit,
     pub address_focused: bool,
@@ -126,8 +178,16 @@ pub(crate) struct State {
     sidebar_drag_base: f32,
     pub frameless_revealed: bool,
     frameless_hide_at: Option<f64>,
-    pub pending_focus: Option<&'static str>,
+    pub pending_focus: Option<String>,
     pub focused_key: Option<String>,
+    page_focused: bool,
+    window_focused: bool,
+    window_visible: bool,
+    page_pointer: (f32, f32),
+    page_pointer_view: Option<ViewId>,
+    page_buttons: MouseButtons,
+    held_page_keys: Vec<HeldPageKey>,
+    wheel_gesture_active: bool,
     last_address_sig: Option<AddressSig>,
     next_config_check: f64,
     applied_appearance: (AppearanceMode, bool),
@@ -137,6 +197,12 @@ pub(crate) struct State {
     pub(crate) basics: crate::basics::BasicsState,
     surfaces: HashMap<ViewId, NativeSurface>,
     render_waker: Option<Waker>,
+    view_visible: HashMap<ViewId, bool>,
+    view_focus: HashMap<ViewId, bool>,
+    view_viewports: HashMap<ViewId, ViewportSize>,
+    view_cursors: HashMap<ViewId, Cursor>,
+    view_ime: HashMap<ViewId, PageImeState>,
+    clipboard_primed: bool,
 }
 
 impl State {
@@ -157,6 +223,7 @@ impl State {
             engine,
             next_request_id: 1,
             pending: HashMap::new(),
+            pending_creates: HashMap::new(),
             address_edit: TextEdit::default(),
             address_focused: false,
             suggestions_open: false,
@@ -169,6 +236,14 @@ impl State {
             frameless_hide_at: None,
             pending_focus: None,
             focused_key: None,
+            page_focused: false,
+            window_focused: true,
+            window_visible: true,
+            page_pointer: (0.0, 0.0),
+            page_pointer_view: None,
+            page_buttons: MouseButtons::default(),
+            held_page_keys: Vec::new(),
+            wheel_gesture_active: false,
             last_address_sig: None,
             next_config_check: 0.0,
             viewport: ViewportSize::new(1064, 700, 1.0),
@@ -176,6 +251,12 @@ impl State {
             basics: crate::basics::BasicsState::default(),
             surfaces: HashMap::new(),
             render_waker: None,
+            view_visible: HashMap::new(),
+            view_focus: HashMap::new(),
+            view_viewports: HashMap::new(),
+            view_cursors: HashMap::new(),
+            view_ime: HashMap::new(),
+            clipboard_primed: false,
         };
         state.sync_address_text_now();
         state
@@ -221,6 +302,225 @@ impl State {
         let tab = self.browser.active_tab()?;
         let view_id = tab.view?;
         self.surfaces.get(&view_id)
+    }
+
+    pub(crate) fn page_focused(&self) -> bool {
+        self.page_focused
+    }
+
+    pub(crate) fn page_cursor(&self) -> Cursor {
+        self.active_view()
+            .and_then(|view_id| self.view_cursors.get(&view_id))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn page_ime_cursor(&self) -> Option<[f32; 4]> {
+        if !self.page_focused || !self.window_visible || !self.window_focused {
+            return None;
+        }
+        let view_id = self.active_page_view()?;
+        let ime = self.view_ime.get(&view_id)?;
+        if !ime.enabled {
+            return None;
+        }
+        Some(
+            ime.caret_rect
+                .map(|(x, y, w, h)| [x, y, w.max(1.0), h.max(1.0)])
+                .unwrap_or([0.0, 0.0, 1.0, 18.0]),
+        )
+    }
+
+    fn active_view(&self) -> Option<ViewId> {
+        self.browser.active_tab().and_then(|tab| tab.view)
+    }
+
+    /// The view that should receive page input: the active tab's view while a
+    /// real page surface is displayed (Loading or Loaded) and the window is visible.
+    fn active_page_view(&self) -> Option<ViewId> {
+        if !self.window_visible {
+            return None;
+        }
+        let tab = self.browser.active_tab()?;
+        let view_id = tab.view?;
+        matches!(
+            tab.navigation.load,
+            LoadState::Loading { .. } | LoadState::Loaded
+        )
+        .then_some(view_id)
+    }
+
+    fn view_is_visible(&self, view_id: ViewId) -> bool {
+        self.window_visible && self.active_view() == Some(view_id)
+    }
+
+    fn views_in_tabs(&self) -> Vec<ViewId> {
+        let mut views = Vec::new();
+        for tab in &self.browser.tabs {
+            if let Some(view_id) = tab.view
+                && !views.contains(&view_id)
+            {
+                views.push(view_id);
+            }
+        }
+        views
+    }
+
+    fn send_set_visible(&mut self, view_id: ViewId, visible: bool) {
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::SetVisible {
+            request_id,
+            view_id,
+            visible,
+        });
+    }
+
+    fn send_set_focus(&mut self, view_id: ViewId, focused: bool) {
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::SetFocus {
+            request_id,
+            view_id,
+            focused,
+        });
+    }
+
+    /// Reconcile per-view visibility, keyboard focus and resize state with the
+    /// current tabs, window visibility/focus and page focus.
+    pub(crate) fn sync_view_state(&mut self) {
+        let views = self.views_in_tabs();
+        let current: BTreeSet<ViewId> = views.iter().copied().collect();
+        let active_view = self.active_view();
+        self.view_visible
+            .retain(|view_id, _| current.contains(view_id));
+        self.view_focus
+            .retain(|view_id, _| current.contains(view_id));
+        self.view_viewports
+            .retain(|view_id, _| current.contains(view_id));
+        self.view_cursors
+            .retain(|view_id, _| current.contains(view_id));
+        self.view_ime.retain(|view_id, _| current.contains(view_id));
+
+        for view_id in views {
+            let want_visible = self.window_visible && active_view == Some(view_id);
+            let previous_visible = self.view_visible.get(&view_id).copied();
+            let visibility_changed = previous_visible != Some(want_visible);
+            if visibility_changed {
+                self.send_set_visible(view_id, want_visible);
+                self.view_visible.insert(view_id, want_visible);
+            }
+
+            let want_focus = want_visible
+                && self.window_focused
+                && self.page_focused
+                && active_view == Some(view_id);
+            let had_focus = self.view_focus.get(&view_id).copied().unwrap_or(false);
+            if had_focus != want_focus {
+                self.send_set_focus(view_id, want_focus);
+            }
+            self.view_focus.insert(view_id, want_focus);
+
+            let viewport_changed = self.view_viewports.get(&view_id) != Some(&self.viewport);
+            if viewport_changed || (want_visible && visibility_changed) {
+                self.push_resize_to_view(view_id, self.viewport);
+            }
+        }
+    }
+
+    fn push_resize_to_view(&mut self, view_id: ViewId, viewport: ViewportSize) {
+        let request_id = self.next_request();
+        self.view_viewports.insert(view_id, viewport);
+        self.send_untracked(EngineCommand::Resize {
+            request_id,
+            view_id,
+            viewport,
+        });
+    }
+
+    fn set_page_focused(&mut self, focused: bool) -> bool {
+        if self.page_focused == focused {
+            return false;
+        }
+        self.page_focused = focused;
+        if !focused {
+            self.release_page_input();
+        }
+        self.sync_view_state();
+        true
+    }
+
+    fn release_page_input(&mut self) {
+        let held = std::mem::take(&mut self.held_page_keys);
+        for key in held {
+            let request_id = self.next_request();
+            self.send_untracked(EngineCommand::KeyInput {
+                request_id,
+                view_id: key.view_id,
+                event: KeyInput {
+                    event_type: KeyEventType::Up,
+                    repeat: false,
+                    should_insert_text: false,
+                    ..key.input
+                },
+            });
+        }
+        if self.page_buttons.bits() != 0 {
+            if let Some(view_id) = self.page_pointer_view.or_else(|| self.active_page_view()) {
+                let request_id = self.next_request();
+                let (x, y) = self.page_pointer;
+                self.send_untracked(EngineCommand::MouseInput {
+                    request_id,
+                    view_id,
+                    event: MouseInput {
+                        event_type: MouseEventType::Cancel,
+                        x,
+                        y,
+                        button: MouseButton::None,
+                        buttons: MouseButtons::default(),
+                        modifiers: Default::default(),
+                        click_count: 0,
+                        wheel_delta_x: 0.0,
+                        wheel_delta_y: 0.0,
+                        wheel_precision: solene_engine::WheelPrecision::Discrete,
+                        scroll_phase: ScrollGesturePhase::None,
+                        pointer_type: solene_engine::PointerType::Mouse,
+                    },
+                });
+            }
+            self.page_buttons = MouseButtons::default();
+        }
+        self.page_pointer_view = None;
+        self.wheel_gesture_active = false;
+    }
+
+    pub(crate) fn on_window_focus(&mut self, focused: bool) {
+        if self.window_focused == focused {
+            return;
+        }
+        self.window_focused = focused;
+        if !focused {
+            self.release_page_input();
+            self.page_buttons = MouseButtons::default();
+            self.held_page_keys.clear();
+        }
+        self.sync_view_state();
+    }
+
+    pub(crate) fn on_window_visibility(&mut self, visible: bool) {
+        if self.window_visible == visible {
+            return;
+        }
+        if !visible {
+            self.release_page_input();
+            self.page_buttons = MouseButtons::default();
+            self.held_page_keys.clear();
+            self.wheel_gesture_active = false;
+        }
+        self.window_visible = visible;
+        self.sync_view_state();
+    }
+
+    pub(crate) fn on_page_focus_change(&mut self, focused: bool) -> bool {
+        self.set_page_focused(focused)
     }
 
     pub(crate) fn install_render_waker(&mut self, waker: Waker) {
@@ -325,7 +625,14 @@ impl State {
             .insert(request_id, PendingRequest { tab, kind });
         if let Err(error) = self.engine.send(command) {
             self.pending.remove(&request_id);
-            self.command_failed(tab, kind, error);
+            if kind == PendingKind::CreateView
+                && self.pending_creates.get(&tab) == Some(&request_id)
+            {
+                self.pending_creates.remove(&tab);
+                self.command_failed(tab, kind, error);
+            } else if kind != PendingKind::CreateView {
+                self.command_failed(tab, kind, error);
+            }
         }
     }
 
@@ -454,64 +761,68 @@ impl State {
                 url,
                 message,
             } => self.on_load_failed(view_id, url, message),
-            EngineEvent::Crashed { view_id, reason } => self.on_crashed(view_id, reason),
+            EngineEvent::Crashed { view_id, reason } => {
+                let pruned = self.prune_view_dialogs(view_id);
+                self.view_ime.remove(&view_id);
+                self.view_cursors.remove(&view_id);
+                pruned | self.on_crashed(view_id, reason)
+            }
             EngineEvent::ViewClosed { view_id } => {
+                let pruned = self.prune_view_dialogs(view_id);
+                let had_pointer = self.page_pointer_view == Some(view_id);
+                if self.page_pointer_view == Some(view_id) {
+                    self.page_buttons = MouseButtons::default();
+                    self.page_pointer_view = None;
+                }
                 self.surfaces.remove(&view_id);
+                self.view_visible.remove(&view_id);
+                self.view_focus.remove(&view_id);
+                self.view_viewports.remove(&view_id);
+                self.view_cursors.remove(&view_id);
+                self.view_ime.remove(&view_id);
+                self.held_page_keys.retain(|key| key.view_id != view_id);
                 let Some(tab_id) = self.tab_for_view(view_id) else {
                     return false;
                 };
-                self.browser.set_view(tab_id, None)
+                let changed = self.browser.set_view(tab_id, None);
+                self.sync_view_state();
+                pruned | had_pointer | changed
             }
             EngineEvent::FrameReady {
                 view_id,
                 frame_id,
                 frame,
             } => {
+                let known_tab = self.tab_for_view(view_id).is_some();
                 let mut changed = false;
-                if self.tab_for_view(view_id).is_some() {
-                    let mut pushed = false;
-                    if let FrameData::Cpu(cpu) = frame {
-                        let mut pixels = cpu.pixels;
-                        let format = match cpu.format {
-                            PixelFormat::Bgra8888Premultiplied => Format::Bgra,
-                            PixelFormat::Rgba8888Premultiplied => {
-                                // Rune's CPU NativeSurface has no RGBA8888 format; swizzle to BGRA.
-                                for pixel in pixels.as_chunks_mut::<4>().0 {
-                                    pixel.swap(0, 2);
-                                }
-                                Format::Bgra
-                            }
-                        };
-                        let byte_frame = ByteFrame::new(
-                            cpu.width,
-                            cpu.height,
-                            format,
-                            ColorInfo::default(),
-                            [pixels, Vec::new()],
-                        );
-                        let surface = self.surface_for_view(view_id);
-                        let result = if cpu.stride == cpu.width.saturating_mul(4) {
-                            surface.push_bytes(byte_frame, frame_id.get())
-                        } else {
-                            let stride = cpu.stride as usize;
-                            surface.push_strided_bytes(
-                                byte_frame.with_stride_bytes(stride),
-                                frame_id.get(),
-                            )
-                        };
-                        pushed = result.is_ok();
-                        if let Err(error) = result {
-                            eprintln!("solene: failed to present page frame: {error}");
-                        }
+                if known_tab
+                    && self.view_is_visible(view_id)
+                    && let FrameData::Cpu(cpu) = frame
+                {
+                    let packed = cpu.width.saturating_mul(4) == cpu.stride;
+                    let (byte_frame, stride) = cpu_frame_to_byte_frame(cpu);
+                    let surface = self.surface_for_view(view_id);
+                    let result = if packed {
+                        surface.push_bytes(byte_frame, frame_id.get())
+                    } else {
+                        surface.push_strided_bytes(
+                            byte_frame.with_stride_bytes(stride as usize),
+                            frame_id.get(),
+                        )
+                    };
+                    changed = result.is_ok();
+                    if let Err(error) = result {
+                        eprintln!("solene: failed to present page frame: {error}");
                     }
-                    changed = pushed;
-                    let request_id = self.next_request();
-                    self.send_untracked(EngineCommand::ReleaseFrame {
-                        request_id,
-                        view_id,
-                        frame_id,
-                    });
                 }
+                // Frames for hidden tabs (or frames that were dropped) still
+                // need exactly one release acknowledgement.
+                let request_id = self.next_request();
+                self.send_untracked(EngineCommand::ReleaseFrame {
+                    request_id,
+                    view_id,
+                    frame_id,
+                });
                 changed
             }
             EngineEvent::PopupRequested {
@@ -521,8 +832,22 @@ impl State {
                 activate,
                 is_popup,
             } => self.on_popup_requested(popup_id, opener, url, activate, is_popup),
-            EngineEvent::CursorChanged { .. } | EngineEvent::InputMethodStateChanged { .. } => {
-                false
+            EngineEvent::CursorChanged { view_id, cursor } => {
+                let mapped = input_map::cursor_from_engine(cursor);
+                let changed = self.active_view().is_some_and(|active| active == view_id)
+                    && self.view_cursors.get(&view_id) != Some(&mapped);
+                self.view_cursors.insert(view_id, mapped);
+                changed
+            }
+            EngineEvent::InputMethodStateChanged { view_id, state } => {
+                let next = PageImeState {
+                    enabled: state.enabled,
+                    caret_rect: state.caret_rect,
+                };
+                let active = self.active_view() == Some(view_id);
+                let changed = active && self.view_ime.get(&view_id) != Some(&next);
+                self.view_ime.insert(view_id, next);
+                changed
             }
             EngineEvent::ClipboardChanged { view_id, text } => {
                 self.on_clipboard_changed(view_id, text)
@@ -559,22 +884,53 @@ impl State {
                 false
             }
             Ok(EngineReply::ViewCreated { view_id }) => {
-                if tab_exists {
-                    let changed = self.browser.set_view(pending.tab, Some(view_id));
-                    self.push_resize_to_tab(pending.tab, view_id);
-                    changed
-                } else {
-                    // The tab closed while CreateView was in flight. Close the orphan view
-                    // and drop the late answer.
-                    let request_id = self.next_request();
+                if pending.kind == PendingKind::CreateView {
+                    let current = self.pending_creates.get(&pending.tab) == Some(&request_id);
+                    if current {
+                        self.pending_creates.remove(&pending.tab);
+                    }
+                    if !tab_exists || !current {
+                        // The tab closed or a newer CreateView superseded this one.
+                        // Close the orphan view and drop the late answer.
+                        let close_request = self.next_request();
+                        self.send_untracked(EngineCommand::CloseView {
+                            request_id: close_request,
+                            view_id,
+                        });
+                        return false;
+                    }
+                }
+                if !tab_exists {
+                    let close_request = self.next_request();
                     self.send_untracked(EngineCommand::CloseView {
-                        request_id,
+                        request_id: close_request,
                         view_id,
                     });
-                    false
+                    return false;
                 }
+                let previous = self.browser.tab(pending.tab).and_then(|tab| tab.view);
+                if let Some(previous) = previous
+                    && previous != view_id
+                {
+                    let close_request = self.next_request();
+                    self.send_untracked(EngineCommand::CloseView {
+                        request_id: close_request,
+                        view_id: previous,
+                    });
+                }
+                let changed = self.browser.set_view(pending.tab, Some(view_id));
+                self.sync_view_state();
+                changed
             }
             Err(error) => {
+                if pending.kind == PendingKind::CreateView
+                    && self.pending_creates.get(&pending.tab) != Some(&request_id)
+                {
+                    return false;
+                }
+                if pending.kind == PendingKind::CreateView {
+                    self.pending_creates.remove(&pending.tab);
+                }
                 if tab_exists {
                     self.command_failed(pending.tab, pending.kind, error);
                     matches!(
@@ -610,6 +966,7 @@ impl State {
     pub(crate) fn push_resize_to_tab(&mut self, tab: TabId, view_id: ViewId) {
         let request_id = self.next_request();
         let viewport = self.viewport;
+        self.view_viewports.insert(view_id, viewport);
         self.send_tracked(
             request_id,
             tab,
@@ -625,8 +982,10 @@ impl State {
     pub(crate) fn update_viewport(&mut self, rect: [f32; 4], scale: f32) {
         let width = rect[2].max(1.0).round() as u32;
         let height = rect[3].max(1.0).round() as u32;
-        let scale = if scale.is_finite() && scale > 0.0 {
-            scale
+        // Phase 2 supports 1x-2x content scale; clamp larger HiDPI factors
+        // until the page viewport can carry them without blurring.
+        let scale = if scale.is_finite() {
+            scale.clamp(1.0, 2.0)
         } else {
             1.0
         };
@@ -643,6 +1002,7 @@ impl State {
             .collect();
         for (tab, view_id) in views {
             let request_id = self.next_request();
+            self.view_viewports.insert(view_id, viewport);
             self.send_tracked(
                 request_id,
                 tab,
@@ -673,25 +1033,40 @@ impl State {
     }
 
     pub(crate) fn new_tab(&mut self) {
+        self.release_page_input();
         let id = self.browser.new_tab("", "New Tab");
         self.browser.select_tab(id);
         self.menu = None;
         self.suggestions_open = false;
         self.sync_address_after_tab_switch();
+        self.sync_view_state();
     }
 
     pub(crate) fn select_tab(&mut self, id: TabId) {
+        if self.browser.active_tab_id() != Some(id) {
+            self.release_page_input();
+        }
         if self.browser.select_tab(id) {
             self.menu = None;
             self.suggestions_open = false;
             self.hovered_tab = None;
             self.sync_address_after_tab_switch();
+            self.sync_view_state();
         }
     }
 
     pub(crate) fn close_tab(&mut self, id: TabId) {
         let view = self.browser.tab(id).and_then(|tab| tab.view);
+        self.pending_creates.remove(&id);
+        if self.browser.active_tab_id() == Some(id) {
+            self.release_page_input();
+        }
         if let Some(view_id) = view {
+            self.prune_view_dialogs(view_id);
+            if self.page_pointer_view == Some(view_id) {
+                self.page_buttons = MouseButtons::default();
+                self.page_pointer_view = None;
+            }
             let request_id = self.next_request();
             self.send_tracked(
                 request_id,
@@ -702,6 +1077,13 @@ impl State {
                     view_id,
                 },
             );
+            self.surfaces.remove(&view_id);
+            self.view_visible.remove(&view_id);
+            self.view_focus.remove(&view_id);
+            self.view_viewports.remove(&view_id);
+            self.view_cursors.remove(&view_id);
+            self.view_ime.remove(&view_id);
+            self.held_page_keys.retain(|key| key.view_id != view_id);
         }
         let _new_active = self.browser.close_tab(id);
         if self.hovered_tab == Some(id) {
@@ -709,6 +1091,7 @@ impl State {
         }
         self.suggestions_open = false;
         self.sync_address_after_tab_switch();
+        self.sync_view_state();
     }
 
     pub(crate) fn close_active_tab(&mut self) {
@@ -837,6 +1220,7 @@ impl State {
                 private,
                 opener: None,
             };
+            self.pending_creates.insert(tab_id, request_id);
             self.send_tracked(
                 request_id,
                 tab_id,
@@ -947,7 +1331,7 @@ impl State {
         self.suggestions_open = false;
         self.address_focused = false;
         self.navigate_active(&url);
-        tx.blur();
+        tx.focus("page-surface", false);
         self.sync_address_text_now();
     }
 
@@ -967,7 +1351,7 @@ impl State {
         self.menu = None;
         self.suggestions_open = false;
         self.address_focused = false;
-        tx.blur();
+        tx.focus("page-surface", false);
         self.sync_address_text_now();
     }
 
@@ -1016,7 +1400,7 @@ impl State {
             if let Some(tx) = tx {
                 tx.focus(kind.first_item_key(), true);
             } else {
-                self.pending_focus = Some(kind.first_item_key());
+                self.pending_focus = Some(kind.first_item_key().to_string());
             }
         }
     }
@@ -1072,6 +1456,304 @@ impl State {
                 tx.wake_after(Duration::from_secs_f64(FRAMELESS_HIDE_DELAY));
             }
         }
+    }
+
+    // ----- Page pointer, keyboard and input method ---------------------
+
+    fn send_mouse_to_page(&mut self, event: MouseInput) {
+        let Some(view_id) = self.active_page_view() else {
+            return;
+        };
+        self.send_mouse_to_view(view_id, event);
+    }
+
+    fn send_mouse_to_view(&mut self, view_id: ViewId, event: MouseInput) {
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::MouseInput {
+            request_id,
+            view_id,
+            event,
+        });
+    }
+
+    fn update_page_button(&mut self, button: MouseButton, down: bool) {
+        match button {
+            MouseButton::Primary => self.page_buttons.primary = down,
+            MouseButton::Middle => self.page_buttons.middle = down,
+            MouseButton::Secondary => self.page_buttons.secondary = down,
+            MouseButton::Backward => self.page_buttons.backward = down,
+            MouseButton::Forward => self.page_buttons.forward = down,
+            MouseButton::None => {}
+        }
+        if self.page_buttons.bits() == 0 {
+            self.page_pointer_view = None;
+        }
+    }
+
+    fn page_mouse_event(
+        event_type: MouseEventType,
+        x: f32,
+        y: f32,
+        button: MouseButton,
+        buttons: MouseButtons,
+        modifiers: solene_engine::KeyModifiers,
+        pointer_type: solene_engine::PointerType,
+    ) -> MouseInput {
+        MouseInput {
+            event_type,
+            x,
+            y,
+            button,
+            buttons,
+            modifiers,
+            click_count: 0,
+            wheel_delta_x: 0.0,
+            wheel_delta_y: 0.0,
+            wheel_precision: solene_engine::WheelPrecision::Discrete,
+            scroll_phase: ScrollGesturePhase::None,
+            pointer_type,
+        }
+    }
+
+    pub(crate) fn on_page_pointer_move(&mut self, ev: PointerEvent, tx: &mut Tx) {
+        self.page_pointer = (ev.x, ev.y);
+        if self.page_buttons.bits() != 0 {
+            // A held button sends Move through on_drag; avoid duplicate moves.
+            return;
+        }
+        let event = Self::page_mouse_event(
+            MouseEventType::Move,
+            ev.x,
+            ev.y,
+            MouseButton::None,
+            self.page_buttons,
+            input_map::key_modifiers(tx.mods()),
+            input_map::pointer_type(ev.pointer_kind()),
+        );
+        self.send_mouse_to_page(event);
+    }
+
+    pub(crate) fn on_page_hover_change(&mut self, inside: bool, tx: &mut Tx) {
+        if inside {
+            return;
+        }
+        if self.active_page_view().is_none() {
+            return;
+        }
+        let (x, y) = self.page_pointer;
+        let event = Self::page_mouse_event(
+            MouseEventType::Leave,
+            x,
+            y,
+            MouseButton::None,
+            self.page_buttons,
+            input_map::key_modifiers(tx.mods()),
+            solene_engine::PointerType::Mouse,
+        );
+        self.send_mouse_to_page(event);
+    }
+
+    pub(crate) fn on_page_pointer_drag(&mut self, drag: &mut Drag, tx: &mut Tx) {
+        let button = input_map::mouse_button(tx.button());
+        if button == MouseButton::None {
+            return;
+        }
+        let pointer_type = input_map::pointer_type(drag.pointer_kind());
+        let (x, y) = (drag.x, drag.y);
+        self.page_pointer = (x, y);
+        match drag.phase {
+            Phase::Down => {
+                let view_id = self.active_page_view();
+                self.page_pointer_view = view_id;
+                self.update_page_button(button, true);
+                let modifiers = input_map::key_modifiers(drag.press_mods());
+                let mut event = Self::page_mouse_event(
+                    MouseEventType::Down,
+                    x,
+                    y,
+                    button,
+                    self.page_buttons,
+                    modifiers,
+                    pointer_type,
+                );
+                event.click_count = drag.clicks as i32;
+                if let Some(view_id) = view_id {
+                    self.send_mouse_to_view(view_id, event);
+                }
+            }
+            Phase::Move => {
+                let event = Self::page_mouse_event(
+                    MouseEventType::Move,
+                    x,
+                    y,
+                    MouseButton::None,
+                    self.page_buttons,
+                    input_map::key_modifiers(tx.mods()),
+                    pointer_type,
+                );
+                if let Some(view_id) = self.page_pointer_view {
+                    self.send_mouse_to_view(view_id, event);
+                } else {
+                    self.send_mouse_to_page(event);
+                }
+            }
+            Phase::Up => {
+                let modifiers = input_map::key_modifiers(tx.mods());
+                let press_view = self.page_pointer_view;
+                if drag.cancelled() || drag.escaped() {
+                    self.page_buttons = MouseButtons::default();
+                    self.page_pointer_view = None;
+                    let event = Self::page_mouse_event(
+                        MouseEventType::Cancel,
+                        x,
+                        y,
+                        MouseButton::None,
+                        MouseButtons::default(),
+                        modifiers,
+                        pointer_type,
+                    );
+                    if let Some(view_id) = press_view {
+                        self.send_mouse_to_view(view_id, event);
+                    } else {
+                        self.send_mouse_to_page(event);
+                    }
+                } else {
+                    self.update_page_button(button, false);
+                    let mut event = Self::page_mouse_event(
+                        MouseEventType::Up,
+                        x,
+                        y,
+                        button,
+                        self.page_buttons,
+                        modifiers,
+                        pointer_type,
+                    );
+                    event.click_count = drag.clicks as i32;
+                    if let Some(view_id) = press_view {
+                        self.send_mouse_to_view(view_id, event);
+                    } else {
+                        self.send_mouse_to_page(event);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn on_page_wheel(&mut self, ev: WheelEvent, _tx: &mut Tx) -> bool {
+        self.page_pointer = (ev.x, ev.y);
+        if self.active_page_view().is_some() {
+            let event =
+                input_map::wheel_input(&ev, self.page_buttons, &mut self.wheel_gesture_active);
+            self.send_mouse_to_page(event);
+        }
+        true
+    }
+
+    pub(crate) fn on_page_key_down(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if let Some(action) = action_for_key(self, ev) {
+            let _ = run_action(self, &action, Some(ev), tx);
+            return true;
+        }
+        let Some(view_id) = self.active_page_view() else {
+            // On New Tab, error, crash or closed-view pages the page shell has
+            // no engine view. Let Rune's focus navigation and default button
+            // handling see keys such as Tab.
+            return false;
+        };
+        if let Some(command) = input_map::clipboard_command(ev) {
+            match command {
+                'c' => self.request_page_copy(),
+                'x' => self.request_page_cut(),
+                'v' => self.request_page_paste(tx),
+                _ => {}
+            }
+            return true;
+        }
+        if matches!(ev.key, Key::Dead(_)) {
+            // Dead-key composition arrives through App::on_ime.
+            return true;
+        }
+        let repeat = tx.key_repeat();
+        let alt_graph = tx.key_modifier_state().alt_graph();
+        let Some(input) = input_map::key_input(ev, true, repeat, tx.key_base(), alt_graph) else {
+            return true;
+        };
+        if !repeat {
+            self.held_page_keys.push(HeldPageKey {
+                view_id,
+                key: ev.key.clone(),
+                physical: tx.physical_key(),
+                input: input.clone(),
+            });
+        }
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::KeyInput {
+            request_id,
+            view_id,
+            event: input,
+        });
+        true
+    }
+
+    pub(crate) fn on_page_key_up(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        let alt_graph = tx.key_modifier_state().alt_graph();
+        let physical = tx.physical_key();
+        let Some(up) = input_map::key_input(ev, false, false, tx.key_base(), alt_graph) else {
+            return false;
+        };
+        let Some(pos) = self.held_page_keys.iter().rposition(|held| {
+            held.key == ev.key
+                || (physical.is_some() && held.physical == physical)
+                || (held.input.key_code != 0
+                    && held.input.key_code == up.key_code
+                    && (held.input.code_point == up.code_point
+                        || held.input.code_point == 0
+                        || up.code_point == 0))
+        }) else {
+            return false;
+        };
+        let held = self.held_page_keys.remove(pos);
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::KeyInput {
+            request_id,
+            view_id: held.view_id,
+            event: KeyInput {
+                event_type: KeyEventType::Up,
+                modifiers: up.modifiers,
+                repeat: false,
+                should_insert_text: false,
+                ..held.input
+            },
+        });
+        true
+    }
+
+    pub(crate) fn on_app_ime(&mut self, ime: &Ime, _tx: &mut Tx) -> bool {
+        if !self.page_focused {
+            return false;
+        }
+        let Some(view_id) = self.active_page_view() else {
+            return false;
+        };
+        let event = match ime {
+            // Ladybird treats an empty marked string as the end of the
+            // composition (clearing the preedit), matching Rune's empty
+            // Preedit. Commit replaces the marked text and ends composition.
+            Ime::Preedit(text, _, _) => TextInputEvent::SetMarked(text.clone()),
+            Ime::Commit(text) => TextInputEvent::Commit {
+                text: text.clone(),
+                replacement_start: 0,
+                replacement_length: 0,
+            },
+            Ime::Select(_) | Ime::Enabled | Ime::Disabled => return true,
+        };
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::TextInput {
+            request_id,
+            view_id,
+            event,
+        });
+        true
     }
 
     // ----- Address display sync ----------------------------------------
@@ -1179,6 +1861,10 @@ impl State {
                 }
             }
         }
+        let page_focused = self.focused_key.as_deref() == Some("page-surface");
+        if self.set_page_focused(page_focused) {
+            changed = true;
+        }
         changed
     }
 
@@ -1224,6 +1910,12 @@ impl State {
 
     pub(crate) fn finish_poll(&mut self, t: f64, tx: &mut Tx) -> bool {
         let mut changed = self.sync_focus(tx);
+        let visible = tx.window_visible();
+        if visible != self.window_visible {
+            self.on_window_visibility(visible);
+            changed = true;
+        }
+        self.sync_view_state();
         if let Some(key) = self.pending_focus.take() {
             tx.focus(key, true);
             changed = true;
@@ -1282,10 +1974,18 @@ pub(crate) fn setup_state(s: &mut State, waker: Waker) {
 }
 
 pub(crate) fn poll_state(s: &mut State, t: f64, tx: &mut Tx) -> bool {
+    if !s.clipboard_primed {
+        s.clipboard_primed = true;
+        s.sync_clipboard_from_system(tx);
+    }
     let mut changed = s.drain_engine();
     changed |= s.finish_poll(t, tx);
     s.flush_basics_side_effects(tx);
     changed
+}
+
+pub(crate) fn app_clipboard_change_hook(s: &mut State, tx: &mut Tx) {
+    s.sync_clipboard_from_system(tx);
 }
 
 pub(crate) fn clamp_sidebar_width(width: f32) -> f32 {
@@ -1719,12 +2419,34 @@ pub(crate) fn on_app_key(state: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool 
     run_action(state, &action, Some(ev), tx)
 }
 
+pub(crate) fn window_focus_hook(state: &mut State, focused: bool, _tx: &mut Tx) {
+    state.on_window_focus(focused);
+}
+
+pub(crate) fn window_visibility_hook(state: &mut State, visible: bool, _tx: &mut Tx) {
+    state.on_window_visibility(visible);
+}
+
+pub(crate) fn app_ime_hook(state: &mut State, ime: &Ime, tx: &mut Tx) -> bool {
+    state.on_app_ime(ime, tx)
+}
+
 // ----- Snapshot scenes --------------------------------------------------
 
 fn reset_browser(state: &mut State) {
     state.browser.tabs.clear();
     state.browser.active_tab = None;
     state.surfaces.clear();
+    state.view_visible.clear();
+    state.view_focus.clear();
+    state.view_viewports.clear();
+    state.view_cursors.clear();
+    state.view_ime.clear();
+    state.page_focused = false;
+    state.page_buttons = MouseButtons::default();
+    state.page_pointer_view = None;
+    state.held_page_keys.clear();
+    state.wheel_gesture_active = false;
 }
 
 fn push_tab(
@@ -1900,7 +2622,7 @@ fn scene_address_focused(state: &mut State) {
     state.address_edit.text = "https://en.wikipedia.org/wiki/Web_browser".to_string();
     let len = state.address_edit.text.len();
     state.address_edit.set_selection(0, len);
-    state.pending_focus = Some("address-input");
+    state.pending_focus = Some("address-input".to_string());
     state.focused_key = None;
     let sig = state.current_address_sig();
     state.last_address_sig = Some(sig);
@@ -1919,7 +2641,7 @@ fn scene_address_suggestions(state: &mut State) {
     state.address_edit.text = "wiki".to_string();
     let len = state.address_edit.text.len();
     state.address_edit.set_caret(len);
-    state.pending_focus = Some("address-input");
+    state.pending_focus = Some("address-input".to_string());
     state.focused_key = None;
 }
 
@@ -2583,14 +3305,22 @@ mod tests {
             Some(ViewId::new(7))
         );
         let sent = take_commands(&commands);
-        assert_eq!(sent.len(), 1);
-        match &sent[0] {
+        assert_eq!(sent.len(), 2);
+        assert!(matches!(
+            &sent[0],
+            EngineCommand::SetVisible {
+                request_id,
+                view_id,
+                visible: true,
+            } if *request_id == RequestId::new(2) && *view_id == ViewId::new(7)
+        ));
+        match &sent[1] {
             EngineCommand::Resize {
                 request_id,
                 view_id,
                 viewport,
             } => {
-                assert_eq!(*request_id, RequestId::new(2));
+                assert_eq!(*request_id, RequestId::new(3));
                 assert_eq!(*view_id, ViewId::new(7));
                 assert_eq!(*viewport, ViewportSize::new(900, 600, 2.0));
             }
@@ -2861,7 +3591,7 @@ mod tests {
         let sent = take_commands(&commands);
         assert!(matches!(
             sent.as_slice(),
-            [EngineCommand::AnswerPopup { popup_id, accept: false, .. }]
+            [EngineCommand::AnswerPopup { popup_id, accept: true, .. }]
                 if *popup_id == RequestId::new(12)
         ));
 
@@ -2964,6 +3694,915 @@ mod tests {
             state.config_error.as_ref().and_then(|error| error.line),
             Some(2)
         );
+    }
+
+    fn state_with_active_view(view_id: ViewId, loaded: bool) -> (State, CommandLog, EventQueue) {
+        let (mut state, commands, events) = fake_state();
+        let tab = state.browser.active_tab_id().unwrap();
+        if let Some(tab) = state.browser.tab_mut(tab) {
+            tab.url = "https://example.com/".to_string();
+            tab.navigation.load = if loaded {
+                LoadState::Loaded
+            } else {
+                LoadState::Loading { progress: None }
+            };
+        }
+        state.browser.set_view(tab, Some(view_id));
+        state.sync_view_state();
+        let _ = take_commands(&commands);
+        (state, commands, events)
+    }
+
+    fn frame_event(view_id: ViewId, frame_id: u64, pixel: u8) -> EngineEvent {
+        EngineEvent::FrameReady {
+            view_id,
+            frame_id: FrameId::new(frame_id),
+            frame: FrameData::Cpu(CpuFrame {
+                width: 1,
+                height: 1,
+                stride: 4,
+                format: PixelFormat::Bgra8888Premultiplied,
+                pixels: vec![pixel, pixel, pixel, 255],
+            }),
+        }
+    }
+
+    #[test]
+    fn superseded_create_view_replies_close_the_old_view() {
+        let (mut state, commands, events) = fake_state();
+        let tab = state.browser.active_tab_id().unwrap();
+        state.navigate_active("https://first.example/");
+        let first_request = match take_commands(&commands).as_slice() {
+            [EngineCommand::CreateView { request_id, .. }] => *request_id,
+            other => panic!("expected first CreateView, got {other:?}"),
+        };
+        state.navigate_active("https://second.example/");
+        let second_request = match take_commands(&commands).as_slice() {
+            [EngineCommand::CreateView { request_id, .. }] => *request_id,
+            other => panic!("expected second CreateView, got {other:?}"),
+        };
+        assert_ne!(first_request, second_request);
+
+        queue(
+            &events,
+            EngineEvent::Reply {
+                request_id: first_request,
+                reply: Ok(EngineReply::ViewCreated {
+                    view_id: ViewId::new(101),
+                }),
+            },
+        );
+        assert!(!state.drain_engine());
+        let sent = take_commands(&commands);
+        assert!(matches!(
+            sent.as_slice(),
+            [EngineCommand::CloseView { view_id, .. }] if *view_id == ViewId::new(101)
+        ));
+        assert_eq!(state.browser.tab(tab).unwrap().view, None);
+
+        queue(
+            &events,
+            EngineEvent::Reply {
+                request_id: second_request,
+                reply: Ok(EngineReply::ViewCreated {
+                    view_id: ViewId::new(102),
+                }),
+            },
+        );
+        assert!(state.drain_engine());
+        assert_eq!(state.browser.tab(tab).unwrap().view, Some(ViewId::new(102)));
+        assert!(state.pending_creates.is_empty());
+    }
+
+    #[test]
+    fn frames_accept_rgba_and_strided_pixel_layouts() {
+        let (mut state, commands, events) = state_with_active_view(ViewId::new(12), true);
+        let rgba = CpuFrame {
+            width: 2,
+            height: 2,
+            stride: 12,
+            format: PixelFormat::Rgba8888Premultiplied,
+            pixels: vec![
+                10, 20, 30, 255, 40, 50, 60, 255, 1, 2, 3, 4, 70, 80, 90, 255, 100, 110, 120, 255,
+                5, 6, 7, 8,
+            ],
+        };
+        let (converted, stride) = cpu_frame_to_byte_frame(rgba.clone());
+        assert_eq!(stride, 12);
+        assert!(matches!(converted.format, Format::Bgra));
+        // Row 0: RGBA -> BGRA, then padding; row 1 starts after the 12-byte stride.
+        assert_eq!(
+            &converted.planes[0][0..8],
+            &[30, 20, 10, 255, 60, 50, 40, 255]
+        );
+        assert_eq!(
+            &converted.planes[0][12..20],
+            &[90, 80, 70, 255, 120, 110, 100, 255]
+        );
+
+        queue(
+            &events,
+            EngineEvent::FrameReady {
+                view_id: ViewId::new(12),
+                frame_id: FrameId::new(1),
+                frame: FrameData::Cpu(rgba),
+            },
+        );
+        assert!(state.drain_engine());
+        {
+            let surface = state.surfaces.get(&ViewId::new(12)).expect("surface");
+            let frame = surface.latest().expect("latest frame");
+            assert_eq!(frame.size, [2, 2]);
+            assert!(matches!(frame.format, Format::Bgra));
+        }
+        let sent = take_commands(&commands);
+        assert!(matches!(
+            sent.as_slice(),
+            [EngineCommand::ReleaseFrame { frame_id, .. }] if *frame_id == FrameId::new(1)
+        ));
+
+        let bgra = CpuFrame {
+            width: 2,
+            height: 2,
+            stride: 8,
+            format: PixelFormat::Bgra8888Premultiplied,
+            pixels: vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+        };
+        let (converted, stride) = cpu_frame_to_byte_frame(bgra.clone());
+        assert_eq!(stride, 8);
+        assert!(matches!(converted.format, Format::Bgra));
+        assert_eq!(
+            &converted.planes[0],
+            &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        );
+        queue(
+            &events,
+            EngineEvent::FrameReady {
+                view_id: ViewId::new(12),
+                frame_id: FrameId::new(2),
+                frame: FrameData::Cpu(bgra),
+            },
+        );
+        assert!(state.drain_engine());
+        let sent = take_commands(&commands);
+        assert!(matches!(
+            sent.as_slice(),
+            [EngineCommand::ReleaseFrame { frame_id, .. }] if *frame_id == FrameId::new(2)
+        ));
+    }
+
+    #[test]
+    fn page_without_a_view_does_not_swallow_tab_navigation() {
+        let (mut state, commands, _events) = fake_state();
+        let mut tx = Tx::default();
+        assert!(!state.on_page_key_down(&key_event(Key::Tab, Mods::NONE), &mut tx));
+        assert!(
+            !state.on_page_key_down(&key_event(Key::Text("x".to_string()), Mods::NONE), &mut tx)
+        );
+        assert!(take_commands(&commands).is_empty());
+
+        // A real page view still consumes the same key for the engine.
+        let (mut state, commands, _events) = state_with_active_view(ViewId::new(11), true);
+        assert!(state.on_page_key_down(&key_event(Key::Tab, Mods::NONE), &mut tx));
+        let sent = take_commands(&commands);
+        assert!(matches!(
+            sent.as_slice(),
+            [EngineCommand::KeyInput { view_id, event, .. }]
+                if *view_id == ViewId::new(11) && event.key_code == 0x09
+        ));
+    }
+
+    #[test]
+    fn tab_key_moves_focus_off_a_failed_page_shell() {
+        use rune::{Env, Runtime};
+
+        let (state, _commands, _events) = fake_state();
+        let mut rt = Runtime::new(
+            state,
+            crate::view::view,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        rt.poll = Some(poll_state);
+        rt.on_key = Some(on_app_key);
+        rt.update(|s, tx| {
+            let tab = s.browser.active_tab_id().unwrap();
+            if let Some(tab) = s.browser.tab_mut(tab) {
+                tab.url = "https://offline.example/".to_string();
+                tab.navigation.load = LoadState::Failed {
+                    message: "offline".to_string(),
+                };
+            }
+            tx.focus("page-surface", true);
+        });
+        rt.frame(0.0);
+        assert_eq!(
+            rt.elements()
+                .into_iter()
+                .find(|element| element.focused)
+                .and_then(|element| element.key)
+                .as_deref(),
+            Some("page-surface")
+        );
+        rt.key(KeyEvent {
+            key: Key::Tab,
+            mods: Mods::NONE,
+        });
+        rt.frame(0.0);
+        let focused = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.focused)
+            .and_then(|element| element.key);
+        assert_eq!(focused.as_deref(), Some("page-retry"));
+    }
+
+    #[test]
+    fn frame_for_a_missing_tab_is_still_released_once() {
+        let (mut state, commands, events) = fake_state();
+        queue(&events, frame_event(ViewId::new(90), 7, 1));
+        assert!(!state.drain_engine());
+        assert!(!state.surfaces.contains_key(&ViewId::new(90)));
+        let sent = take_commands(&commands);
+        assert!(matches!(
+            sent.as_slice(),
+            [EngineCommand::ReleaseFrame { view_id, frame_id, .. }]
+                if *view_id == ViewId::new(90) && *frame_id == FrameId::new(7)
+        ));
+    }
+
+    #[test]
+    fn closing_or_crashing_a_view_drops_its_queued_dialogs() {
+        let (mut state, _commands, events) = state_with_active_view(ViewId::new(3), true);
+        state.focused_key = Some("address-input".to_string());
+
+        queue(
+            &events,
+            EngineEvent::DialogRequested {
+                dialog_id: RequestId::new(21),
+                view_id: ViewId::new(3),
+                kind: solene_engine::DialogKind::Prompt,
+                message: "Name?".to_string(),
+                default_text: "Ada".to_string(),
+            },
+        );
+        assert!(state.drain_engine());
+        assert_eq!(state.basics.dialog_count(), 1);
+        assert_eq!(state.pending_focus.as_deref(), Some("dialog-input"));
+
+        // A renderer crash makes the pending prompt unanswerable; the overlay closes and focus returns.
+        queue(
+            &events,
+            EngineEvent::Crashed {
+                view_id: ViewId::new(3),
+                reason: "renderer gone".to_string(),
+            },
+        );
+        assert!(state.drain_engine());
+        assert!(state.basics.dialog_count() == 0);
+        assert_eq!(state.pending_focus.as_deref(), Some("address-input"));
+
+        // Closing a tab removes only that view's dialogs; the next queued one stays focused.
+        let active = state.browser.active_tab_id().unwrap();
+        state.browser.set_view(active, Some(ViewId::new(3)));
+        queue(
+            &events,
+            EngineEvent::DialogRequested {
+                dialog_id: RequestId::new(22),
+                view_id: ViewId::new(3),
+                kind: solene_engine::DialogKind::Confirm,
+                message: "Close?".to_string(),
+                default_text: String::new(),
+            },
+        );
+        queue(
+            &events,
+            EngineEvent::DialogRequested {
+                dialog_id: RequestId::new(23),
+                view_id: ViewId::new(4),
+                kind: solene_engine::DialogKind::Prompt,
+                message: "Other?".to_string(),
+                default_text: String::new(),
+            },
+        );
+        assert!(state.drain_engine());
+        assert_eq!(state.basics.dialog_count(), 2);
+        state.close_tab(active);
+        assert_eq!(state.basics.dialog_count(), 1);
+        assert_eq!(
+            state.basics.current_dialog().map(|dialog| dialog.dialog_id),
+            Some(RequestId::new(23))
+        );
+        assert_eq!(state.pending_focus.as_deref(), Some("dialog-input"));
+    }
+
+    #[test]
+    fn tab_switch_releases_held_pointer_buttons_to_the_press_view() {
+        let (mut state, commands, _events) = state_with_active_view(ViewId::new(7), true);
+        let second = state.browser.new_tab("https://second.example/", "Second");
+        if let Some(tab) = state.browser.tab_mut(second) {
+            tab.navigation.load = LoadState::Loaded;
+        }
+        state.browser.set_view(second, Some(ViewId::new(8)));
+        state.sync_view_state();
+        let _ = take_commands(&commands);
+
+        state.page_pointer_view = Some(ViewId::new(7));
+        state.page_buttons.primary = true;
+        state.select_tab(second);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::MouseInput { view_id, event, .. }
+                if *view_id == ViewId::new(7) && event.event_type == MouseEventType::Cancel
+        )));
+        assert!(!sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::MouseInput { view_id, event, .. }
+                if *view_id == ViewId::new(8) && event.event_type == MouseEventType::Cancel
+        )));
+        assert_eq!(state.page_buttons.bits(), 0);
+    }
+
+    #[test]
+    fn frames_only_push_for_the_visible_tab_and_release_once() {
+        let (mut state, commands, events) = state_with_active_view(ViewId::new(7), true);
+        let second_tab = state.browser.new_tab("https://second.example/", "Second");
+        if let Some(tab) = state.browser.tab_mut(second_tab) {
+            tab.navigation.load = LoadState::Loaded;
+        }
+        state.browser.set_view(second_tab, Some(ViewId::new(8)));
+        state.sync_view_state();
+        let _ = take_commands(&commands);
+
+        // Active view: push the frame and release it exactly once.
+        queue(&events, frame_event(ViewId::new(7), 1, 10));
+        assert!(state.drain_engine());
+        assert!(state.surfaces.contains_key(&ViewId::new(7)));
+        let sent = take_commands(&commands);
+        assert_eq!(sent.len(), 1);
+        assert!(matches!(
+            &sent[0],
+            EngineCommand::ReleaseFrame { view_id, frame_id, .. }
+                if *view_id == ViewId::new(7) && *frame_id == FrameId::new(1)
+        ));
+
+        // Hidden view: drop the frame without creating a surface, release it once.
+        queue(&events, frame_event(ViewId::new(8), 2, 20));
+        assert!(!state.drain_engine());
+        assert!(!state.surfaces.contains_key(&ViewId::new(8)));
+        let sent = take_commands(&commands);
+        assert_eq!(sent.len(), 1);
+        assert!(matches!(
+            &sent[0],
+            EngineCommand::ReleaseFrame { view_id, frame_id, .. }
+                if *view_id == ViewId::new(8) && *frame_id == FrameId::new(2)
+        ));
+
+        // Switching tabs makes the new view visible (and refreshes it), hides the old one.
+        let first_tab = state
+            .browser
+            .tabs
+            .iter()
+            .find(|tab| tab.view == Some(ViewId::new(7)))
+            .unwrap()
+            .id;
+        state.select_tab(second_tab);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::SetVisible {
+                view_id,
+                visible: false,
+                ..
+            } if *view_id == ViewId::new(7)
+        )));
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::SetVisible {
+                view_id,
+                visible: true,
+                ..
+            } if *view_id == ViewId::new(8)
+        )));
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::Resize { view_id, .. } if *view_id == ViewId::new(8)
+        )));
+
+        // Now view 8 is pushed; view 7's late frame is dropped and released once.
+        queue(&events, frame_event(ViewId::new(8), 3, 30));
+        assert!(state.drain_engine());
+        assert!(state.surfaces.contains_key(&ViewId::new(8)));
+        let sent = take_commands(&commands);
+        assert!(matches!(
+            sent.as_slice(),
+            [EngineCommand::ReleaseFrame { view_id, frame_id, .. }]
+                if *view_id == ViewId::new(8) && *frame_id == FrameId::new(3)
+        ));
+        queue(&events, frame_event(ViewId::new(7), 4, 40));
+        assert!(!state.drain_engine());
+        let sent = take_commands(&commands);
+        assert!(matches!(
+            sent.as_slice(),
+            [EngineCommand::ReleaseFrame { view_id, frame_id, .. }]
+                if *view_id == ViewId::new(7) && *frame_id == FrameId::new(4)
+        ));
+
+        // Hiding the window drops visible frames too, still releasing once.
+        state.on_window_visibility(false);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::SetVisible {
+                view_id,
+                visible: false,
+                ..
+            } if *view_id == ViewId::new(8)
+        )));
+        queue(&events, frame_event(ViewId::new(8), 5, 50));
+        assert!(!state.drain_engine());
+        let sent = take_commands(&commands);
+        assert!(matches!(
+            sent.as_slice(),
+            [EngineCommand::ReleaseFrame { view_id, frame_id, .. }]
+                if *view_id == ViewId::new(8) && *frame_id == FrameId::new(5)
+        ));
+        state.select_tab(first_tab);
+        // Not visible while window is hidden, so frames for the active tab stay dropped.
+        queue(&events, frame_event(ViewId::new(7), 6, 60));
+        assert!(!state.drain_engine());
+        let sent = take_commands(&commands);
+        assert!(matches!(
+            sent.as_slice(),
+            [EngineCommand::ReleaseFrame { view_id, frame_id, .. }]
+                if *view_id == ViewId::new(7) && *frame_id == FrameId::new(6)
+        ));
+    }
+
+    #[test]
+    fn visibility_and_focus_follow_window_and_tab_state() {
+        let (mut state, commands, _events) = state_with_active_view(ViewId::new(4), true);
+
+        state.on_page_focus_change(true);
+        let sent = take_commands(&commands);
+        assert!(matches!(
+            sent.as_slice(),
+            [EngineCommand::SetFocus { view_id, focused: true, .. }] if *view_id == ViewId::new(4)
+        ));
+
+        // Window focus loss drops page focus without forgetting that the page is focused.
+        state.on_window_focus(false);
+        let sent = take_commands(&commands);
+        assert!(matches!(
+            sent.as_slice(),
+            [EngineCommand::SetFocus { view_id, focused: false, .. }] if *view_id == ViewId::new(4)
+        ));
+        assert!(state.page_focused());
+        state.on_window_focus(true);
+        let sent = take_commands(&commands);
+        assert!(matches!(
+            sent.as_slice(),
+            [EngineCommand::SetFocus { view_id, focused: true, .. }] if *view_id == ViewId::new(4)
+        ));
+
+        // Hiding the window hides and unfocuses every view; showing refreshes the active one.
+        state.on_window_visibility(false);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::SetVisible { view_id, visible: false, .. } if *view_id == ViewId::new(4)
+        )));
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::SetFocus { view_id, focused: false, .. } if *view_id == ViewId::new(4)
+        )));
+        state.on_window_visibility(true);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::SetVisible { view_id, visible: true, .. } if *view_id == ViewId::new(4)
+        )));
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::SetFocus { view_id, focused: true, .. } if *view_id == ViewId::new(4)
+        )));
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::Resize { view_id, .. } if *view_id == ViewId::new(4)
+        )));
+
+        // Leaving page focus clears SetFocus, for example when the address bar or a control
+        // takes keyboard focus.
+        state.on_page_focus_change(false);
+        let sent = take_commands(&commands);
+        assert!(matches!(
+            sent.as_slice(),
+            [EngineCommand::SetFocus { view_id, focused: false, .. }] if *view_id == ViewId::new(4)
+        ));
+        state.on_page_focus_change(true);
+        let _ = take_commands(&commands);
+        // A focus change observed from Rune's Tx path has the same effect.
+        state.focused_key = Some("address-input".to_string());
+        state.sync_focus(&mut Tx::default());
+        assert!(!state.page_focused());
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::SetFocus { view_id, focused: false, .. } if *view_id == ViewId::new(4)
+        )));
+    }
+
+    #[test]
+    fn viewport_scale_is_clamped_to_one_through_two_and_changes_resize() {
+        let (mut state, commands, _events) = state_with_active_view(ViewId::new(5), true);
+        state.update_viewport([0.0, 40.0, 800.4, 600.6], 0.5);
+        assert_eq!(state.viewport, ViewportSize::new(800, 601, 1.0));
+        let sent = take_commands(&commands);
+        assert!(matches!(
+            sent.as_slice(),
+            [EngineCommand::Resize { view_id, viewport, .. }]
+                if *view_id == ViewId::new(5) && *viewport == ViewportSize::new(800, 601, 1.0)
+        ));
+        state.update_viewport([0.0, 40.0, 800.4, 600.6], 3.0);
+        assert_eq!(state.viewport, ViewportSize::new(800, 601, 2.0));
+        let sent = take_commands(&commands);
+        assert!(matches!(
+            sent.as_slice(),
+            [EngineCommand::Resize { view_id, viewport, .. }]
+                if *view_id == ViewId::new(5) && *viewport == ViewportSize::new(800, 601, 2.0)
+        ));
+        // Same viewport and scale coalesce into no command.
+        state.update_viewport([0.0, 40.0, 800.4, 600.6], 2.5);
+        assert_eq!(state.viewport, ViewportSize::new(800, 601, 2.0));
+        assert!(take_commands(&commands).is_empty());
+    }
+
+    #[test]
+    fn page_keys_route_shortcuts_clipboard_and_page_keys() {
+        let (mut state, commands, _events) = state_with_active_view(ViewId::new(6), true);
+        state.on_page_focus_change(true);
+        let _ = take_commands(&commands);
+        let mut tx = Tx::default();
+
+        // A printable key goes to the page with key down and a matching key up.
+        assert!(state.on_page_key_down(&key_event(Key::Text("a".into()), Mods::NONE), &mut tx));
+        let sent = take_commands(&commands);
+        assert_eq!(sent.len(), 1);
+        assert!(matches!(
+            &sent[0],
+            EngineCommand::KeyInput { view_id, event, .. }
+                if *view_id == ViewId::new(6)
+                    && event.event_type == KeyEventType::Down
+                    && event.key_code == 0x41
+                    && event.code_point == u32::from('a')
+                    && event.should_insert_text
+        ));
+        assert!(state.on_page_key_up(&key_event(Key::Text("a".into()), Mods::NONE), &mut tx));
+        let sent = take_commands(&commands);
+        assert_eq!(sent.len(), 1);
+        assert!(matches!(
+            &sent[0],
+            EngineCommand::KeyInput { view_id, event, .. }
+                if *view_id == ViewId::new(6)
+                    && event.event_type == KeyEventType::Up
+                    && !event.should_insert_text
+        ));
+        assert!(!state.on_page_key_up(&key_event(Key::Text("a".into()), Mods::NONE), &mut tx));
+        assert!(take_commands(&commands).is_empty());
+
+        // Tab goes to the page, not Solene focus navigation.
+        assert!(state.on_page_key_down(&key_event(Key::Tab, Mods::NONE), &mut tx));
+        let sent = take_commands(&commands);
+        assert!(matches!(
+            sent.as_slice(),
+            [EngineCommand::KeyInput { event, .. }]
+                if event.event_type == KeyEventType::Down && event.key_code == 0x09
+        ));
+        assert!(state.on_page_key_up(&key_event(Key::Tab, Mods::NONE), &mut tx));
+        let _ = take_commands(&commands);
+
+        // Solene shortcuts win over the page and are not sent as KeyInput.
+        let tabs_before = state.browser.tabs.len();
+        assert!(state.on_page_key_down(&ctrl_key(Key::Command('t')), &mut tx));
+        assert_eq!(state.browser.tabs.len(), tabs_before + 1);
+        let sent = take_commands(&commands);
+        assert!(
+            sent.iter()
+                .all(|command| !matches!(command, EngineCommand::KeyInput { .. }))
+        );
+        assert!(sent.iter().all(|command| !matches!(
+            command,
+            EngineCommand::Navigate { .. } | EngineCommand::CreateView { .. }
+        )));
+
+        // Go back to the view tab for the remaining key checks.
+        let view_tab = state
+            .browser
+            .tabs
+            .iter()
+            .find(|tab| tab.view == Some(ViewId::new(6)))
+            .unwrap()
+            .id;
+        state.select_tab(view_tab);
+        let _ = take_commands(&commands);
+        state.on_page_focus_change(true);
+        let _ = take_commands(&commands);
+
+        // F5 reloads through Solene.
+        assert!(state.on_page_key_down(&key_event(Key::Function(5), Mods::NONE), &mut tx));
+        let sent = take_commands(&commands);
+        assert!(matches!(
+            sent.as_slice(),
+            [EngineCommand::Reload { view_id, .. }] if *view_id == ViewId::new(6)
+        ));
+
+        // Escape closes an open Solene menu instead of going to the page.
+        state.menu = Some(MenuKind::Main);
+        assert!(state.on_page_key_down(&key_event(Key::Escape, Mods::NONE), &mut tx));
+        assert!(state.menu.is_none());
+        assert!(take_commands(&commands).is_empty());
+
+        // Clipboard shortcuts call the browser-basics hooks and are not sent as KeyInput.
+        for key in ['c', 'x', 'v'] {
+            assert!(state.on_page_key_down(&ctrl_key(Key::Command(key)), &mut tx));
+            let sent = take_commands(&commands);
+            assert!(
+                sent.iter()
+                    .all(|command| !matches!(command, EngineCommand::KeyInput { .. })),
+                "Ctrl+{key} must not reach the page as a key"
+            );
+        }
+    }
+
+    #[test]
+    fn page_wheel_is_consumed_and_mapped_for_the_active_view() {
+        let (mut state, commands, _events) = state_with_active_view(ViewId::new(12), true);
+        state.on_page_focus_change(true);
+        let _ = take_commands(&commands);
+        let mut tx = Tx::default();
+        let event = WheelEvent::new(0.0, 120.0).at(25.0, 35.0).mods(Mods {
+            shift: true,
+            ..Mods::NONE
+        });
+        assert!(state.on_page_wheel(event, &mut tx));
+        let sent = take_commands(&commands);
+        assert!(matches!(
+            sent.as_slice(),
+            [EngineCommand::MouseInput { view_id, event, .. }]
+                if *view_id == ViewId::new(12)
+                    && event.event_type == MouseEventType::Wheel
+                    && event.x == 25.0
+                    && event.y == 35.0
+                    && event.wheel_delta_y == -120.0
+                    && event.wheel_precision == solene_engine::WheelPrecision::Discrete
+                    && event.scroll_phase == ScrollGesturePhase::None
+                    && event.modifiers.shift
+        ));
+
+        // While the window is hidden the page has no visible view: drop the
+        // wheel event but keep consuming it over the page surface.
+        state.on_window_visibility(false);
+        let _ = take_commands(&commands);
+        assert!(state.on_page_wheel(event, &mut tx));
+        assert!(take_commands(&commands).is_empty());
+    }
+
+    #[test]
+    fn ime_and_cursor_events_track_the_active_view() {
+        let (mut state, commands, events) = state_with_active_view(ViewId::new(9), true);
+        queue(
+            &events,
+            EngineEvent::CursorChanged {
+                view_id: ViewId::new(9),
+                cursor: solene_engine::CursorShape::IBeam,
+            },
+        );
+        assert!(state.drain_engine());
+        assert_eq!(state.page_cursor(), Cursor::Text);
+        queue(
+            &events,
+            EngineEvent::InputMethodStateChanged {
+                view_id: ViewId::new(9),
+                state: solene_engine::InputMethodState {
+                    enabled: true,
+                    sensitive: true,
+                    cursor_position: 0,
+                    anchor_position: 0,
+                    caret_rect: Some((10.0, 12.0, 2.0, 18.0)),
+                    input_mode: solene_engine::InputMode::Text,
+                },
+            },
+        );
+        assert!(state.drain_engine());
+        state.on_page_focus_change(true);
+        let _ = take_commands(&commands);
+        assert_eq!(state.page_ime_cursor(), Some([10.0, 12.0, 2.0, 18.0]));
+        let mut tx = Tx::default();
+        assert!(state.on_app_ime(
+            &Ime::Preedit("か".into(), Some((0, 3)), Vec::new()),
+            &mut tx
+        ));
+        assert!(state.on_app_ime(&Ime::Commit("家".into()), &mut tx));
+        let sent = take_commands(&commands);
+        assert_eq!(sent.len(), 2);
+        assert!(matches!(
+            &sent[0],
+            EngineCommand::TextInput {
+                view_id,
+                event: TextInputEvent::SetMarked(text),
+                ..
+            } if *view_id == ViewId::new(9) && text == "か"
+        ));
+        assert!(matches!(
+            &sent[1],
+            EngineCommand::TextInput {
+                view_id,
+                event: TextInputEvent::Commit { text, .. },
+                ..
+            } if *view_id == ViewId::new(9) && text == "家"
+        ));
+    }
+
+    #[test]
+    fn ime_cursor_element_routes_rune_ime_to_the_page() {
+        use rune::{Env, Runtime};
+
+        let (mut state, commands, events) = state_with_active_view(ViewId::new(10), true);
+        queue(&events, frame_event(ViewId::new(10), 1, 10));
+        assert!(state.drain_engine());
+        queue(
+            &events,
+            EngineEvent::InputMethodStateChanged {
+                view_id: ViewId::new(10),
+                state: solene_engine::InputMethodState {
+                    enabled: true,
+                    sensitive: true,
+                    cursor_position: 0,
+                    anchor_position: 0,
+                    caret_rect: Some((20.0, 24.0, 2.0, 18.0)),
+                    input_mode: solene_engine::InputMode::Text,
+                },
+            },
+        );
+        assert!(state.drain_engine());
+        let _ = take_commands(&commands);
+
+        let mut rt = Runtime::new(
+            state,
+            crate::view::view,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        rt.poll = Some(poll_state);
+        rt.on_key = Some(on_app_key);
+        rt.hooks.on_ime = Some(app_ime_hook);
+        rt.frame(0.0);
+        let (px, py) = rt.find("page-surface").expect("page-surface missing");
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert!(
+            rt.ime_area.is_some(),
+            "the page caret should publish an IME area"
+        );
+        let _ = take_commands(&commands);
+
+        rt.ime(Ime::Preedit("か".into(), Some((0, 3)), Vec::new()));
+        rt.frame(0.0);
+        rt.ime(Ime::Commit("家".into()));
+        rt.frame(0.0);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::TextInput {
+                view_id,
+                event: TextInputEvent::SetMarked(text),
+                ..
+            } if *view_id == ViewId::new(10) && text == "か"
+        )));
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::TextInput {
+                view_id,
+                event: TextInputEvent::Commit { text, .. },
+                ..
+            } if *view_id == ViewId::new(10) && text == "家"
+        )));
+    }
+
+    #[test]
+    fn page_surface_click_focus_and_key_routing_in_rune() {
+        use rune::{Env, KeyEvent as RuneKeyEvent, Mods as RuneMods, Runtime};
+
+        let (state, commands, _events) = state_with_active_view(ViewId::new(11), true);
+        let mut rt = Runtime::new(
+            state,
+            crate::view::view,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        rt.poll = Some(poll_state);
+        rt.on_key = Some(on_app_key);
+        rt.frame(0.0);
+        let _ = take_commands(&commands);
+        assert!(!rt.state.page_focused());
+
+        let (px, py) = rt.find("page-surface").expect("page-surface missing");
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(0.0);
+        assert!(rt.state.page_focused(), "clicking the page focuses it");
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::SetFocus {
+                view_id,
+                focused: true,
+                ..
+            } if *view_id == ViewId::new(11)
+        )));
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::MouseInput { event, .. }
+                if event.event_type == MouseEventType::Down
+                    && event.button == MouseButton::Primary
+        )));
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::MouseInput { event, .. }
+                if event.event_type == MouseEventType::Up
+                    && event.button == MouseButton::Primary
+        )));
+
+        rt.key(RuneKeyEvent {
+            key: Key::Text("a".into()),
+            mods: RuneMods::NONE,
+        });
+        rt.frame(0.0);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::KeyInput { event, .. }
+                if event.event_type == KeyEventType::Down
+                    && event.code_point == u32::from('a')
+        )));
+        rt.key_up(RuneKeyEvent {
+            key: Key::Text("a".into()),
+            mods: RuneMods::NONE,
+        });
+        rt.frame(0.0);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::KeyInput { event, .. }
+                if event.event_type == KeyEventType::Up
+        )));
+
+        // Tab goes to the page while it has focus.
+        rt.key(RuneKeyEvent {
+            key: Key::Tab,
+            mods: RuneMods::NONE,
+        });
+        rt.frame(0.0);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::KeyInput { event, .. }
+                if event.event_type == KeyEventType::Down && event.key_code == 0x09
+        )));
+        rt.key_up(RuneKeyEvent {
+            key: Key::Tab,
+            mods: RuneMods::NONE,
+        });
+        rt.frame(0.0);
+        let _ = take_commands(&commands);
+
+        // Clicking the address bar moves focus and stops page key delivery.
+        let (ax, ay) = rt.find("address-input").expect("address-input missing");
+        rt.pointer_down(ax, ay);
+        rt.pointer_up(ax, ay);
+        rt.frame(0.0);
+        assert!(!rt.state.page_focused());
+        assert_eq!(rt.state.focused_key.as_deref(), Some("address-input"));
+        let sent = take_commands(&commands);
+        assert!(
+            sent.iter()
+                .any(|command| matches!(command, EngineCommand::SetFocus { focused: false, .. }))
+        );
+        rt.key(RuneKeyEvent {
+            key: Key::Text("b".into()),
+            mods: RuneMods::NONE,
+        });
+        rt.frame(0.0);
+        let sent = take_commands(&commands);
+        assert!(
+            sent.iter()
+                .all(|command| !matches!(command, EngineCommand::KeyInput { .. })),
+            "typing in the address bar must not reach the page"
+        );
+        assert!(rt.state.address_edit.text.contains('b'));
     }
 
     #[test]

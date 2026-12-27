@@ -1,6 +1,9 @@
 //! Page card: New Tab, placeholder loaded pages, loading, error and crash states.
 
-use rune::{Align, Cx, El, Tx, col, el, icon, row, text};
+use rune::{
+    Align, Cx, Drag, El, KeyEvent, PointerButton, PointerEvent, Tx, WheelEvent, col, el, icon, row,
+    text,
+};
 use solene_core::{Density, LoadState, TabState};
 
 use crate::icons::{GLOBE, LOCK, SOLENE_LOGO};
@@ -31,6 +34,11 @@ fn page_card(s: &State, t: &ThemeTokens, cx: &mut Cx<State>) -> El {
     let scale = cx.env().scale;
     let (win_w, win_h) = cx.window_size();
     let mut card = if s.config.layout.page_card {
+        let border = if s.page_focused() {
+            t.accent
+        } else {
+            t.page_card_border
+        };
         col()
             .key("page-card")
             .role("tabpanel")
@@ -39,7 +47,7 @@ fn page_card(s: &State, t: &ThemeTokens, cx: &mut Cx<State>) -> El {
             .h_full()
             .fill(t.page_card_bg)
             .radius(t.radius_card)
-            .border(1.0, t.page_card_border)
+            .border(1.0, border)
             .clip_rounded(t.radius_card)
     } else {
         col()
@@ -96,27 +104,89 @@ fn grid_layer(t: &ThemeTokens, win_w: f32, win_h: f32) -> El {
 
 fn page_content(s: &State, t: &ThemeTokens) -> El {
     let pad = page_padding(s.config.appearance.density);
-    let Some(tab) = s.browser.active_tab() else {
-        return new_tab_page(t, pad);
+    let mut surface_shown = false;
+    let inner = if let Some(tab) = s.browser.active_tab() {
+        let surface = match tab.navigation.load {
+            LoadState::Loading { .. } | LoadState::Loaded => s.active_surface(),
+            _ => None,
+        };
+        if let Some(surface) = surface {
+            surface_shown = true;
+            el().key("page-surface-canvas")
+                .w_full()
+                .h_full()
+                .min_h(0.0)
+                .native_surface(surface, rune::SurfaceFit::Stretch)
+                .a11y_hidden()
+        } else {
+            match &tab.navigation.load {
+                LoadState::NewTab => new_tab_page(t, pad),
+                LoadState::Loading { .. } => loading_page(t, tab, pad),
+                LoadState::Loaded => loaded_page(t, tab, pad),
+                LoadState::Failed { message } => {
+                    crate::view::basics::error_page(s, t, tab, message)
+                }
+                LoadState::Crashed { message } => {
+                    crate::view::basics::crash_page(s, t, tab, message)
+                }
+            }
+        }
+    } else {
+        new_tab_page(t, pad)
     };
-    let surface = match tab.navigation.load {
-        LoadState::Loading { .. } | LoadState::Loaded => s.active_surface(),
-        _ => None,
+
+    let shell = col()
+        .key("page-surface")
+        .role("document")
+        .label("Page content")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .focusable(true);
+    // The card shows focus with its accent border; without a card fall back
+    // to the normal window focus ring.
+    let mut shell = if s.config.layout.page_card {
+        shell.no_focus_ring()
+    } else {
+        shell
     };
-    if let Some(surface) = surface {
-        return el()
-            .key("page-surface")
-            .w_full()
-            .h_full()
-            .native_surface(surface, rune::SurfaceFit::Fit);
+    shell = shell
+        .cursor(s.page_cursor())
+        .on_focus_change(|s: &mut State, focused: bool, _tx: &mut Tx| {
+            s.on_page_focus_change(focused);
+        })
+        .on_pointer_move_local(|s: &mut State, ev: PointerEvent, tx: &mut Tx| {
+            s.on_page_pointer_move(ev, tx);
+        })
+        .on_hover_change(|s: &mut State, inside: bool, tx: &mut Tx| {
+            s.on_page_hover_change(inside, tx);
+        })
+        .pointer_buttons([
+            PointerButton::Middle,
+            PointerButton::Secondary,
+            PointerButton::Back,
+            PointerButton::Forward,
+        ])
+        .on_drag(|s: &mut State, drag: &mut Drag, tx: &mut Tx| {
+            s.on_page_pointer_drag(drag, tx);
+        })
+        .on_wheel(|s: &mut State, ev: WheelEvent, tx: &mut Tx| s.on_page_wheel(ev, tx))
+        .on_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+            tx.focused() == Some("page-surface") && s.on_page_key_down(ev, tx)
+        })
+        .on_key_up(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+            tx.focused() == Some("page-surface") && s.on_page_key_up(ev, tx)
+        });
+    if surface_shown && let Some([x, y, w, h]) = s.page_ime_cursor() {
+        shell = shell.child(
+            el().key("page-ime-cursor")
+                .absolute(x, y)
+                .size(w, h)
+                .ime_cursor()
+                .a11y_hidden(),
+        );
     }
-    match &tab.navigation.load {
-        LoadState::NewTab => new_tab_page(t, pad),
-        LoadState::Loading { .. } => loading_page(t, tab, pad),
-        LoadState::Loaded => loaded_page(t, tab, pad),
-        LoadState::Failed { message } => crate::view::basics::error_page(s, t, tab, message),
-        LoadState::Crashed { message } => crate::view::basics::crash_page(s, t, tab, message),
-    }
+    shell.child(inner)
 }
 
 fn page_shell(key: &'static str) -> El {
