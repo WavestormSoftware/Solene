@@ -95,16 +95,20 @@ jobs:
           build_dir="$SOLENE_ENGINE_WORK/ladybird/Build"
           stage="$SOLENE_ENGINE_WORK/deps-artifact"
           rm -rf "$stage"
-          mkdir -p "$stage/release"
+          mkdir -p "$stage"
           for p in .git downloads buildtrees packages; do
             rm -rf "$build_dir/vcpkg-release/$p"
           done
-          mv "$build_dir/vcpkg-release" "$stage/vcpkg-release"
-          mv "$build_dir/release/vcpkg_installed" "$stage/release/vcpkg_installed"
-          mv "$build_dir/release/build-vcpkg-variables.cmake" "$stage/release/build-vcpkg-variables.cmake"
-          test -x "$stage/vcpkg-release/vcpkg"
-          test -f "$stage/vcpkg-release/scripts/buildsystems/vcpkg.cmake"
-          test -d "$stage/release/vcpkg_installed/x64-linux-dynamic"
+          test -x "$build_dir/vcpkg-release/vcpkg"
+          test -f "$build_dir/vcpkg-release/scripts/buildsystems/vcpkg.cmake"
+          test -d "$build_dir/release/vcpkg_installed/x64-linux-dynamic"
+          test -f "$build_dir/release/build-vcpkg-variables.cmake"
+          # Preserve executable bits and symlinks across the artifact hop.
+          tar --zstd -C "$build_dir" -cf "$stage/vcpkg-state.tar.zst" \
+            vcpkg-release \
+            release/vcpkg_installed \
+            release/build-vcpkg-variables.cmake
+          test -s "$stage/vcpkg-state.tar.zst"
 
       - name: Upload vcpkg state
         uses: actions/upload-artifact@v7.0.2
@@ -113,6 +117,7 @@ jobs:
           path: ${{ github.workspace }}/.engine-work/deps-artifact
           if-no-files-found: error
           retention-days: 3
+          compression-level: 0
 
       - name: Ensure cache directories exist
         if: always()
@@ -227,18 +232,20 @@ jobs:
         run: |
           set -euo pipefail
           stage="$SOLENE_ENGINE_WORK/deps-artifact"
-          if [ ! -d "$stage/vcpkg-release" ] && [ -d "$stage/deps-artifact/vcpkg-release" ]; then
+          archive="$stage/vcpkg-state.tar.zst"
+          if [ ! -f "$archive" ] && [ -f "$stage/deps-artifact/vcpkg-state.tar.zst" ]; then
             stage="$stage/deps-artifact"
+            archive="$stage/vcpkg-state.tar.zst"
           fi
+          test -f "$archive" || { echo "missing $archive" >&2; find "$SOLENE_ENGINE_WORK" -maxdepth 3 -print >&2; exit 1; }
           build_dir="$SOLENE_ENGINE_WORK/ladybird/Build"
-          mkdir -p "$build_dir/release"
-          mv "$stage/vcpkg-release" "$build_dir/vcpkg-release"
-          mv "$stage/release/vcpkg_installed" "$build_dir/release/vcpkg_installed"
-          mv "$stage/release/build-vcpkg-variables.cmake" "$build_dir/release/build-vcpkg-variables.cmake"
+          mkdir -p "$build_dir"
+          tar --zstd --no-same-owner -C "$build_dir" -xf "$archive"
           rm -rf "$stage"
-          test -x "$build_dir/vcpkg-release/vcpkg"
-          test -f "$build_dir/vcpkg-release/scripts/buildsystems/vcpkg.cmake"
-          test -d "$build_dir/release/vcpkg_installed/x64-linux-dynamic"
+          chmod +x "$build_dir/vcpkg-release/vcpkg"
+          test -x "$build_dir/vcpkg-release/vcpkg" || { echo "vcpkg is not executable" >&2; exit 1; }
+          test -f "$build_dir/vcpkg-release/scripts/buildsystems/vcpkg.cmake" || { echo "missing vcpkg toolchain file" >&2; exit 1; }
+          test -d "$build_dir/release/vcpkg_installed/x64-linux-dynamic" || { echo "missing vcpkg installed tree" >&2; find "$build_dir" -maxdepth 4 -print >&2; exit 1; }
 
       - name: Build engine SDK
         id: build
