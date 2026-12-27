@@ -47,6 +47,8 @@ jobs:
 
       - name: Check out repository
         uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Prepare cache directories
         shell: bash
@@ -180,10 +182,12 @@ jobs:
       # installed here so release publication can run inside the container.
       - name: Install checkout, archive, and release tools
         shell: bash
-        run: dnf install -y --setopt=install_weak_deps=False ca-certificates gh git nodejs sed tar zstd
+        run: dnf install -y --setopt=install_weak_deps=False ca-certificates gh git nodejs openssl-devel sed tar zstd
 
       - name: Check out repository
         uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Prepare cache directories
         shell: bash
@@ -271,6 +275,25 @@ jobs:
             echo "sdk_bytes=$sdk_bytes"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Smoke-test packed SDK
+        env:
+          SDK_TARBALL: ${{ steps.build.outputs.tarball }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          smoke_root="$SOLENE_ENGINE_WORK/smoke"
+          rm -rf "$smoke_root"
+          mkdir -p "$smoke_root/sdk"
+          tar --zstd -xf "$SDK_TARBALL" -C "$smoke_root/sdk"
+          cmake -S tools/sdk-smoke -B "$smoke_root/build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DSOLENE_ENGINE_SDK="$smoke_root/sdk"
+          cmake --build "$smoke_root/build"
+          "$smoke_root/build/sdk-smoke" --output "$smoke_root/smoke.png"
+          test -s "$smoke_root/smoke.png"
+          file "$smoke_root/smoke.png"
+
       - name: Publish engine SDK release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -304,7 +327,12 @@ jobs:
           if ! gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release create "$tag" --repo "$GH_REPO" --title "Engine SDK" --notes "Solene engine SDK builds."
           fi
-          gh release upload "$tag" "$SDK_TARBALL" "$SDK_TARBALL.sha256" --repo "$GH_REPO" --clobber
+          existing="$(gh release view "$tag" --repo "$GH_REPO" --json assets --jq '.assets[].name')"
+          if printf '%s\n' "$existing" | grep -Fxq "$asset" || printf '%s\n' "$existing" | grep -Fxq "$asset.sha256"; then
+            echo "release asset for key $SDK_KEY already exists; skipping upload (published SDKs never change)"
+            exit 0
+          fi
+          gh release upload "$tag" "$SDK_TARBALL" "$SDK_TARBALL.sha256" --repo "$GH_REPO"
           if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
             {
               echo "### Engine SDK"
