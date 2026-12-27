@@ -11,3 +11,8 @@ real = []
 
 [dependencies]
 solene-core = { path = "../solene-core" }
+
+[[bin]]
+name = "real-smoke"
+path = "src/bin/real-smoke.rs"
+required-features = ["real"]

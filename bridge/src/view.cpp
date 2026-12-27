@@ -1,0 +1,432 @@
+#include "bridge_internal.h"
+
+#include <LibCore/EventLoop.h>
+
+namespace solene {
+
+BridgeView::BridgeView(BridgeEngine& engine, solene_view_id view_id, Web::DevicePixelSize viewport_size,
+    double device_pixel_ratio, WebView::IsPrivate is_private, Core::AnonymousBuffer theme,
+    bool suppressed, solene_view_id opener)
+    : ViewImplementation(is_private)
+    , m_engine(engine)
+    , m_bridge_id(view_id)
+    , m_opener(opener)
+    , m_viewport_size(viewport_size)
+    , m_theme(std::move(theme))
+    , m_suppressed(suppressed)
+{
+    m_device_pixel_ratio = device_pixel_ratio;
+    m_window_size = viewport_size.to_type<int>();
+    set_current_tab_of_window(true);
+    // A headless window is exactly its viewport, so scripts that resize it change the viewport.
+    on_resize_window = [this](Gfx::IntSize size) {
+        m_viewport_size = size.to_type<Web::DevicePixels>();
+        m_window_size = size;
+        set_window_size(size);
+        handle_resize();
+    };
+    install_callbacks();
+}
+
+BridgeView::~BridgeView()
+{
+    detach_handlers();
+}
+
+ErrorOr<void> BridgeView::initialize(Web::HTML::VisibilityState visibility_state, Optional<WebView::CanonicalTraversable&> traversable)
+{
+    TRY(initialize_tab(visibility_state, traversable));
+    // CPU frames keep the fallback path independent of GPU presentation and let the bridge copy
+    // the displayed backing store synchronously.
+    set_presents_from_cpu_memory(true);
+    return {};
+}
+
+void BridgeView::install_callbacks()
+{
+    WebView::ViewImplementation::NavigationListener listener;
+    listener.on_load_start = [this](URL::URL const& url) {
+        handle_navigation_load_start(url);
+    };
+    listener.on_load_finish = [this](URL::URL const& url) {
+        handle_navigation_load_finish(url);
+    };
+    m_navigation_listener_id = add_navigation_listener(std::move(listener));
+    m_has_navigation_listener = true;
+
+    on_title_change = [this](Utf16String const& title) {
+        if (m_waiting_for_initial_about_blank && !m_initial_load_started)
+            return;
+        auto utf8 = title.to_byte_string();
+        m_tracked.title = utf8;
+        if (!should_emit())
+            return;
+        m_engine.emit_title_changed(m_bridge_id, utf8.view());
+    };
+
+    on_url_change = [this](URL::URL const& url) {
+        if (m_waiting_for_initial_about_blank && url == URL::about_blank())
+            return;
+        auto serialized = url.serialize().to_byte_string();
+        m_tracked.url = serialized;
+        if (!should_emit())
+            return;
+        m_engine.emit_url_changed(m_bridge_id, serialized.view());
+    };
+
+    on_top_level_navigation_commit = [this]() {
+        if (!m_tracked.load_in_progress)
+            return;
+        m_tracked.progress = 0.5f;
+        if (!should_emit())
+            return;
+        m_engine.emit_load_progress(m_bridge_id, 0.5f);
+    };
+
+    on_web_content_crashed = [this](WebContentCrashReason reason) {
+        StringView description = "web content process crashed"sv;
+        switch (reason) {
+        case WebContentCrashReason::ProcessCrash:
+            description = "web content process crashed"sv;
+            break;
+        case WebContentCrashReason::RejectedIPC:
+            description = "web content process was rejected for invalid IPC"sv;
+            break;
+        case WebContentCrashReason::ExceededMemoryLimit:
+            description = "web content process exceeded its memory limit"sv;
+            break;
+        }
+        m_tracked.crashed = true;
+        m_tracked.load_in_progress = false;
+        m_tracked.crash_reason = description;
+        if (!should_emit())
+            return;
+        m_engine.emit_crashed(m_bridge_id, description);
+    };
+
+    on_close = [this]() {
+        if (m_detached)
+            return;
+        auto* engine = &m_engine;
+        auto id = m_bridge_id;
+        Core::deferred_invoke([engine, id] {
+            engine->request_view_close_from_page(id);
+        });
+    };
+
+    on_new_web_view = [this](Web::HTML::ActivateTab, Web::HTML::WebViewHints, WebView::CanonicalTraversable& traversable) -> String {
+        return m_engine.create_popup_view(*this, traversable);
+    };
+
+    // There is no dialog UI yet: answer prompts without blocking the page.
+    on_request_alert = [this](Utf16String const&) {
+        alert_closed();
+    };
+    on_request_confirm = [this](Utf16String const&) {
+        confirm_closed(false);
+    };
+    on_request_prompt = [this](Utf16String const&, Utf16String const&) {
+        prompt_closed({});
+    };
+    on_request_before_unload = [](String const&, Function<void(bool)> on_complete) {
+        on_complete(true);
+    };
+    on_request_authentication = [this](AuthenticationRequestId request_id, URL::URL const&, NavigatesTopLevelTraversable) {
+        authentication_closed(request_id, {});
+    };
+    on_request_external_url_confirmation = [](URL::URL const&, URL::Origin const&, WebView::ExternalURLHandler const&, Function<void(bool)> on_complete) {
+        on_complete(false);
+    };
+    on_request_permission = [](WebView::PermissionPromptRequest const&, WebView::PermissionPromptCallback on_outcome) {
+        on_outcome(Web::Permissions::PromptOutcome::Dismissed);
+    };
+}
+
+void BridgeView::detach_navigation_listener()
+{
+    if (!m_has_navigation_listener)
+        return;
+    remove_navigation_listener(m_navigation_listener_id);
+    m_has_navigation_listener = false;
+}
+
+void BridgeView::detach_handlers()
+{
+    m_detached = true;
+    detach_navigation_listener();
+
+    on_ready_to_paint = nullptr;
+    on_close = nullptr;
+    on_title_change = nullptr;
+    on_url_change = nullptr;
+    on_load_start = nullptr;
+    on_load_finish = nullptr;
+    on_loading_state_change = nullptr;
+    on_top_level_navigation_commit = nullptr;
+    on_web_content_crashed = nullptr;
+    on_new_web_view = nullptr;
+    on_request_alert = nullptr;
+    on_request_confirm = nullptr;
+    on_request_prompt = nullptr;
+    on_request_set_prompt_text = nullptr;
+    on_request_before_unload = nullptr;
+    on_request_authentication = nullptr;
+    on_cancel_authentication_request = nullptr;
+    on_request_external_url_confirmation = nullptr;
+    on_request_permission = nullptr;
+    on_cancel_permission_prompts = nullptr;
+    on_resize_window = nullptr;
+}
+
+void BridgeView::set_pending_initial_url(Optional<URL::URL> url)
+{
+    m_pending_initial_url = std::move(url);
+    m_waiting_for_initial_about_blank = true;
+}
+
+void BridgeView::begin_event_reporting()
+{
+    m_suppressed = false;
+}
+
+void BridgeView::navigate_to(URL::URL const& url)
+{
+    if (m_waiting_for_initial_about_blank) {
+        m_pending_initial_url = url;
+        return;
+    }
+    load_from_browser_ui(url);
+}
+
+void BridgeView::reload_from_host()
+{
+    if (m_waiting_for_initial_about_blank) {
+        // The requested initial navigation (if any) has not started yet; keep it pending until
+        // about:blank finishes.
+        return;
+    }
+    reload();
+}
+
+void BridgeView::stop_loading_from_host()
+{
+    if (m_waiting_for_initial_about_blank) {
+        // Do not navigate to the pending URL once the initial about:blank load finishes.
+        m_pending_initial_url.clear();
+        return;
+    }
+    stop_loading();
+}
+
+bool BridgeView::should_emit() const
+{
+    return !m_detached && !m_suppressed;
+}
+
+void BridgeView::handle_navigation_load_start(URL::URL const& url)
+{
+    if (m_waiting_for_initial_about_blank) {
+        if (url == URL::about_blank())
+            return;
+        m_waiting_for_initial_about_blank = false;
+    }
+
+    auto serialized = url.serialize().to_byte_string();
+    m_initial_load_started = true;
+    m_tracked.load_started = true;
+    m_tracked.load_in_progress = true;
+    m_tracked.loaded = false;
+    m_tracked.load_failed = false;
+    m_tracked.crashed = false;
+    m_tracked.progress = 0.0f;
+    m_tracked.started_url = serialized;
+    m_tracked.final_url = ByteString {};
+    m_tracked.failure_message = ByteString {};
+    m_tracked.crash_reason = ByteString {};
+    m_tracked.url = serialized;
+
+    if (should_emit()) {
+        m_engine.emit_load_started(m_bridge_id, serialized.view());
+        m_engine.emit_load_progress(m_bridge_id, 0.0f);
+    }
+    check_history_state();
+}
+
+void BridgeView::handle_navigation_load_finish(URL::URL const& url)
+{
+    if (m_waiting_for_initial_about_blank && url == URL::about_blank()) {
+        m_waiting_for_initial_about_blank = false;
+        if (m_pending_initial_url.has_value()) {
+            auto target = m_pending_initial_url.release_value();
+            m_pending_initial_url.clear();
+            if (!(target == URL::about_blank())) {
+                // The initial about:blank load of a new view must finish before navigating, or the navigation
+                // is dropped.
+                load_from_browser_ui(target);
+                return;
+            }
+        }
+
+        auto serialized = url.serialize().to_byte_string();
+        m_initial_load_started = true;
+        m_tracked.load_started = true;
+        m_tracked.load_in_progress = false;
+        m_tracked.loaded = true;
+        m_tracked.load_failed = false;
+        m_tracked.crashed = false;
+        m_tracked.progress = 1.0f;
+        m_tracked.started_url = serialized;
+        m_tracked.final_url = serialized;
+        m_tracked.url = serialized;
+        m_tracked.failure_message = ByteString {};
+        m_tracked.crash_reason = ByteString {};
+
+        if (should_emit()) {
+            m_engine.emit_load_started(m_bridge_id, serialized.view());
+            m_engine.emit_load_progress(m_bridge_id, 0.0f);
+            m_engine.emit_load_progress(m_bridge_id, 1.0f);
+            m_engine.emit_load_finished(m_bridge_id, serialized.view());
+        }
+        check_history_state();
+        return;
+    }
+
+    if (m_waiting_for_initial_about_blank)
+        m_waiting_for_initial_about_blank = false;
+
+    auto serialized = url.serialize().to_byte_string();
+    m_initial_load_started = true;
+    m_tracked.load_in_progress = false;
+    m_tracked.progress = 1.0f;
+    m_tracked.final_url = serialized;
+    m_tracked.url = serialized;
+
+    bool is_error_page = has_traversable() && traversable().active_document().creation_url() == URL::about_error();
+    if (is_error_page) {
+        auto message = title().to_byte_string();
+        if (message.is_empty())
+            message = ByteString { "page failed to load"sv };
+        m_tracked.loaded = false;
+        m_tracked.load_failed = true;
+        m_tracked.failure_message = message;
+        if (should_emit()) {
+            m_engine.emit_load_progress(m_bridge_id, 1.0f);
+            m_engine.emit_load_failed(m_bridge_id, serialized.view(), message.view());
+        }
+    } else {
+        m_tracked.loaded = true;
+        m_tracked.load_failed = false;
+        m_tracked.failure_message = ByteString {};
+        if (should_emit()) {
+            m_engine.emit_load_progress(m_bridge_id, 1.0f);
+            m_engine.emit_load_finished(m_bridge_id, serialized.view());
+        }
+    }
+    check_history_state();
+}
+
+void BridgeView::check_history_state()
+{
+    if (!has_traversable())
+        return;
+
+    bool can_back = can_navigate_back();
+    bool can_forward = can_navigate_forward();
+    m_tracked.history_valid = true;
+    m_tracked.can_go_back = can_back;
+    m_tracked.can_go_forward = can_forward;
+    if (!should_emit())
+        return;
+
+    if (m_history_initialized && can_back == m_can_go_back && can_forward == m_can_go_forward)
+        return;
+
+    m_history_initialized = true;
+    m_can_go_back = can_back;
+    m_can_go_forward = can_forward;
+    m_engine.emit_history_changed(m_bridge_id, can_back, can_forward);
+}
+
+void BridgeView::emit_current_frame()
+{
+    auto frame = backing_stores().displayed_frame();
+    if (!frame.has_value() || !frame->shared_image_buffer)
+        return;
+    auto bitmap = frame->shared_image_buffer->bitmap_if_present();
+    if (!bitmap)
+        return;
+    m_engine.emit_frame_ready(m_bridge_id, *bitmap);
+}
+
+void BridgeView::did_accept_presented_backing_store(i32, Gfx::IntRect)
+{
+    if (!should_emit())
+        return;
+    emit_current_frame();
+}
+
+void BridgeView::release_backing_store(i32 bitmap_id)
+{
+    // Frames are copied synchronously before the view returns from did_accept_presented_backing_store(),
+    // so the previous front backing store can go back to the compositor right away.
+    ViewImplementation::release_backing_store(bitmap_id);
+}
+
+void BridgeView::did_change_state()
+{
+    check_history_state();
+}
+
+Optional<BridgeView::ScreenRects> BridgeView::screen_rects() const
+{
+    static Web::DevicePixelRect const screen_rect { 0, 0, 1920, 1080 };
+    return ScreenRects { .rects = { screen_rect }, .available_rects = { screen_rect }, .main_screen_index = 0 };
+}
+
+void BridgeView::resize(Web::DevicePixelSize viewport_size, double device_pixel_ratio)
+{
+    m_viewport_size = viewport_size;
+    m_device_pixel_ratio = device_pixel_ratio;
+    m_window_size = viewport_size.to_type<int>();
+    set_window_size(viewport_size.to_type<int>());
+    handle_resize();
+}
+
+void BridgeView::activate_after_popup_accept()
+{
+    if (!m_suppressed)
+        return;
+    m_suppressed = false;
+
+    ByteString current_url = m_tracked.url;
+    if (current_url.is_empty() && has_traversable())
+        current_url = url().serialize().to_byte_string();
+
+    if (m_tracked.load_started) {
+        auto started_url = m_tracked.started_url.is_empty() ? current_url : m_tracked.started_url;
+        if (!started_url.is_empty())
+            m_engine.emit_load_started(m_bridge_id, started_url.view());
+        m_engine.emit_load_progress(m_bridge_id, m_tracked.progress);
+    }
+
+    if (!current_url.is_empty())
+        m_engine.emit_url_changed(m_bridge_id, current_url.view());
+    if (!m_tracked.title.is_empty())
+        m_engine.emit_title_changed(m_bridge_id, m_tracked.title.view());
+
+    if (m_tracked.crashed) {
+        m_engine.emit_crashed(m_bridge_id, m_tracked.crash_reason.view());
+    } else if (m_tracked.load_failed) {
+        auto final_url = m_tracked.final_url.is_empty() ? current_url : m_tracked.final_url;
+        m_engine.emit_load_failed(m_bridge_id, final_url.view(), m_tracked.failure_message.view());
+    } else if (m_tracked.loaded) {
+        auto final_url = m_tracked.final_url.is_empty() ? current_url : m_tracked.final_url;
+        m_engine.emit_load_finished(m_bridge_id, final_url.view());
+    }
+
+    m_history_initialized = false;
+    check_history_state();
+    emit_current_frame();
+}
+
+}
