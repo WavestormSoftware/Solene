@@ -1,0 +1,16 @@
+[package]
+name = "solene"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+default = ["mock"]
+mock = ["solene-engine/mock"]
+hot = ["rune/hot", "solene-ui/hot"]
+
+[dependencies]
+rune = { workspace = true }
+solene-core = { path = "../solene-core" }
+solene-engine = { path = "../solene-engine", default-features = false }
+solene-ui = { path = "../solene-ui" }
