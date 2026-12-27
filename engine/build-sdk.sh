@@ -321,6 +321,9 @@ PY
     # are not needed and would add Qt/system runtime dependencies to the SDK.
     rm -rf "$STAGE_DIR/bin"
     mkdir -p "$STAGE_DIR/bin"
+    # libedit is an unreferenced vcpkg port and expects libncurses.so.6, which is
+    # not present on all target distros (Artix has libncursesw only).
+    rm -f "$STAGE_DIR"/lib/libedit.so*
 
     log "Fixing SDK headers"
     "$ROOT/engine/fix-sdk-headers.sh" "$STAGE_DIR" "$SRC_DIR" "$BUILD_DIR"

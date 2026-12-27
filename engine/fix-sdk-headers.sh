@@ -37,7 +37,7 @@ die() {
 }
 
 is_project_include() {
-    local inc="$1"
+    local inc="$1" first
     case "$inc" in
         AK/*|Lib*/*|Services/*|Compositor/*|RequestServer/*|AudioServer/*|CameraServer/*|ImageDecoder/*|VideoDecoderServer/*|WebContent/*|WebDriver/*|WebView/*|UI/*)
             return 0
@@ -45,10 +45,15 @@ is_project_include() {
         RustFFI.h|BuildInformation.h|*RustFFI.h)
             return 0
             ;;
-        *)
-            return 1
-            ;;
     esac
+    if [[ "$inc" == */* ]]; then
+        first="${inc%%/*}"
+        if [ -d "$SRC/Services/$first" ] || [ -d "$BUILD/Services/$first" ] ||
+            [ -d "$SRC/Libraries/$first" ] || [ -d "$BUILD/Libraries/$first" ]; then
+            return 0
+        fi
+    fi
+    return 1
 }
 
 # Resolve an include path against the installed SDK roots.
