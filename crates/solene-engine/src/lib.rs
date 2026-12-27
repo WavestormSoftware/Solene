@@ -191,6 +191,11 @@ pub enum EngineEvent {
         view_id: ViewId,
         progress: f32,
     },
+    HistoryChanged {
+        view_id: ViewId,
+        can_go_back: bool,
+        can_go_forward: bool,
+    },
     LoadFinished {
         view_id: ViewId,
         url: String,
