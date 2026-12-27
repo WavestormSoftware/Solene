@@ -109,6 +109,18 @@ fn execute(command: Command) -> Result<(), String> {
 }
 
 fn dev(root: &Path, mock: bool, args: &[String]) -> Result<(), String> {
+    if !mock {
+        let home = home_dir()?;
+        let status = engine::collect_status(root, &home)?;
+        if !(status.cache_present && status.cache_complete && status.cache_matches_pin) {
+            println!(
+                "engine SDK missing or stale; fetching {} ({})",
+                status.pin.version, status.key
+            );
+            engine::fetch_sdk(root, &status.key, &status.cache_dir)?;
+        }
+    }
+
     // `rune dev` gives watch-and-restart (or dx hot patching when installed) for the
     // interactive app. Headless snapshots pass extra args and exit immediately, so
     // use a plain cargo run for those.
