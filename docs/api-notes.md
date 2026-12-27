@@ -290,3 +290,108 @@ Line numbers are from the pinned source tree; paths are relative to each repo.
   declared for later. One engine per process lifetime (LibCore event-loop
   static state); popup requests are replayed on accept; crash events wired but
   not smoke-tested by killing a renderer.
+
+
+### Phase 2 host, input and UI notes (checked 27 Dec 2026)
+
+Ladybird `839165a3e293f736395ac4268ce3c5ea1f489e99`:
+
+- Normal host: leave `BrowserOptions.headless_mode` empty, `disable_sql_database =
+  No`, `disable_sandbox = No`, `disable_zygote = No`, `is_test_mode = No`;
+  test mode forces a temporary profile, strips languages, exposes test
+  interfaces, forces CPU painting and clears forced GPU features
+  (`Libraries/LibWebView/Application.cpp:843-884,1588-1592`). Options are set in
+  `create_platform_options` (`Application.h:608`).
+- Profile: `--profile-path <absolute>` is parsed by `BrowserArguments`
+  (`Application.cpp:533`, `Profile.cpp:105-121`) and gives one self-contained
+  root with `config/`, `data/`, `cache/`, `runtime/`. No public `ProfileRoots`
+  override exists; setting XDG env after threads start is unsafe. The bridge
+  passes `--profile-path=<dir>` in `Main::Arguments.strings` and never calls
+  setenv. SQL database is `<profile>/data/Ladybird.db`
+  (`Application.cpp:2932-2934`).
+- Sandbox (Linux): helpers install `PR_SET_NO_NEW_PRIVS`, Landlock filesystem /
+  network-scope restrictions, then seccomp-BPF (`LibSandbox/Sandbox.cpp:73-79,
+  884-1030`, `Seccomp.h:16-65`; renderer `Services/WebContent/main.cpp:352-356`,
+  compositor `Services/Compositor/main.cpp:133-166`, RequestServer
+  `Services/RequestServer/main.cpp:118-137`). No bubblewrap is used.
+  `disable_sandbox` is the only switch; test mode does not disable it.
+- Zygote: `Process.cpp:370-403` starts a static `Core::Zygote`; its socket lives
+  in a function-local `NeverDestroyed` and has no public stop API. The bridge
+  leaves it on in normal mode and, after destroying `Application`, reaps direct
+  `ladybird-*` children with SIGTERM/SIGKILL so shutdown leaves none behind.
+  In test mode `disable_zygote = Yes`.
+- Telemetry: `Settings` keys `crashReportSending = "never"` and
+  `backgroundNetworking.enabled = false` (plus filter updates off) are set
+  immediately after `Application` creation (`Settings.h:269-274`,
+  `Settings.cpp:1022-1034`); `Process::save_crash_report` skips saving when
+  `NeverSend` (`Process.cpp:68-78`); `captures_browser_crashes()` stays false
+  (`Application.h:617`). SDK built with `LADYBIRD_ENABLE_UPDATE_CHECK=OFF`
+  removes UpdateChecker symbols/strings (`Libraries/LibWebView/CMakeLists.txt:242-244`).
+  Site issue reports only run from the host hook `report_website_issue()`; the
+  bridge never exposes/answers it.
+- Frames: `ViewImplementation::set_presents_from_cpu_memory(true)` only stops
+  GPU image sharing/early handoff; compositor still paints with GPU Skia when
+  available (`Services/Compositor/Rust/src/core/presenting.rs:604-609,907`,
+  `presenting/mod.rs:528`). Displayed CPU bitmap is read in
+  `did_accept_presented_backing_store` from `backing_stores()`.
+- Input: `ViewImplementation::enqueue_input_event(Web::InputEvent)`
+  (`ViewImplementation.h:413`) is the single entry point; `InputEvent =
+  Variant<KeyEvent, MouseEvent, DragEvent, PinchEvent>` (`QueuedInputEvent.h:20`).
+  Mouse/key fields in `Libraries/LibWebCommon/Page/InputEvent.h:29-58,172-209`;
+  wheel tick helper `:113-123`; key code enum/helpers `UIEvents/KeyCode.h`.
+  IME methods `ViewImplementation.h:646-662` (`set_marked_text_from_input_method`,
+  `commit_text_from_input_method`, `unmark_text_from_input_method`,
+  `input_method_state`, `on_input_method_state_change`). Focus
+  `set_has_system_focus(bool)` `:325`; visibility
+  `set_system_visibility_state(VisibilityState)` `:263`; cursor
+  `on_cursor_change` `:781`, `Gfx::Cursor`/`StandardCursor`
+  `Libraries/LibGfx/Cursor.h:17-102`.
+- Dialogs: callbacks `on_request_alert/confirm/prompt` `ViewImplementation.h:786-790`;
+  answers `alert_closed()`, `confirm_closed(bool)`, `prompt_closed(Optional<Utf16String>)`
+  `:613-616`. New windows: `on_new_web_view(ActivateTab, WebViewHints,
+  CanonicalTraversable&)` `:761`; hints `ActivateTab.h:9-12`,
+  `WebViewHints.h:25-33`.
+- Clipboard: host hooks `clipboard_item()`, `read_clipboard_item(Function)`,
+  `insert_clipboard_item(SystemClipboardItem)` `ViewImplementation.h:967-969`;
+  `SystemClipboardItem` `LibWebCommon/Clipboard/SystemClipboard.h:12-30`;
+  page actions `copy_selection()/cut_selection()/paste_from_clipboard(PasteMode)`
+  `:640-642`.
+- Crash: `on_web_content_crashed` `ViewImplementation.h:890`;
+  `reload()` recovers the same view via
+  `prepare_for_navigation_after_crash()` (`ViewImplementation.cpp:1268-1271`).
+  Killing a renderer triggers `WebContentClient::did_lose_process()` ->
+  `handle_web_content_process_crash` (`Application.cpp:4041-4049`,
+  `WebContentClient.cpp:834,872-894`); killing the compositor triggers restart
+  up to 3 quick failures then disables GPU painting or crashes
+  (`Application.cpp:3419-3515`).
+
+Rune `46d482a99c575cacd11a435662526dd2b35d618f`:
+
+- `NativeSurface` is a cloneable latest-wins mailbox (`rune-media-surface/src/native_surface/mod.rs:214-220,331-438`):
+  `push_bytes(ByteFrame, frame_id)` and
+  `push_strided_bytes(StridedByteFrame, frame_id)` move planes without copying;
+  replacing drops the old frame. `set_waker(Waker)` wakes redraw on push
+  (`mod.rs:254,609-640`). `El::native_surface(&surface, SurfaceFit)`
+  `rune-el/src/el/visuals/image.rs:142-149`; give it explicit size. Headless
+  `--snap` captures CPU frames on the GPU path; software CPU painter treats
+  NativeSurface as NeedsGpu (`rune-cpu-boot/src/lib.rs:518-519,571-572`).
+- Input: `PointerEvent` local coords and fields
+  `rune-el/src/el/handlers/pointer.rs:294-309`; `on_pointer_move_local`
+  `rune-el/src/el/layout/pointer.rs:280`; press/drag callbacks
+  `rune-el/src/el/handlers/press_drag.rs:35,109,150,184,206,248`;
+  `on_wheel(Fn(WheelEvent,Tx)->bool)` `rune-el/src/el/handlers/canvas_input.rs:523`,
+  WheelEvent fields `:82-138`. Key: `KeyEvent { key, mods }`
+  `rune-core/src/keys.rs:471-475`; `Key` variants `:305-386`; `El::on_key`
+  `rune-el/src/el/focus.rs:258`, `on_input_key` only on `text_input`
+  `rune-el/src/el/input.rs:390`, app `App::on_key_capture`
+  `rune-host/src/app/options.rs:182`. `App::on_ime(fn(&mut S,&Ime,&mut Tx)->bool)`
+  `rune-host/src/app/hooks.rs:142`; IME enum `rune-edit/src/ime.rs:12-30`;
+  needs `El::ime_cursor` (`rune-el/src/el/layout/pointer.rs:122`). Cursor
+  `El::cursor(Cursor)` `rune-el/src/el/layout/pointer.rs:10`, enum
+  `rune/src/input/cursor.rs:31-118`. Focus `Tx::focus/blur`
+  `rune-el/src/el/tx/focus.rs:48,60`; window focus `Cx::window_focused()`
+  `rune-el/src/runtime/cx.rs:355`; visibility `Tx::window_visible()`
+  `rune-el/src/el/tx/window.rs:668`; `App::on_focus`/`on_visibility`
+  `rune-host/src/app/hooks.rs:46,76`. Clipboard `Tx::copy`
+  `rune-el/src/clipboard/tx.rs:167`, `Tx::read_clipboard`
+  `:510` (callback a later frame).

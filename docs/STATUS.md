@@ -110,6 +110,46 @@ smoke-test the packed SDK before publish, and set `persist-credentials: false`;
   descendants, saves PNGs (`target/bridge-smoke/`), quits cleanly with no
   `ladybird-*` processes. Reviewer re-check: no remaining blockers.
 
+## Phase 2: real pages (in progress)
+
+Branch `phase-2` from main `df99caf`.
+
+- Host mode: `solene_bridge_options.mode = SOLENE_BRIDGE_MODE_NORMAL` leaves
+  `headless_mode` empty, SQL database on, `is_test_mode = No`, helper sandboxes
+  on, and zygote on; `SOLENE_BRIDGE_MODE_SMOKE_TEST` keeps the old
+  HeadlessMode::Test/IsTestMode::Yes path only for smoke tests. Normal mode
+  passes `--profile-path=<profile>` in LibWebView args (default
+  `~/.local/share/solene/profile`, override `SOLENE_PROFILE`/`--profile-dir`),
+  so helpers read that profile with no `setenv` anywhere in the bridge.
+- Normal-host verification (27 Dec 2026): `real-smoke --normal /tmp/...`
+  loaded example/wikipedia/github with CPU frames, created
+  `<profile>/data/Ladybird.db`, `<profile>/config/Settings.json` with
+  `crashReportSending: never`, `backgroundNetworking.enabled: false` and no
+  update-check file; helper `/proc/<pid>/status` showed `NoNewPrivs: 1`,
+  `Seccomp: 2` for net/gpu/image and the forked renderer (one extra renderer
+  process is the zygote; it stays unsandboxed until forked); shutdown left zero
+  `ladybird-*` children (host reaps the static zygote after Application
+  teardown). SDK built with `LADYBIRD_ENABLE_UPDATE_CHECK=OFF` has no
+  `UpdateChecker` symbols; site reports are never triggered by the host.
+  `real-smoke` normal mode is the host check; `bridge-smoke` stays smoke-test
+  mode. Source citations in `docs/api-notes.md`.
+- Real UI connection: `cargo xtask dev` builds `solene` with `--features real`
+  and runs the normal host; `--mock` keeps the mock engine and needs no SDK.
+  `--url`/`SOLENE_URL` or a bare URL opens a page at startup. CPU frames from
+  the bridge are pushed into Rune `NativeSurface` (strided push moves the
+  Rust-owned pixel Vec without a second copy). Verified real
+  `en.wikipedia.org/wiki/Web_browser` in the real window via inspect socket.
+- API v2 shared interfaces committed: header input/clipboard/dialog/IME types
+  and functions, `solene-engine` Rust trait types/commands/events
+  (`MouseInput`, `KeyInput`, `TextInputEvent`, `CursorShape`,
+  `InputMethodState`, `DialogKind`, etc.), and `bridge/src/input.cpp` /
+  `bridge/src/basics.cpp` ownership split for builders A and C.
+- Split: A = bridge input (`bridge/src/input.cpp`, input smoke tests); B = UI
+  page view/input (`crates/solene-ui/src/state.rs`, `view/page.rs`, `app.rs`);
+  C = everyday basics (`bridge/src/basics.cpp`, `basics.rs`,
+  `view/basics.rs`). Lead owns integration, tests, measurements, gate; reviewer
+  checks every bridge/unsafe/threading diff.
+
 ## What works
 
 - Repository scaffolding, setup checks, clean root history.
