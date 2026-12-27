@@ -237,3 +237,41 @@ Line numbers are from the pinned source tree; paths are relative to each repo.
 - Headless works without a display (`crates/rune/README.md:79,466-481`); no-Vulkan
   falls back to `CpuPainter` (`:79-80,432-436`). Linux runtime needs
   `libxkbcommon.so.0`, `libwayland-client.so.0` via `dlopen` (`:65-77`).
+
+### Rune UI APIs used in phase 1
+
+- App/state: `rune::run`, `AppSpec<S>` fields `title,size,min_size,init,view,scenes,fonts,families,setup,poll,on_key`
+  (`crates/rune-host/src/app/spec.rs:9-58`); `App::titlebar(Titlebar::new(h))`,
+  `Titlebar::controls/own_frame`, `App::color_scheme(ColorScheme::{System,Light,Dark})`,
+  `Tx::minimize/toggle_maximized/set_full_screen/set_title/resize_window`;
+  `Cx::chrome_insets` / `titlebar_inset` and `El::window_drag`; Linux native
+  frame handling in `crates/rune-host/src/window/titlebar/linux.rs`.
+- App wiring: `App::init/with_state` moves handles into state; `AppSpec.setup`
+  gives a `Waker`; `AppSpec.poll: fn(&mut S, f64, &mut Tx)->bool` runs each
+  frame; `Tx::wake_after`, `Tx::request_poll`, `AppHandle::update`; background
+  `Waker`/`Latest<T>`/`task::spawn/queue` (`crates/rune-core/src/{latest,task}.rs`).
+- Theme/system: `Cx::system_dark`, `Cx::is_reduced_motion`,
+  `Tx::set_color_scheme`, `tok::theme(dark)`; Inter is bundled by default
+  (`crates/rune-text-fonts/src/fonts/default_fonts.rs:20-26`).
+- Style/interaction: `fill/color/radius/corners/border/border_gradient/gradient/linear_gradient/shadow`,
+  `hover/press/on_press/on_drag/on_pointer_move/on_hover_change`,
+  `focusable/tab_index/focus_ring/focus_highlight/on_key/on_focus_change`,
+  `role/label/description/checked/a11y_selected/a11y_hidden`, `el/row/col/text`.
+- Input/list: free fn `rune::text_input(&TextEdit, TextStyle)`, `on_edit`,
+  `placeholder`, `on_submit`, `on_input_change`, `on_escape`, `select_all_on_focus`;
+  `El::virtual_rows`, `El::scroll`, `Tx::focus/blur`; `KeyEvent { key, mods }`.
+- Images: `ImageCache::new(waker)`, `load/load_scaled/svg`, `Image::pixels`,
+  `El::pixels`/pixels_fit, `rune::icon`; SVG/PNG supported.
+- Headless: `--snap OUT --settle --size WxH --scale N --tree OUT --script FILE`,
+  `--theme dark|light` (default dark), `--scene NAME`, `--at`, `--frames`;
+  `--script` JSON array or `{"events":[...]}` with tap/type/key/resize/wait/mark.
+  Headless snapshot of a `NativeSurface` requires GPU; avoid it for phase 1
+  snapshots. Tree JSON has `accessibility`, roles/names/rects/focus.
+- NativeSurface: `NativeSurface::new()`, keep clone in state; `El::native_surface(&surface, SurfaceFit)`,
+  `push_bytes(ByteFrame, frame_id)`, `push_bytes_with_recycler`, `push_dmabuf(linux::Dmabuf, frame_id)`
+  with `Dmabuf::on_read`/`GpuFrame::on_release`; no widget registration/input
+  bridge; `SurfaceFit::{Fit,Fill,Stretch}`; clear() removes frames.
+- Hot reload: `[features] hot = ["rune/hot"]`, `[profile.rune-hot]`, `rune.toml`
+  `[dev] patch = [...] bin = ...`; `rune dev` uses dx 0.7.10 hot patch when
+  installed with that feature, else watch-and-restart. Rune CLI `rune 0.0.1
+  (46d482a99c57)` installed from the pin.

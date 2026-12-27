@@ -60,6 +60,24 @@ Contradictions between `plan.md` and the pinned sources, recorded in
 - Reference-project findings that need private names are recorded in `plan.md`.
 - `.gitignore` keeps `plan.md` and `kickoff.md` private and untracked.
 
+## Phase 1: UI on the mock engine
+
+Working branch `phase-1` (main stays at the approved phase 0 state). Housekeeping
+commit added `/reference/` to `.gitignore`, changed `engine.yml` to skip
+existing release assets without `--clobber`, smoke-test the packed SDK before
+publish, and set `persist-credentials: false`. `plan.md` corrected from
+`docs/api-notes.md`.
+
+- Rune CLI installed from the pinned commit: `rune 0.0.1 (46d482a99c57)`;
+  `opencode.json` rune MCP enabled (pending a live `--inspect-socket`).
+- Interfaces committed: `solene-core` IDs/state/config types, `solene-engine`
+  Engine trait/commands/events/frames, `solene-ui` theme tokens, workspace
+  pins for Rune, `crates/solene` stub.
+- `cargo xtask dev --mock` and boundary/licence/notice checks added to
+  `cargo xtask check`.
+- Three builders running: core+mock engine, Rune UI, bridge+real engine
+  (headless phase 2 half). Real engine is not connected to the UI.
+
 ## What works
 
 - Repository scaffolding, setup checks, clean root history.
@@ -75,11 +93,13 @@ Contradictions between `plan.md` and the pinned sources, recorded in
 - `tools/sdk-smoke`: compiles and links against the fetched SDK outside its
   folder; loads `https://example.com` and writes an 800×726 PNG; exits 0 with
   no leftover helper processes.
+- Phase 1 interfaces, Rune CLI/MCP setup, xtask dev/check scaffolding.
 
 ## What does not work yet
 
-- No bridge, UI or other crates yet (phase 1 not started).
-- `docs/STATUS.md` phase 0 gate awaits owner review/approval.
+- Phase 1 UI, mock engine, config loader and bridge are in progress; gate not
+  yet reached.
+- Real engine is deliberately not connected to the UI yet.
 
 ## Measurements
 
