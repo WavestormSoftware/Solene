@@ -16,7 +16,8 @@ use solene_engine::{
     PermissionPromptKind,
 };
 
-const MAX_PICKER_ENTRIES: usize = 200;
+pub(crate) const MAX_PICKER_ENTRIES: usize = 200;
+pub(crate) const MAX_PICKER_SCAN_ENTRIES: usize = 2000;
 const MAX_PICKER_PATH_LEN: usize = 4096;
 const MAX_PICKER_SELECTION: usize = 256;
 
@@ -171,6 +172,8 @@ pub(crate) struct DialogsState {
     /// Shared prompts (clipboard, permissions, popups, downloads, extensions).
     prompts: Vec<Prompt>,
     next_prompt_id: u64,
+    /// Focused UI key before the first modal prompt opened while no page dialog
+    /// was active, restored when the last modal closes.
     focus_before_prompt: Option<String>,
     /// Per-prompt input state, keyed by `Prompt::id`. Cleared with the prompt.
     auth_inputs: HashMap<u64, AuthenticationInputs>,
@@ -373,15 +376,56 @@ impl State {
     }
 
     fn push_modal_prompt(&mut self, prompt: Prompt) {
-        let had_modal = self.dialogs.prompts.iter().any(|prompt| prompt.modal);
-        self.dialogs.prompts.push(prompt);
+        let had_modal = self.dialogs.prompts.iter().any(|prompt| prompt.modal)
+            || self.dialogs.current_dialog().is_some();
         if !had_modal {
             let previous = self
                 .focused_key
                 .clone()
                 .or_else(|| self.address_focused.then(|| "address-input".to_string()));
             self.dialogs.focus_before_prompt = previous;
-            self.pending_focus = Some("prompt-safe".to_string());
+        }
+        self.dialogs.prompts.push(prompt);
+        self.restore_focus_after_modal_change(None);
+    }
+
+    /// Focus key that owns focus while any modal is open. The shared prompt
+    /// overlay renders above page dialogs, so a modal prompt wins.
+    fn modal_focus_key(&self) -> Option<String> {
+        if self.dialogs.prompts.iter().any(|prompt| prompt.modal) {
+            return Some("prompt-safe".to_string());
+        }
+        self.dialogs
+            .current_dialog()
+            .map(|dialog| dialog.initial_focus_key().to_string())
+    }
+
+    fn restore_focus_after_modal_change(&mut self, tx: Option<&mut Tx>) {
+        if let Some(key) = self.modal_focus_key() {
+            self.pending_focus = Some(key.clone());
+            if let Some(tx) = tx {
+                tx.focus(&key, true);
+            }
+            return;
+        }
+        let previous = self
+            .dialogs
+            .focus_before_prompt
+            .take()
+            .or_else(|| self.dialogs.focus_before_dialog.take());
+        let key = match previous {
+            Some(key)
+                if !key.is_empty()
+                    && !key.starts_with("prompt-")
+                    && !key.starts_with("dialog-") =>
+            {
+                key
+            }
+            _ => "page-surface".to_string(),
+        };
+        self.pending_focus = Some(key.clone());
+        if let Some(tx) = tx {
+            tx.focus(&key, true);
         }
     }
 
@@ -470,7 +514,7 @@ impl State {
         }
         let prompt = self.dialogs.prompts.remove(index);
         self.apply_prompt_decision(&prompt, choice);
-        self.restore_focus_after_prompt(Some(tx));
+        self.restore_focus_after_modal_change(Some(tx));
         true
     }
 
@@ -559,7 +603,10 @@ impl State {
             .as_deref()
             .is_some_and(|key| key.starts_with("popup-"));
         if focus_was_in_notice || self.browser.active_tab_id() == Some(prompt.tab_id) {
-            self.pending_focus = Some("page-surface".to_string());
+            self.pending_focus = Some(
+                self.modal_focus_key()
+                    .unwrap_or_else(|| "page-surface".to_string()),
+            );
         }
     }
 
@@ -694,31 +741,12 @@ impl State {
         });
     }
 
-    fn restore_focus_after_prompt(&mut self, tx: Option<&mut Tx>) {
-        if self.dialogs.prompts.iter().any(|prompt| prompt.modal) {
-            self.pending_focus = Some("prompt-safe".to_string());
-            if let Some(tx) = tx {
-                tx.focus("prompt-safe", true);
-            }
-            return;
-        }
-        let previous = self.dialogs.focus_before_prompt.take();
-        let key = match previous {
-            Some(key) if !key.is_empty() && !key.starts_with("prompt-") => key,
-            _ => "page-surface".to_string(),
-        };
-        match tx {
-            Some(tx) => tx.focus(&key, true),
-            None => self.pending_focus = Some(key),
-        }
-    }
-
     fn remove_prompt_without_answer(&mut self, index: usize) -> bool {
         let current_id = self.dialogs.current_prompt().map(|prompt| prompt.id);
         let prompt = self.dialogs.prompts.remove(index);
         self.forget_prompt_inputs(prompt.id);
         if current_id == Some(prompt.id) {
-            self.restore_focus_after_prompt(None);
+            self.restore_focus_after_modal_change(None);
         }
         true
     }
@@ -752,7 +780,7 @@ impl State {
             self.apply_prompt_decision(&prompt, PromptChoice::Cancelled);
         }
         if current_removed {
-            self.restore_focus_after_prompt(None);
+            self.restore_focus_after_modal_change(None);
         }
         true
     }
@@ -765,7 +793,7 @@ impl State {
         self.dialogs.auth_inputs.clear();
         self.dialogs.path_inputs.clear();
         self.dialogs.picker_states.clear();
-        self.dialogs.focus_before_prompt = None;
+        self.restore_focus_after_modal_change(None);
     }
 
     pub(crate) fn prune_tab_prompts(&mut self, tab_id: TabId) -> bool {
@@ -795,7 +823,7 @@ impl State {
             self.apply_prompt_decision(&prompt, PromptChoice::Cancelled);
         }
         if current_removed {
-            self.restore_focus_after_prompt(None);
+            self.restore_focus_after_modal_change(None);
         }
         true
     }
@@ -1307,16 +1335,19 @@ impl State {
         default_text: String,
     ) -> bool {
         let was_empty = self.dialogs.dialogs.is_empty();
+        let had_modal_prompt = self.dialogs.prompts.iter().any(|prompt| prompt.modal);
         let dialog = PageDialog::new(dialog_id, view_id, kind, message, default_text);
         let focus_key = dialog.initial_focus_key();
         self.dialogs.dialogs.push_back(dialog);
         if was_empty {
-            let previous = self
-                .focused_key
-                .clone()
-                .or_else(|| self.address_focused.then(|| "address-input".to_string()));
-            self.dialogs.focus_before_dialog = previous;
-            self.pending_focus = Some(focus_key.to_string());
+            if !had_modal_prompt {
+                let previous = self
+                    .focused_key
+                    .clone()
+                    .or_else(|| self.address_focused.then(|| "address-input".to_string()));
+                self.dialogs.focus_before_dialog = previous;
+                self.pending_focus = Some(focus_key.to_string());
+            }
             true
         } else {
             false
@@ -1428,15 +1459,7 @@ impl State {
             .dialogs
             .retain(|dialog| dialog.view_id != view_id);
         if front_removed {
-            if let Some(next) = self.dialogs.current_dialog() {
-                self.pending_focus = Some(next.initial_focus_key().to_string());
-            } else {
-                let previous = self.dialogs.focus_before_dialog.take();
-                self.pending_focus = Some(match previous {
-                    Some(key) if !key.is_empty() && !key.starts_with("dialog-") => key,
-                    _ => "page-surface".to_string(),
-                });
-            }
+            self.restore_focus_after_modal_change(None);
         }
         true
     }
@@ -1506,20 +1529,7 @@ impl State {
             accept,
             text,
         });
-        if let Some(next) = self.dialogs.dialogs.front() {
-            self.pending_focus = Some(next.initial_focus_key().to_string());
-        } else {
-            let previous = self.dialogs.focus_before_dialog.take();
-            match previous {
-                Some(key) if !key.is_empty() && !key.starts_with("dialog-") => {
-                    tx.focus(key, true);
-                }
-                _ => {
-                    self.pending_focus = Some("page-surface".to_string());
-                    tx.focus("page-surface", true);
-                }
-            }
-        }
+        self.restore_focus_after_modal_change(Some(tx));
     }
 }
 
@@ -1625,15 +1635,33 @@ fn default_picker_dir() -> PathBuf {
     PathBuf::from("/")
 }
 
-fn list_picker_directory(dir: &Path) -> Result<Vec<FilePickerEntry>, String> {
+pub(crate) fn list_picker_directory(dir: &Path) -> Result<Vec<FilePickerEntry>, String> {
+    let (entries, _) = list_picker_directory_bounded(dir, MAX_PICKER_SCAN_ENTRIES)?;
+    Ok(entries)
+}
+
+/// List a directory with a hard cap on both entries inspected and metadata
+/// calls, so a folder with many files cannot block the UI thread unboundedly.
+/// Sorting and the output limit stay the same as the normal picker listing.
+pub(crate) fn list_picker_directory_bounded(
+    dir: &Path,
+    max_scan: usize,
+) -> Result<(Vec<FilePickerEntry>, usize), String> {
     let read_dir =
         std::fs::read_dir(dir).map_err(|_| "This folder can't be opened.".to_string())?;
     let mut dirs = Vec::new();
     let mut files = Vec::new();
-    for entry in read_dir.flatten() {
-        if dirs.len() >= MAX_PICKER_ENTRIES && files.len() >= MAX_PICKER_ENTRIES {
+    let mut inspected = 0usize;
+    for entry in read_dir {
+        if inspected >= max_scan
+            || (dirs.len() >= MAX_PICKER_ENTRIES && files.len() >= MAX_PICKER_ENTRIES)
+        {
             break;
         }
+        inspected += 1;
+        let Ok(entry) = entry else {
+            continue;
+        };
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
@@ -1668,7 +1696,7 @@ fn list_picker_directory(dir: &Path) -> Result<Vec<FilePickerEntry>, String> {
     dirs.truncate(MAX_PICKER_ENTRIES);
     files.truncate(remaining);
     dirs.extend(files);
-    Ok(dirs)
+    Ok((dirs, inspected))
 }
 
 fn navigate_picker_to(state: &mut FilePickerState, path: &Path) -> bool {

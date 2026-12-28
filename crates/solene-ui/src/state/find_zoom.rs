@@ -488,8 +488,12 @@ impl State {
         if self.find_zoom.autocomplete_request != Some(request_id) {
             return false;
         }
+        let allow_search = self.config.search.suggestions;
         let mut changed = false;
         for entry in entries {
+            if !allow_search && entry.source == AutocompleteSource::Search {
+                continue;
+            }
             if entry.url.trim().is_empty() {
                 continue;
             }
@@ -518,6 +522,11 @@ impl State {
             self.config.search.default.clone(),
             self.config.search.suggestions,
         );
+        if !self.config.search.suggestions {
+            // Turning remote suggestions off also makes any in-flight
+            // autocomplete answer stale, so a late remote result cannot land.
+            self.find_zoom.autocomplete_request = None;
+        }
         if self.find_zoom.last_search_config.as_ref() == Some(&key) {
             return false;
         }
@@ -774,6 +783,7 @@ mod tests {
     #[test]
     fn autocomplete_results_ignore_stale_requests_and_merge() {
         let (mut state, commands, _events) = fake_state();
+        state.config.search.suggestions = true;
         let _ = state.sync_search_engine();
         let _ = take_commands(&commands);
         state.suggestions_open = true;
@@ -829,6 +839,55 @@ mod tests {
         );
         assert!(suggestions.len() <= 8);
         assert!(suggestions.last().is_some_and(|item| item.search));
+    }
+
+    #[test]
+    fn disabled_autocomplete_filters_search_entries_and_drops_outstanding_request() {
+        let (mut state, commands, _events) = fake_state();
+        // Privacy default: remote search suggestions start disabled.
+        assert!(!state.config.search.suggestions);
+        assert!(!state.sync_search_engine());
+        let _ = take_commands(&commands);
+
+        let request_id = RequestId::new(4242);
+        state.find_zoom.autocomplete_request = Some(request_id);
+        let history = solene_engine::AutocompleteEntry {
+            url: "https://www.rust-lang.org/".to_string(),
+            title: "Rust".to_string(),
+            subtitle: "rust-lang.org".to_string(),
+            source: AutocompleteSource::History,
+        };
+        let search = solene_engine::AutocompleteEntry {
+            url: "https://duckduckgo.com/?q=rust".to_string(),
+            title: "Search DuckDuckGo for rust".to_string(),
+            subtitle: "Search suggestion".to_string(),
+            source: AutocompleteSource::Search,
+        };
+
+        // A search-only answer is ignored entirely.
+        assert!(!state.on_autocomplete_results(request_id, vec![search.clone()]));
+        assert!(state.find_zoom.autocomplete_entries.is_empty());
+
+        // Mixed answers may still add local history, but never Search rows.
+        assert!(state.on_autocomplete_results(request_id, vec![search.clone(), history.clone()]));
+        assert_eq!(state.find_zoom.autocomplete_entries.len(), 1);
+        assert!(
+            state
+                .find_zoom
+                .autocomplete_entries
+                .iter()
+                .all(|entry| entry.source != AutocompleteSource::Search)
+        );
+        assert_eq!(state.find_zoom.autocomplete_entries[0].url, history.url);
+
+        // syncing while suggestions are off drops any outstanding request, so
+        // a late result with that request id is rejected.
+        let late_request = RequestId::new(4243);
+        state.find_zoom.autocomplete_request = Some(late_request);
+        assert!(!state.sync_search_engine());
+        assert_eq!(state.find_zoom.autocomplete_request, None);
+        assert!(!state.on_autocomplete_results(late_request, vec![history]));
+        assert_eq!(state.find_zoom.autocomplete_entries.len(), 1);
     }
 
     #[test]

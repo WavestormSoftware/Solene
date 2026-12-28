@@ -621,3 +621,118 @@ fn popup_allowlist_is_origin_scoped_and_private_isolation_is_kept() {
         .expect("popup tab");
     assert!(opened.private);
 }
+
+#[test]
+fn file_picker_scans_a_bounded_number_of_entries_in_a_huge_folder() {
+    let temp = std::env::temp_dir().join(format!(
+        "solene-picker-scan-{}-{}",
+        std::process::id(),
+        crate::state::next_test_id()
+    ));
+    std::fs::create_dir_all(&temp).unwrap();
+    for index in 0..5000 {
+        std::fs::write(temp.join(format!("file-{index:04}.txt")), b"x").unwrap();
+    }
+
+    let (entries, inspected) =
+        crate::state::list_picker_directory_bounded(&temp, crate::state::MAX_PICKER_SCAN_ENTRIES)
+            .unwrap();
+    assert_eq!(inspected, crate::state::MAX_PICKER_SCAN_ENTRIES);
+    assert!(
+        inspected < 5000,
+        "picker must stop scanning before inspecting every entry"
+    );
+    assert!(entries.len() <= crate::state::MAX_PICKER_ENTRIES);
+    assert!(entries.iter().all(|entry| !entry.is_dir));
+    // Sorting stays deterministic for the entries that were inspected.
+    let mut expected = entries.clone();
+    expected.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+    let expected_names: Vec<&str> = expected.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(names, expected_names);
+
+    std::fs::remove_dir_all(&temp).unwrap();
+}
+
+#[test]
+fn modal_prompt_keeps_focus_when_page_dialog_is_closed_and_restores_cleanly() {
+    let (mut state, _commands, events) = state_with_active_view(ViewId::new(3), true);
+    let other_tab = state.browser.new_tab("https://other.example/", "Other");
+    state.browser.set_view(other_tab, Some(ViewId::new(4)));
+    state.focused_key = Some("address-input".to_string());
+
+    queue(
+        &events,
+        EngineEvent::DialogRequested {
+            dialog_id: RequestId::new(61),
+            view_id: ViewId::new(3),
+            kind: solene_engine::DialogKind::Prompt,
+            message: "Name?".to_string(),
+            default_text: "Ada".to_string(),
+        },
+    );
+    assert!(state.drain_engine());
+    assert_eq!(state.pending_focus.as_deref(), Some("dialog-input"));
+
+    queue(
+        &events,
+        EngineEvent::ClipboardReadRequested {
+            read_id: ClipboardReadId::new(15),
+            view_id: ViewId::new(4),
+        },
+    );
+    assert!(state.drain_engine());
+    assert_eq!(state.pending_focus.as_deref(), Some("prompt-safe"));
+
+    // Pruning the view with the page dialog must not steal focus from the prompt.
+    assert!(state.prune_view_dialogs(ViewId::new(3)));
+    assert_eq!(state.pending_focus.as_deref(), Some("prompt-safe"));
+
+    // Answering/closing the prompt restores a valid non-dialog, non-prompt key.
+    let mut tx = Tx::default();
+    state.dismiss_current_prompt(&mut tx);
+    assert!(state.current_prompt().is_none());
+    let restored = state.pending_focus.as_deref().expect("restored focus");
+    assert_eq!(restored, "address-input");
+    assert!(!restored.starts_with("dialog-"));
+    assert!(!restored.starts_with("prompt-"));
+}
+
+#[test]
+fn page_dialog_opening_under_a_modal_prompt_does_not_steal_focus() {
+    let (mut state, _commands, events) = state_with_active_view(ViewId::new(3), true);
+    state.focused_key = Some("address-input".to_string());
+
+    queue(
+        &events,
+        EngineEvent::ClipboardReadRequested {
+            read_id: ClipboardReadId::new(16),
+            view_id: ViewId::new(3),
+        },
+    );
+    assert!(state.drain_engine());
+    assert_eq!(state.pending_focus.as_deref(), Some("prompt-safe"));
+
+    queue(
+        &events,
+        EngineEvent::DialogRequested {
+            dialog_id: RequestId::new(62),
+            view_id: ViewId::new(3),
+            kind: solene_engine::DialogKind::Confirm,
+            message: "Continue?".to_string(),
+            default_text: String::new(),
+        },
+    );
+    assert!(state.drain_engine());
+    assert_eq!(state.pending_focus.as_deref(), Some("prompt-safe"));
+
+    // Closing the prompt while the page dialog remains returns to the dialog's safe focus.
+    let mut tx = Tx::default();
+    state.dismiss_current_prompt(&mut tx);
+    assert_eq!(state.pending_focus.as_deref(), Some("dialog-ok"));
+}
