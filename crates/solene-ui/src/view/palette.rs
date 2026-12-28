@@ -5,7 +5,7 @@ use rune::{Color, Cx, El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text_inpu
 
 use crate::state::{State, effective_bindings, format_chord};
 use crate::theme::ThemeTokens;
-use crate::view::widgets::{focus_border, input_font, ui_text};
+use crate::view::widgets::{focus_border, input_font, sp, ui_text};
 
 pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> Option<El> {
     if !s.palette.open {
@@ -127,13 +127,13 @@ pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> Option
         .key("palette-card")
         .role("dialog")
         .label("Command palette")
-        .modal_tx(false, |s: &mut State, tx: &mut Tx| {
+        .modal_tx(true, |s: &mut State, tx: &mut Tx| {
             s.palette_close();
             s.apply_pending_focus(tx);
         })
         .w(540.0)
-        .padding(10.0)
-        .gap(8.0)
+        .padding(sp(t, 10.0))
+        .gap(sp(t, 8.0))
         .radius(t.radius_card)
         .fill(t.page_card_bg)
         .border(1.0, t.page_card_border)
@@ -163,10 +163,6 @@ pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> Option
             .center()
             .hit()
             .fill(Color::BLACK.alpha(if t.dark { 0.45 } else { 0.3 }))
-            .on_background_press(|s: &mut State, tx: &mut Tx| {
-                s.palette_close();
-                s.apply_pending_focus(tx);
-            })
             .child(card),
     )
 }

@@ -18,15 +18,15 @@ use crate::state::{
 };
 use crate::theme::{ACCENTS, ThemeTokens};
 use crate::view::widgets::{
-    focus_border, input_font, primary_button, radius_for, ui_font, ui_label, ui_text,
+    focus_border, input_font, primary_button, radius_for, sp, ui_font, ui_label, ui_text,
 };
 
-fn page_padding(density: Density) -> f32 {
-    match density {
+fn page_padding(density: Density, spacing: f32) -> f32 {
+    (match density {
         Density::Compact => 18.0,
         Density::Normal => 28.0,
         Density::Roomy => 38.0,
-    }
+    }) * spacing
 }
 
 fn settings_section(
@@ -40,15 +40,15 @@ fn settings_section(
         .role("region")
         .label(title)
         .w_full()
-        .gap(10.0)
-        .padding(16.0)
+        .gap(sp(t, 10.0))
+        .padding(sp(t, 16.0))
         .radius(t.radius_card)
         .fill(t.page_card_bg)
         .border(1.0, t.page_card_border)
         .child(
             col()
                 .w_full()
-                .gap(2.0)
+                .gap(sp(t, 2.0))
                 .child(
                     ui_text(title, t, 17.0, 650.0, t.text)
                         .key(format!("{key}-heading"))
@@ -1417,7 +1417,7 @@ fn about_section(s: &State, t: &ThemeTokens) -> El {
 }
 
 pub(crate) fn settings_page(s: &State, t: &ThemeTokens, _tab: &TabState) -> El {
-    let pad = page_padding(s.config.appearance.density);
+    let pad = page_padding(s.config.appearance.density, t.spacing);
     let mut page = col()
         .key("settings-page")
         .role("region")

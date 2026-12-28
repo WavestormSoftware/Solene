@@ -486,6 +486,12 @@ pub fn update_config_text(existing: &str, config: &Config) -> String {
     let mut seen_sections: BTreeSet<String> = BTreeSet::new();
     let mut seen_fields: BTreeSet<(String, String)> = BTreeSet::new();
     let mut seen_bindings: BTreeSet<String> = BTreeSet::new();
+    // Empty known sections still exist even without any key statements.
+    for (_, name) in &headers {
+        if KNOWN_SECTIONS.contains(&name.as_str()) {
+            seen_sections.insert(name.clone());
+        }
+    }
 
     for stmt in stmts.values() {
         let known_section = stmt
@@ -1059,5 +1065,36 @@ mono = "JetBrains Mono"
         let bad_base = parse_theme_file("base = \"solarized\"\n").unwrap_err();
         assert_eq!(bad_base.line, Some(1));
         assert!(bad_base.message.contains("solarized"));
+    }
+    #[test]
+    fn empty_known_sections_get_missing_keys_without_duplicating_headers() {
+        let dir = TempDir::new("empty-sections");
+        let path = dir.file("solene.toml");
+        std::fs::write(
+            &path,
+            "# keep\n[appearance]\n# appearance comment\n[keys]\n# keys comment\n",
+        )
+        .unwrap();
+        let mut store = ConfigStore::new(&path);
+        assert!(store.last_error().is_none());
+        let mut config = store.config().clone();
+        config.appearance.theme = "wavestorm".to_string();
+        config
+            .keys
+            .insert("alt+x".to_string(), "tab.close".to_string());
+        store.save_config(&config).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.matches("[appearance]").count(), 1, "{text}");
+        assert_eq!(text.matches("[keys]").count(), 1, "{text}");
+        assert!(text.contains("# keep"));
+        assert!(text.contains("# appearance comment"));
+        assert!(text.contains("# keys comment"));
+        let parsed = parse_config(&text).unwrap();
+        assert_eq!(parsed, config);
+        assert_eq!(parsed.appearance.theme, "wavestorm");
+        assert_eq!(
+            parsed.keys.get("alt+x").map(String::as_str),
+            Some("tab.close")
+        );
     }
 }

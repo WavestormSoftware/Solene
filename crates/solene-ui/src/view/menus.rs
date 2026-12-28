@@ -6,7 +6,7 @@ use solene_core::{AddressShows, action_label};
 use crate::icons::{INFO, PIN, PIN_OFF, PLUS, PUZZLE, ROTATE_CW, SETTINGS, SHIELD, X};
 use crate::state::{MenuKind, State, host_of_url};
 use crate::theme::ThemeTokens;
-use crate::view::widgets::{focus_border, ui_font, ui_label, ui_text};
+use crate::view::widgets::{focus_border, sp, ui_font, ui_label, ui_text};
 
 pub(crate) fn menu_scrim(t: &ThemeTokens) -> El {
     el().key("menu-scrim")
@@ -37,8 +37,8 @@ pub(crate) fn menu_panel(s: &State, t: &ThemeTokens) -> El {
         .fill(t.page_card_bg)
         .border(1.0, t.page_card_border)
         .radius(t.radius_card)
-        .padding(6.0)
-        .gap(2.0)
+        .padding(sp(t, 6.0))
+        .gap(sp(t, 2.0))
         .shadow(
             6.0,
             18.0,

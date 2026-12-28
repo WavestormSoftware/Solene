@@ -14,12 +14,12 @@ use crate::view::widgets::{
     letter_badge, radius_for, skeleton_block, skeleton_line, tab_initial, ui_font, ui_text,
 };
 
-fn page_padding(density: Density) -> f32 {
-    match density {
+fn page_padding(density: Density, spacing: f32) -> f32 {
+    (match density {
         Density::Compact => 16.0,
         Density::Normal => 28.0,
         Density::Roomy => 40.0,
-    }
+    }) * spacing
 }
 
 pub(crate) fn page_area(s: &State, t: &ThemeTokens, cx: &mut Cx<State>) -> El {
@@ -111,7 +111,7 @@ fn grid_layer(t: &ThemeTokens, win_w: f32, win_h: f32) -> El {
 }
 
 fn page_content(s: &State, t: &ThemeTokens, scale: f32) -> El {
-    let pad = page_padding(s.config.appearance.density);
+    let pad = page_padding(s.config.appearance.density, t.spacing);
     let mut surface_shown = false;
     let inner = if let Some(tab) = s.browser.active_tab() {
         let surface = match tab.navigation.load {

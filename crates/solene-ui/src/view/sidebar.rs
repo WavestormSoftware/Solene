@@ -10,7 +10,7 @@ use crate::icons::{PIN, PIN_OFF, PLUS, X};
 use crate::state::{State, host_of_url};
 use crate::theme::ThemeTokens;
 use crate::view::widgets::{
-    IconButtonSpec, action_button, focus_border, letter_badge, tab_initial, ui_font, ui_label,
+    IconButtonSpec, action_button, focus_border, letter_badge, sp, tab_initial, ui_font, ui_label,
     ui_text,
 };
 
@@ -63,7 +63,7 @@ pub(crate) fn sidebar(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> El {
 }
 
 fn expanded_sidebar(s: &State, t: &ThemeTokens) -> El {
-    let row_h = row_height(s.config.appearance.density);
+    let row_h = row_height(s.config.appearance.density) * t.spacing;
     let has_pinned = s.browser.tabs.iter().any(|tab| tab.pinned);
     let mut list = col()
         .key("tab-list")
@@ -73,9 +73,9 @@ fn expanded_sidebar(s: &State, t: &ThemeTokens) -> El {
         .grow(1.0)
         .min_h(0.0)
         .w_full()
-        .px(6.0)
-        .py(4.0)
-        .gap(1.0)
+        .px(sp(t, 6.0))
+        .py(sp(t, 4.0))
+        .gap(sp(t, 1.0))
         .scroll(ScrollSpec::default());
 
     let pinned: Vec<&TabState> = s.browser.tabs.iter().filter(|tab| tab.pinned).collect();
@@ -135,8 +135,8 @@ fn collapsed_sidebar(s: &State, t: &ThemeTokens) -> El {
         .min_h(0.0)
         .w_full()
         .items_center()
-        .py(8.0)
-        .gap(1.0)
+        .py(sp(t, 8.0))
+        .gap(sp(t, 1.0))
         .scroll(ScrollSpec::default());
 
     let pinned: Vec<&TabState> = s.browser.tabs.iter().filter(|tab| tab.pinned).collect();
@@ -230,8 +230,8 @@ fn tab_row(s: &State, t: &ThemeTokens, tab: &TabState, row_h: f32) -> El {
         .focusable(true)
         .h(row_h)
         .w_full()
-        .px(8.0)
-        .gap(8.0)
+        .px(sp(t, 8.0))
+        .gap(sp(t, 8.0))
         .center_y()
         .radius(t.radius_tab)
         .fill(if active { fill } else { Color::TRANSPARENT })

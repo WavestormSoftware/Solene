@@ -12,15 +12,15 @@ use crate::view::widgets::{
     focus_border, input_font, primary_button, radius_for, ui_font, ui_label, ui_text,
 };
 
-fn page_padding(density: Density) -> f32 {
-    match density {
+fn page_padding(density: Density, spacing: f32) -> f32 {
+    (match density {
         Density::Compact => 18.0,
         Density::Normal => 28.0,
         Density::Roomy => 38.0,
-    }
+    }) * spacing
 }
 
-fn page_root(key: &'static str, label: &'static str, s: &State) -> El {
+fn page_root(key: &'static str, label: &'static str, s: &State, t: &ThemeTokens) -> El {
     col()
         .key(key)
         .role("region")
@@ -28,7 +28,7 @@ fn page_root(key: &'static str, label: &'static str, s: &State) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
-        .padding(page_padding(s.config.appearance.density))
+        .padding(page_padding(s.config.appearance.density, t.spacing))
         .gap(14.0)
 }
 
@@ -246,7 +246,7 @@ fn history_entry_row(s: &State, t: &ThemeTokens, index: usize, entry: &HistoryEn
 }
 
 pub(crate) fn history_page(s: &State, t: &ThemeTokens, _tab: &TabState) -> El {
-    let mut page = page_root("history-page", "History", s).child(
+    let mut page = page_root("history-page", "History", s, t).child(
         row()
             .key("history-header")
             .w_full()
@@ -500,7 +500,7 @@ fn bookmarks_import_panel(s: &State, t: &ThemeTokens) -> El {
 
 pub(crate) fn bookmarks_page(s: &State, t: &ThemeTokens, _tab: &TabState) -> El {
     let import_focused = s.focused_key.as_deref() == Some("bookmarks-import-button");
-    let mut page = page_root("bookmarks-page", "Bookmarks", s).child(
+    let mut page = page_root("bookmarks-page", "Bookmarks", s, t).child(
         row()
             .key("bookmarks-header")
             .w_full()

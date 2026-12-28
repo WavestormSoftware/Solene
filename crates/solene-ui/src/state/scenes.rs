@@ -543,12 +543,7 @@ pub(crate) fn scene_settings(state: &mut State) {
 
 pub(crate) fn scene_theme_error(state: &mut State) {
     scene_tabs_one(state);
-    let themes = state.config_store.themes_dir();
-    let _ = std::fs::create_dir_all(&themes);
-    let _ = std::fs::write(
-        themes.join("aurora.toml"),
-        "base = \"neutral\"\n[colors]\nbackground = \"#12\"\n",
-    );
+    // Missing custom theme: no temp files are written for snapshot scenes.
     state.config.appearance.theme = "aurora".to_string();
     let _ = state.refresh_theme();
 }

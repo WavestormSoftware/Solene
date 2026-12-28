@@ -18,12 +18,12 @@ use crate::view::widgets::{
     focus_border, input_font, primary_button, radius_for, ui_font, ui_label, ui_text,
 };
 
-fn page_padding(density: Density) -> f32 {
-    match density {
+fn page_padding(density: Density, spacing: f32) -> f32 {
+    (match density {
         Density::Compact => 18.0,
         Density::Normal => 28.0,
         Density::Roomy => 38.0,
-    }
+    }) * spacing
 }
 
 pub(crate) fn badge_colors(action: &ExtensionActionInfo, t: &ThemeTokens) -> (Color, Color) {
@@ -599,7 +599,7 @@ fn extension_card(s: &State, t: &ThemeTokens, index: usize, extension: &Extensio
 }
 
 pub(crate) fn manager_page(s: &State, t: &ThemeTokens, _tab: &TabState) -> El {
-    let pad = page_padding(s.config.appearance.density);
+    let pad = page_padding(s.config.appearance.density, t.spacing);
     let refresh_focused = s.focused_key.as_deref() == Some("extensions-refresh");
     let mut page = col()
         .key("extensions-page")

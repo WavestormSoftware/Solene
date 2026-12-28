@@ -363,8 +363,8 @@ pub(crate) fn downloads_page(s: &State, t: &ThemeTokens, _tab: &TabState) -> El 
         .h_full()
         .min_h(0.0)
         .fill(t.page_card_bg)
-        .padding(28.0)
-        .gap(16.0);
+        .padding(28.0 * t.spacing)
+        .gap(16.0 * t.spacing);
     page = page.child(
         row()
             .key("downloads-header")

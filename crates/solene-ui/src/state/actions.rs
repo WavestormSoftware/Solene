@@ -72,8 +72,16 @@ pub(crate) fn chord_of(ev: &KeyEvent) -> Option<String> {
 
 pub(crate) fn action_for_key(state: &State, ev: &KeyEvent) -> Option<String> {
     let chord = chord_of(ev)?;
-    if let Some(action) = state.config.keys.get(&chord) {
-        return Some(action.clone());
+    let configured = state.config.keys.get(&chord).cloned().or_else(|| {
+        state
+            .config
+            .keys
+            .iter()
+            .find(|(binding, _)| canonical_chord(binding) == chord)
+            .map(|(_, action)| action.clone())
+    });
+    if let Some(action) = configured {
+        return Some(action);
     }
     if chord == "escape"
         && (state.menu.is_some()

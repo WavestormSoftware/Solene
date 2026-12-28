@@ -25,7 +25,7 @@ use solene_core::{SidebarSide, TabsLayout};
 use crate::icons::TRIANGLE_ALERT;
 use crate::state::State;
 use crate::theme::ThemeTokens;
-use crate::view::widgets::ui_font;
+use crate::view::widgets::{radius_for, ui_font};
 
 pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = s.tokens(cx.system_dark());
@@ -44,6 +44,8 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .fill(t.window_bg)
+        .radius(radius_for(&t, t.radius_window))
+        .clip_rounded(radius_for(&t, t.radius_window))
         .on_pointer_move_local(|s: &mut State, event: PointerEvent, tx: &mut Tx| {
             s.on_pointer_move(event, tx);
         });
@@ -354,5 +356,28 @@ mod tests {
             });
             assert!(labelled, "missing accessibility label for {key}");
         }
+    }
+    #[test]
+    fn horizontal_pinned_tabs_expose_unpin_and_close_controls() {
+        let mut state = test_state();
+        state.config.layout.tabs = solene_core::TabsLayout::Horizontal;
+        crate::state::scene_tabs_pinned(&mut state);
+        let mut rt = test_runtime(state);
+        rt.frame(0.0);
+        let tree = rt.accessibility_tree();
+        let keys: Vec<&str> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.author_id())
+            .collect();
+        assert!(keys.contains(&"tab-bar"), "horizontal tab bar missing");
+        assert!(
+            keys.iter().any(|key| key.starts_with("pin-tab-")),
+            "pinned horizontal tab lacks unpin control"
+        );
+        assert!(
+            keys.iter().any(|key| key.starts_with("close-tab-")),
+            "pinned horizontal tab lacks close control"
+        );
     }
 }

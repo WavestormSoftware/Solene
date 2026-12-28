@@ -122,7 +122,8 @@ fn horizontal_tab(s: &State, t: &ThemeTokens, tab: &TabState, tab_h: f32, pinned
         format!("{host}{}", if pinned { " · Pinned tab" } else { " · Tab" })
     };
 
-    let width = if pinned { 40.0 } else { 188.0 };
+    // Pinned tabs keep unpin/close controls; fixed-width tabs do not shrink.
+    let width = if pinned { 84.0 } else { 188.0 };
     let fill = if active {
         t.tab_active_bg
     } else {
@@ -137,8 +138,9 @@ fn horizontal_tab(s: &State, t: &ThemeTokens, tab: &TabState, tab_h: f32, pinned
         .focusable(true)
         .h(tab_h)
         .w(width)
-        .shrink()
-        .px(if pinned { 0.0 } else { 8.0 })
+        .min_w(width)
+        .shrink_by(0.0)
+        .px(if pinned { 6.0 } else { 8.0 })
         .gap(6.0)
         .center_y()
         .radius(t.radius_tab)
@@ -162,36 +164,39 @@ fn horizontal_tab(s: &State, t: &ThemeTokens, tab: &TabState, tab_h: f32, pinned
             move |s: &mut State, _tx: &mut Tx| s.set_pinned(id, !pinned),
         );
 
-    if pinned {
-        tab_el = tab_el.center().child(
-            el().size(24.0, 24.0).center().child(
-                icon(if active { &PIN } else { &PIN_OFF }, 12.0)
-                    .color(if active { t.accent } else { t.tab_text_muted })
-                    .a11y_hidden(),
-            ),
+    tab_el = tab_el.child(letter_badge(&tab_initial(&title), active, t).a11y_hidden());
+    if !pinned {
+        tab_el = tab_el.child(
+            text(ui_label(title.clone(), t))
+                .font(ui_font(t, 12.5, if active { 600.0 } else { 450.0 }))
+                .color(t.tab_text)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate_fade()
+                .help_when_truncated(title.clone())
+                .a11y_hidden(),
         );
-        return focus_border(tab_el, t, focused, None);
     }
 
-    tab_el = tab_el.child(letter_badge(&tab_initial(&title), active, t).a11y_hidden());
-    tab_el = tab_el.child(
-        text(ui_label(title.clone(), t))
-            .font(ui_font(t, 12.5, if active { 600.0 } else { 450.0 }))
-            .color(t.tab_text)
-            .grow(1.0)
-            .min_w(0.0)
-            .truncate_fade()
-            .help_when_truncated(title.clone())
-            .a11y_hidden(),
-    );
-
-    if hovered {
+    if pinned || hovered {
         let pin_key = format!("pin-tab-{}", id.get());
         let pin_focused = s.focused_key.as_deref() == Some(pin_key.as_str());
-        let spec = IconButtonSpec::new(pin_key, "Pin tab", &PIN, pin_focused).size(20.0, 12.0);
-        tab_el = tab_el.child(action_button(t, spec, move |s, _tx| s.set_pinned(id, true)));
+        let spec = IconButtonSpec::new(
+            pin_key,
+            if pinned { "Unpin tab" } else { "Pin tab" },
+            if pinned { &PIN_OFF } else { &PIN },
+            pin_focused,
+        )
+        .size(20.0, 12.0);
+        if pinned {
+            tab_el = tab_el.child(action_button(t, spec, move |s, _tx| {
+                s.set_pinned(id, false)
+            }));
+        } else {
+            tab_el = tab_el.child(action_button(t, spec, move |s, _tx| s.set_pinned(id, true)));
+        }
     }
-    if active || hovered {
+    if pinned || active || hovered {
         let close_key = format!("close-tab-{}", id.get());
         let close_focused = s.focused_key.as_deref() == Some(close_key.as_str());
         let spec = IconButtonSpec::new(close_key, format!("Close tab: {title}"), &X, close_focused)

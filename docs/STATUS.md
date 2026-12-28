@@ -873,7 +873,7 @@ window probe, and an optional-permission probe.
   permission, and Solene has no AMO content-injection integration. The manager
   page documents file install only; no Chrome Web Store promise.
 - **Bridge/engine/UI tests:** `cargo xtask check` passed; UI tests **179
-  passed** (extensions, palette, frames, settings, scenes); core **41 passed**;
+  passed** (extensions, palette, frames, settings, scenes); core **42 passed**;
   engine workspace **17 passed**; `cargo test -p solene-engine --features real`
   passed; `bridge-smoke` passed; `real-smoke` smoke and `--normal` passed;
   `real-smoke --private-history` passed (no `History.db` in private profile).
@@ -945,9 +945,12 @@ D-Config was already in the Part C commit alongside its side-by-side work).
   `square`, `uppercase_mono`, `grid_lines`), `spacing` 0.8–1.4, `[colors]`
   (28 theme color fields), `[radii]` (window/card/tab/address/button) and
   `[fonts]` (`sans`/`mono`). Selected custom themes overlay built-in tokens
-  with configured accent; mtime changes live-reload on the 0.5 s config poll;
-  a bad file shows a banner + inline Settings error with file/line while keeping
-  the last good theme; fixing the file clears the error. Built-ins and
+  with configured accent; `spacing` scales page/section/card/menu/sidebar
+  paddings, gaps and row heights, `sans` selects the UI/input font family,
+  `mono` the uppercase/mono font family, and `radius_window` controls the main
+  window corner radius (zeroed by `square`); mtime changes live-reload on the
+  0.5 s config poll; a bad file shows a banner + inline Settings error with
+  file/line while keeping the last good theme; fixing the file clears the error. Built-ins and
   Wavestorm preserve exact existing colors/radii/fonts. Accent choices sunset,
   ocean, forest, amethyst, mono keep accent-text contrast >= 4.5.
 - **Toolbar editing and shortcut dispatch:** toolbar layout comes from
@@ -1009,7 +1012,7 @@ custom theme `themes/aurora.toml` (spacing 1.1, custom colours/radii/font):
 
 - `cargo xtask check` — passes (fmt, clippy `-D warnings` mock workspace,
   workspace tests, boundary/forbidden-name/notice checks).
-- UI: **179 passed**; Core: **41 passed**; workspace engine: **17 passed**;
+- UI: **182 passed**; Core: **42 passed**; workspace engine: **17 passed**;
   `cargo test -p solene-engine --features real` passed (layout assertions for
   API v6); `cargo clippy -p solene-engine --features real --all-targets --
   -D warnings` passed (fixed two stale doc-comment clippy warnings and one
@@ -1066,3 +1069,14 @@ custom theme `themes/aurora.toml` (spacing 1.1, custom colours/radii/font):
    content was less reliable under the inspector than keyboard activation.
 10. **Placeholder/header chrome:** popup/sidebar add a 32 px app header for
     close/title, slightly reducing popup content height.
+
+### Part E: final pass
+
+- **Fresh whole-diff review** covered Phase 5 (`settings_edit.rs`, theme parser/application, palette, horizontal tabs, integration). It found three blockers, all fixed before this commit:
+  1. `settings_edit.rs` now marks known section headers (including empty `[appearance]`/`[keys]` sections) as present, so missing keys are inserted into the existing section instead of duplicating headers and failing save; regression test added (`empty_known_sections_get_missing_keys_without_duplicating_headers`).
+  2. Horizontal tab strip no longer shrinks fixed-width tabs inside the scroll viewport (`.shrink_by(0.0)` + explicit min width, so tabs overflow and scroll); pinned tabs render their unpin and close controls instead of returning early; regression test added (`horizontal_pinned_tabs_expose_unpin_and_close_controls`).
+  3. Custom theme `spacing`, `[fonts] sans`/`mono` and `radius_window` are now applied to rendering helpers/views (page/section/card/menu/sidebar layout scale, named Rune font families, window shell radius with square override); widget regression tests added (`spacing_and_font_tokens_are_applied_to_widget_helpers`, `radius_window_is_honoured_by_radius_for`).
+- Non-blocking review items also addressed: palette scrim dismissal uses Rune modal outside-click handling; canonical chord lookup now matches hand-edited uppercase `[keys]` chords; extension shortcut reservation uses effective bindings (removed default bindings are not over-reserved); `windows.create({private:true})` in a normal window is refused instead of creating a per-tab private tab; `scene_theme_error` no longer writes into `/tmp/themes` (removed test pollution); restored `# Safety` docs for `copy_solene_str`/`convert_event`; window report view count and current index validated; popup close prefers the popup's owner view; deferred sidebar-opened checks the sidebar record and teardown flag.
+- **Final checks:** `cargo xtask check` passed; UI tests 182 passed; core tests 42 passed; engine workspace 17 passed; `cargo test -p solene-engine --features real` 6 passed; `cargo clippy -p solene-engine --features real --all-targets -- -D warnings` clean; `bridge-smoke` passed twice consecutively after one earlier run hit the known intermittent `mouse leave did not reach the page` flake (runs: fail, pass, pass, pass — final two consecutive passes logged); ASan `bridge-smoke` (`target/asan-bridge`, `ASAN_OPTIONS=detect_leaks=0`) passed with no AddressSanitizer errors; `real-smoke` smoke, `--normal`, `--private-history` (no History.db), `--drop-on-engine-thread` passed; `rune check --a11y` no issues (62 files) and `rune check --pins-only` pins agree.
+- **Screenshots:** regenerated the 36 new scene images + 3 small-window settings images after the root-radius/theme/tab fixes and reviewed the contact sheets and full-size settings/manager/popup/prompt/theme/horizontal-tab images. Live captures retained in `/tmp/opencode/`.
+- **PR:** opened against `main` (not merged) from `phase-3-5`.

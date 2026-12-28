@@ -801,7 +801,10 @@ Ladybird `839165a3e293f736395ac4268ce3c5ea1f489e99`, SDK headers under
   applied to neutral light/dark and Wavestorm; all accent/accent_text pairs
   keep >= 4.5 contrast (unit-tested). `ThemeTokens` owns `String` name/fonts
   and `spacing` (default 1.0) while preserving existing built-in colours,
-  radii and fonts exactly.
+  radii and fonts exactly. `widgets::sp` scales layout paddings/gaps/row
+  heights by `spacing`; `ui_font`/`input_font` select `Family::Named` via
+  `Family::try_intern` for custom sans/mono names; `view()` applies
+  `radius_for(t, t.radius_window)` to the window shell.
 - Settings UI (`solene://settings`, `state/settings.rs`, `view/settings.rs`):
   full scrollable Rune page with sections Appearance (mode, built-in/custom
   themes + refresh, density, accent swatches), Layout (presets Classic vs Wide

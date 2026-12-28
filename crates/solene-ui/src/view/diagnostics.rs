@@ -7,12 +7,12 @@ use crate::state::{GpuDiagnostics, State};
 use crate::theme::ThemeTokens;
 use crate::view::widgets::{ui_font, ui_text};
 
-fn page_padding(density: Density) -> f32 {
-    match density {
+fn page_padding(density: Density, spacing: f32) -> f32 {
+    (match density {
         Density::Compact => 18.0,
         Density::Normal => 28.0,
         Density::Roomy => 38.0,
-    }
+    }) * spacing
 }
 
 pub(crate) fn presentation_mode_label(
@@ -86,7 +86,7 @@ pub(crate) fn diagnostics_page(s: &State, t: &ThemeTokens, _tab: &TabState) -> E
         .w_full()
         .h_full()
         .min_h(0.0)
-        .padding(page_padding(s.config.appearance.density))
+        .padding(page_padding(s.config.appearance.density, t.spacing))
         .gap(14.0)
         .child(
             ui_text("Diagnostics", t, 24.0, 650.0, t.text)
