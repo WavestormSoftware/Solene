@@ -530,14 +530,18 @@ page at startup.
   over a hit-blocking scrim, labelled `alertdialog`, with the safe action
   autofocused and the site named; prompts are tied to their tab/view and closed
   on navigation/crash/close.
-- Popup blocker: popups need a recent user gesture on the active, visible
-  opener tab (within 5 s) or an `allow for this site` entry; otherwise
-  `AnswerPopup` is rejected and a small `popup-blocked-notice` card (with `Keep
-  blocked` and `Allow for this site`) is shown for that tab. One gesture
-  authorizes one popup; navigation clears it, and background tabs cannot use an
-  old gesture. Allowing records the origin (scheme, host and port; private
-  origins use a separate `private:` scope), opens the blocked URL in a tab, and
-  allows later popups from that origin. Notices close on navigation/tab close.
+- Popup blocker: popups need a deliberate recent user gesture on the active,
+  visible opener tab (Primary/Middle pointer press, or non-repeat unmodified
+  Enter or Space outside IME, within 1.5 s) or an `allow for this site` entry;
+  otherwise `AnswerPopup` is rejected and a small `popup-blocked-notice` card
+  (with `Keep blocked` and `Allow for this site`) is shown for that tab. One
+  gesture authorizes one popup; navigation, scroll, tab switch, visibility
+  hide, and focus loss clear it, and background tabs cannot use an old gesture.
+  Allowing records the origin (scheme, host and port; private origins use a
+  separate `private:` scope), opens the blocked URL in a tab, and allows later
+  popups from that origin. Notices close on navigation/tab close. Untrusted
+  pages and extensions cannot open `solene://` or unsafe schemes via popups,
+  context-menu links, or `windows.create`.
   Review fixes: crash cancels pending clipboard reads, view destruction detaches
   handlers before cancelling reads (and detached/no-callback views deny
   immediately), and `PopupRequest` keeps the opener's private flag so a popup
@@ -564,11 +568,14 @@ time of writing this section; committed together with this note).
 
 - **Session restore and closed tabs:** tabs (URL, title, pinned, active index)
   persist to `<data>/session.toml` through `solene-core::SessionStore` using
-  atomic temp+rename writes. Restore creates only the saved active tab's engine
-  view; background tabs are lazy and load when selected. Session saves are
-  debounced (~1 s) on tab changes and flushed on close/quit. Closing a non-private
-  tab records it on a 20-entry reopen stack (`Ctrl+Shift+T` / action). Private
-  windows neither restore nor write a session file.
+  locked atomic temp+rename writes. Damaged session/bookmark files are backed up
+  or preserved instead of silently clobbered, and concurrent bookmark stores
+  merge instead of overwriting each other. Restore creates only the saved active
+  tab's engine view; background tabs are lazy and load when selected. Debounced
+  session saves (~1 s) are coalesced onto a background `solene-session-io`
+  thread off the UI thread, and flushed synchronously on close/quit. Closing a
+  non-private tab records it on a 20-entry reopen stack (`Ctrl+Shift+T` /
+  action). Private windows neither restore nor write a session file.
 - **History and bookmarks:** `solene://history` and `solene://bookmarks` are
   native Rune pages (no engine view). History uses LibWebView `HistoryStore`
   backed by `<profile-data>/History.db` (SQLite, with FaviconStore schema
@@ -586,7 +593,11 @@ time of writing this section; committed together with this note).
   with status, progress, sizes, retry/resume flags and error. `solene://downloads`
   lists rows with progress bars, status-specific Pause/Cancel/Resume/Retry/
   Remove actions and Open/Show in folder for completed local files (only
-  absolute engine-supplied paths; `xdg-open`), filtered by private mode.
+  absolute engine-supplied paths), filtered by private mode. Opening a download
+  via `xdg-open` requires modal confirmation (`PromptKind::OpenDownload`, Cancel
+  focused) and warns on `.desktop` launchers, scripts, executables,
+  ELF/`#!`/`MZ`/`[Desktop Entry]` headers, executable bits, symlinks, double
+  extensions, bidi RLO spoofing, and space-padded filenames.
   Downloads start from links/context menu or `DownloadUrl`; path confirmation
   uses a modal prompt (`Save download as`, safe Cancel, validated absolute
   path) when the host is not headless. Smoke/test mode saves downloads to a
@@ -632,31 +643,33 @@ time of writing this section; committed together with this note).
   `SOLENE_OTHER_BROWSER`/`BROWSER`, then common browsers, then `xdg-open`,
   passing the URL as a literal argument (no shell).
 - **Private windows:** `--private` (and the `window.private` action, which
-  spawns the current executable with tooling/URL flags stripped and `--private`
-  added) starts a separate process with an ephemeral LibWebView profile under
-  `/tmp/solene-private-<pid>-<nanos>` and an ephemeral Solene data directory
-  (`session`, bookmarks, downloads). Engine views use LibWebView's private
-  browsing session. Bookmarks toggling/import and session saves are disabled;
-  page downloads stay private-session. Private mode calls Rune's
-  `orderly_exit()` so post-run cleanup executes before Rune's default fast exit;
-  a graceful close removes both temporary directories and leaves the configured
-  XDG data/config directories untouched (verified live with mock and real
-  engines).
-- **GPU frames (dma-buf):** Bridge API v5 adds `ConfigurePresentationGpu` and
-  `SetViewCpuFrames`; `BridgeApplication` probes LibGfx's default Vulkan device
-  identity so the Compositor picks the same discrete GPU, and forwards Rune's
-  render node (`/dev/dri/renderD*` major:minor) and `import_formats()` DRM
-  modifiers. `BridgeView` sets `presents_from_cpu_memory(false)` once enabled
-  and overrides `release_backing_store` to defer release until the host's frame
-  acknowledgement. The UI converts `SOLENE_FRAME_KIND_DMABUF` frames via
-  `DmabufBuffer::from_planes` + `GpuFrame::from_dmabuf`, keeps the frame alive
-  until Rune's `on_release` callback wakes the UI, and sends `ReleaseFrame`
-  then. Dma-buf events clamp to the painted viewport rect like CPU frames (so a
-  larger over-allocated backing store cannot crop/scale the page). Any
-  conversion/push error, or `NativeSurface::last_error()`, switches
-  the affected view to CPU frames (`SetViewCpuFrames use_cpu=true`) without a
-  restart; diagnostics offers Retry GPU frames and Use CPU frames for live
-  fallback/retry. Frame delivery accepts scale factors above 2× (clamp 1–4×).
+  spawns the current executable with tooling/URL flags stripped, `--profile-dir`
+  preserved, and `--private` added) starts a separate process with an ephemeral
+  LibWebView profile under `/tmp/solene-private-<pid>-<nanos>` and an ephemeral
+  Solene data directory (`/tmp/solene-private-data-<pid>-<nanos>`), both created
+  mode `0700` with an advisory lockfile (`.solene-live.lock`). The toolbar shows
+  a `Private` badge pill, remote search suggestions are force-disabled even if
+  enabled in config, and engine views use LibWebView's private browsing session.
+  Bookmarks toggling/import and session saves are disabled; page downloads stay
+  private-session. Private mode calls Rune's `orderly_exit()` so post-run
+  cleanup removes both temporary directories on clean quit, and startup scans
+  and removes stale private temp directories left by crashed (`SIGKILL`) private
+  windows via non-blocking `try_lock()` without touching any still-running
+  private window.
+- **GPU frames (dma-buf):** Bridge API v8 passes initial GPU presentation config
+  (`presentation_gpu_enabled`, render node major:minor, `DRM_FORMAT_ARGB8888`
+  modifiers) in `solene_bridge_options` via `DeferredRealEngine` before
+  `ladybird-gpu` spawns, eliminating the startup modifier race.
+  `solene_dmabuf_frame` reports both full allocated `width`/`height` (matching
+  plane pitches and DRM modifier) and `painted_width`/`painted_height`; the UI
+  imports the full buffer via `DmabufBuffer::from_planes` +
+  `VideoFrame::builder_from_gpu(...).crop_insets(...)` + `on_release(...)` and
+  pushes via `surface.push_video_frame`, sending `ReleaseFrame` exactly once
+  after the GPU finishes reading (including on close, tab switch, crash,
+  coalescing, and fallback). Any conversion/push error or
+  `NativeSurface::last_error()` switches the affected view to CPU frames
+  (`SetViewCpuFrames use_cpu=true`) without a restart; diagnostics offers Retry
+  GPU frames and Use CPU frames. Frame delivery accepts scale factors 1–4×.
 - **Diagnostics:** `solene://diagnostics` shows presentation mode (GPU dma-buf /
   CPU / fallback), GPU configuration, render node, modifier count, dma-buf vs
   CPU frame counts, last import error, fallback view list, engine capabilities,
@@ -738,12 +751,12 @@ time of writing this section; committed together with this note).
   the diagnostics CPU switch; a real GPU import failure was not induced on this
   machine (AMD RADV imported successfully). If Vulkan probing or modifier/device
   matching fails, views stay on CPU frames automatically.
-- Private cleanup runs on graceful quit/close (enforced with `orderly_exit`);
-  an unclean kill (`SIGKILL`/crash) can leave the populated private profile/data
-  under `/tmp/solene-private-*` until the OS temp cleaner runs. Both temporary
-  directories are created atomically with mode 0700, so other local users
-  cannot read them, and graceful quit removes them. Real engine SIGTERM path is
-  covered by normal-mode smoke plus the real private graceful quit check.
+- Private cleanup runs on graceful quit/close (enforced with `orderly_exit`),
+  and startup automatically removes stale `/tmp/solene-private-*` /
+  `/tmp/solene-private-data-*` directories left behind by crashed (`SIGKILL`)
+  private windows via non-blocking `.solene-live.lock` checks without touching
+  still-running private windows. Both temporary directories are created
+  atomically with mode `0700`.
 - Session restore stores one window's tabs; multi-window session persistence is
   deferred to phase 5. Closed-tab history keeps URLs/titles/pinned only.
 
@@ -824,19 +837,18 @@ palette/horizontal-tab additions in Part D).
   command chords from the state JSON are dispatched (case-insensitive chord
   normalization) while browser shortcuts win. Verified live with Bitwarden
   (`Alt+Shift+U` opened its side panel).
-- **Private windows and extensions:** `--private` copies the main profile's
-  extension metadata/storage/Settings and installed packages into the 0700
-  ephemeral profile, rewriting ExtensionUUIDs.json source-profile package paths
-  to the ephemeral copy so Ladybird's ID-to-package-path binding stays valid;
-  nothing is written to the main profile and cleanup removes all temp dirs on
-  graceful quit. Extensions are loaded but do not run
-  in private views by default (`privateBrowsingAllowed=false` hides toolbar/
-  shortcuts). After enabling the manager's “Allow in private windows” toggle
-  for uBlock Origin, the private window showed its toolbar button and blocked
-  12 requests on The Verge; default-off private test showed no toolbar action
-  and the manager listed uBlock as loaded/unchecked. Private history remains
-  memory-only (`SOLENE_BRIDGE_FLAG_PRIVATE_PROFILE`), with a real-smoke
-  regression check (`--private-history`) and unit test.
+- **Private windows and extensions:** `--private` parses the main profile's
+  `InstalledExtensions.json` and copies only enabled, non-removed extensions
+  with `privateBrowsingAllowed: true` (plus filtered metadata and rewritten
+  `ExtensionUUIDs.json` paths) into the `0700` ephemeral profile. It never
+  copies extension `Storage/` databases or full `Settings.json` (carrying only
+  `extensions.allow_unsigned` when an allowed unsigned extension requires it).
+  Nothing is written to the main profile, graceful quit removes temp dirs, and
+  startup cleans up any leftover dirs from crashed private windows via
+  `.solene-live.lock`. Because private windows run in a separate process without
+  copying `Storage/`, private extensions start with clean ephemeral
+  `browser.storage`. Private history remains memory-only
+  (`SOLENE_BRIDGE_FLAG_PRIVATE_PROFILE`).
 - **GPU fallback bug fixed while verifying Phase 4:** a `NativeSurface` error
   was never cleared by `clear()`, so the error loop wiped every fresh CPU frame
   after a GPU import failure (static pages/popups stayed blank). The UI now
@@ -887,9 +899,6 @@ window probe, and an optional-permission probe.
 
 #### Known problems / limitations (Phase 4)
 
-- Icons are not drawn from extension RGBA: toolbar/manager use the puzzle
-  glyph plus title/badge (state exposes `has_icon`/icon serial but no bitmap
-  transfer). Many extensions still look identifiable by title/badge.
 - Support is preliminary: MV3 extensions whose only background is a service
   worker are refused by Ladybird; some installed extensions may still
   misbehave. Test set uses Firefox builds / MV2 where needed.
@@ -897,18 +906,15 @@ window probe, and an optional-permission probe.
   developer setting is enabled; setting can be toggled in the manager (warning
   shown). Signed AMO XPIs are the normal path.
 - Single-window model: extension `windows.create` opens tabs in the existing
-  window; `windows.update` bounds/state is acknowledged only; `windows.remove`
-  is refused with a clear error. A window report uses key `1`.
-- Popup/sidebar rendering has an app-added thin header with title/close; content
-  area is panel height minus 32 px. Popup input works (keyboard focused/forwarded;
-  live typing/Tab/Enter verified); synthetic mouse click on popup content was
-  less reliable in the inspector harness than keyboard activation.
-- Extension context menus (`ExtensionMenus`) and native messaging are not wired
-  to Solene menus. Extension icons decode is unused.
+  window (and rejects `solene://` / unsafe schemes); `windows.update`
+  bounds/state is acknowledged only; `windows.remove` is refused with a clear
+  error. A window report uses key `1`.
+- Native messaging is not wired.
 - Options pages open in a new tab each time (no dedupe/show-existing focus).
-- Private windows use a copied ephemeral profile; toggling private allowed
-  inside a private window changes only that ephemeral copy (main profile toggle
-  persists for future private windows). README/Status notes the ephemeral copy.
+- Private windows run in a separate process with filtered `.xpi` copies and
+  never copy `Storage/`; extensions allowed in private windows therefore start
+  with fresh ephemeral `browser.storage`, and toggling private allowed inside a
+  private window affects only that ephemeral copy.
 - Test-fixture paths under `/tmp` and AMO downloads are not committed;
   re-download/build for repeated test runs.
 
@@ -921,13 +927,15 @@ D-Config was already in the Part C commit alongside its side-by-side work).
 #### What works
 
 - **Config editing (`~/.config/solene/solene.toml`):** `ConfigStore::save_config`
-  writes atomically and keeps in-memory store metadata in sync; strict config
-  parse reports line-numbered errors and keeps the last good config on reload.
-  `update_config_text` updates known keys in place while preserving full-line
-  and trailing comments, ordering, blank lines and multi-line arrays; missing
-  sections/keys are appended; `[keys]` bindings add/update/remove cleanly;
-  strings/arrays/enums/bools/ints round-trip through TOML. Settings edits save
-  live through this path.
+  writes atomically and keeps in-memory store metadata in sync; lenient config
+  parsing (`parse_config_lenient`) tolerates and preserves unknown keys,
+  unknown sections, and comments, reports line-numbered errors for invalid
+  values, and applies all other valid settings while retaining last-good/default
+  values only for the invalid field. `update_config_text` updates known keys in
+  place while preserving full-line and trailing comments, ordering, blank lines
+  and multi-line arrays; missing sections/keys are appended; `[keys]` bindings
+  add/update/remove cleanly; strings/arrays/enums/bools/ints round-trip through
+  TOML. Settings edits save live through this path.
 - **Full Settings page (`solene://settings`):** scrollable native Rune page in
   all three themes with Appearance (mode, built-in/custom themes + refresh,
   density, five accent palettes with swatches), Layout (Classic/Wide presets,
@@ -985,13 +993,11 @@ custom theme `themes/aurora.toml` (spacing 1.1, custom colours/radii/font):
   wavestorm; tree showed `tab-bar` and no `sidebar`; quit/relaunch still showed
   horizontal tab strip, Wavestorm, and Settings page. Comments (top file,
   inline `# keep mode comment`, `# keep bangs comment`) survived edits.
-- **Bad config value:** editing `tabs = "diagonal"` live produced
-  `config-banner` “Settings error — line 3: invalid layout.tabs value
-  `diagonal`; expected one of: `vertical`, `horizontal`. Keeping the last good
-  settings.” while horizontal `tab-bar` stayed active; fixing the file removed
-  the banner. (Unknown top-level sections are treated as invalid config with a
-  line error and keep the last good config; Settings refuses to overwrite an
-  invalid on-disk file.)
+- **Bad config value:** editing `tabs = "diagonal"` live produces
+  `config-banner` with the line-numbered error while keeping the last good value
+  for `layout.tabs` and still applying any other valid fields; unknown keys and
+  unknown sections are tolerated and preserved (Settings refuses to overwrite
+  an invalid on-disk file). Fixing the file removes the banner.
 - **Theme folder live reload:** selecting `aurora` saved `theme = "aurora"`
   and rendered warm background/green accent/spacing 1.10; editing the theme file
   to purple accent live-reloaded accent_soft pixels to `(233,221,251)` without
@@ -1021,62 +1027,178 @@ custom theme `themes/aurora.toml` (spacing 1.1, custom colours/radii/font):
   install/manage/restart/popup/sidebar probes passed; ASan `bridge-smoke`
   (`ASAN_OPTIONS=detect_leaks=0`, clang++ 23 `-fsanitize=address`, built in
   `target/asan-bridge`) passed with no AddressSanitizer errors.
-- Live real-window checks (Wayland/X11, AMD RX 7900 XTX) covered uBlock,
-  Bitwarden, Dark Reader, working MV3, refused MV3, permission probe, private
-  windows, layout/theme/config gates. GPU diagnostics on this environment
-  reported `VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT` on first
-  import; automatic CPU fallback now recovers and renders pages/popups
-  (verified live; regression test added). Diagnostics still shows last import
-  error and Retry GPU.
+- Live real-window checks (Wayland/X11, AMD RX 7900 XTX) on `phase-3-5`
+  initially hit `VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT` on
+  dma-buf import (falling back to CPU); this root cause was fixed on
+  `review-3-5` (`7246ef8`) and GPU presentation now stays active across resizes
+  at 1×/1.5×/2× and throughout the 1-hour soak (see Senior review below).
 - **Screenshots:** 36 new scene images (12 scenes × 3 themes) plus 3 settings
   small-window (720×480) images in `target/ui-check/`, plus live captures in
   `/tmp/opencode/` for uBlock news/popup, Bitwarden popup/sidebar, Dark Reader
   popup, install/permission prompts, private window, custom theme and Wide
   layout.
 
-#### Known problems / limitations (Phase 5 / overall, ordered by daily impact)
+#### Known problems / limitations (overall, ordered by daily impact)
 
 1. **MV3 service-worker-only extensions are refused** by the engine; many
    Chrome extensions cannot install. Firefox MV2/MV3 builds are more likely to
    work. Shown clearly in install refusal notice and manager limits.
-2. **Preliminary extension support / icon gaps:** some installed extensions
-   may misbehave; toolbar icons are not rendered from extension RGBA (badge/
-   title shown instead); extension context menus/native messaging not wired.
+2. **Preliminary extension support:** some installed extensions may still
+   misbehave, and native messaging is not wired. (Toolbar/manager RGBA icons,
+   headerless popups, and `ExtensionMenus` right-click context menu items are
+   wired and verified live.)
 3. **Single window only:** extension `windows.create` opens tabs in the one
    window, `windows.update` bounds ignored, `windows.remove` refused; session
    persistence stores one window; multi-window deferred.
 4. **Custom theme dark flag:** tokens render dark when `dark = true`, but Rune's
    requested window color scheme follows `appearance.mode`/Wavestorm only;
    titlebar/widget tint can stay light until the scheme helper is extended.
-5. **Unknown config keys/sections** are rejected by the strict parser (line
-   error and last-good config retained) rather than passed through; the
-   comment-preserving writer itself can keep unknown entries only when editing
-   a valid parsed config.
-6. **AMO “Add to Solene” not implemented** (Mozilla terms/trademarks and no AMO
+5. **AMO “Add to Solene” not implemented** (Mozilla terms/trademarks and no AMO
    integration); file install only. No Chrome Web Store compatibility claim.
-7. **Private windows copy extension packages/metadata/storage into the ephemeral
-   profile** and rewrite package path bindings for that copy; if the main
-   profile removes/changes an extension while a private window is open, that
-   window keeps its own copy. Copying large extensions (e.g. Bitwarden) adds a
-   small startup delay to private windows. Private profile cleanup on SIGKILL
-   still relies on OS temp cleanup (graceful quit removes dirs, verified).
-8. **GPU import on this environment can fail with a Vulkan format-modifier
-   error**; automatic CPU fallback works (fixed error-clear bug) and Retry GPU
-   re-enables attempts, but GPU presentation was not re-verified on this run
-   after the Vulkan error appeared (Part B earlier verified GPU presentation).
-9. **Command palette** omits `window.new` (unimplemented) and does not list
-   extension commands; it uses browser actions only. Mouse click on popup
-   content was less reliable under the inspector than keyboard activation.
-10. **Placeholder/header chrome:** popup/sidebar add a 32 px app header for
-    close/title, slightly reducing popup content height.
+6. **Private window extensions start with fresh ephemeral storage:** `--private`
+   copies only `privateBrowsingAllowed: true` `.xpi` packages and filtered
+   metadata (never `Storage/` or full `Settings.json`), so extensions in private
+   windows do not read normal-mode storage/settings and do not persist changes.
+7. **Command palette** omits `window.new` (unimplemented) and does not list
+   extension commands; it uses browser actions only.
+8. **Iframe prompt attribution caveat:** LibWebView clipboard/popup callbacks
+   do not supply the requesting iframe's origin, so prompts attribute them to
+   the top-level site (HTTP auth subresource prompts do warn about embedded
+   frames).
 
-### Part E: final pass
+### Part E: final pass on `phase-3-5` (historical; superseded by `review-3-5` below)
 
-- **Fresh whole-diff review** covered Phase 5 (`settings_edit.rs`, theme parser/application, palette, horizontal tabs, integration). It found three blockers, all fixed before this commit:
-  1. `settings_edit.rs` now marks known section headers (including empty `[appearance]`/`[keys]` sections) as present, so missing keys are inserted into the existing section instead of duplicating headers and failing save; regression test added (`empty_known_sections_get_missing_keys_without_duplicating_headers`).
-  2. Horizontal tab strip no longer shrinks fixed-width tabs inside the scroll viewport (`.shrink_by(0.0)` + explicit min width, so tabs overflow and scroll); pinned tabs render their unpin and close controls instead of returning early; regression test added (`horizontal_pinned_tabs_expose_unpin_and_close_controls`).
-  3. Custom theme `spacing`, `[fonts] sans`/`mono` and `radius_window` are now applied to rendering helpers/views (page/section/card/menu/sidebar layout scale, named Rune font families, window shell radius with square override); widget regression tests added (`spacing_and_font_tokens_are_applied_to_widget_helpers`, `radius_window_is_honoured_by_radius_for`).
-- Non-blocking review items also addressed: palette scrim dismissal uses Rune modal outside-click handling; canonical chord lookup now matches hand-edited uppercase `[keys]` chords; extension shortcut reservation uses effective bindings (removed default bindings are not over-reserved); `windows.create({private:true})` in a normal window is refused instead of creating a per-tab private tab; `scene_theme_error` no longer writes into `/tmp/themes` (removed test pollution); restored `# Safety` docs for `copy_solene_str`/`convert_event`; window report view count and current index validated; popup close prefers the popup's owner view; deferred sidebar-opened checks the sidebar record and teardown flag.
-- **Final checks:** `cargo xtask check` passed; UI tests 182 passed; core tests 42 passed; engine workspace 17 passed; `cargo test -p solene-engine --features real` 6 passed; `cargo clippy -p solene-engine --features real --all-targets -- -D warnings` clean; `bridge-smoke` passed twice consecutively after one earlier run hit the known intermittent `mouse leave did not reach the page` flake (runs: fail, pass, pass, pass — final two consecutive passes logged); ASan `bridge-smoke` (`target/asan-bridge`, `ASAN_OPTIONS=detect_leaks=0`) passed with no AddressSanitizer errors; `real-smoke` smoke, `--normal`, `--private-history` (no History.db), `--drop-on-engine-thread` passed; `rune check --a11y` no issues (62 files) and `rune check --pins-only` pins agree.
-- **Screenshots:** regenerated the 36 new scene images + 3 small-window settings images after the root-radius/theme/tab fixes and reviewed the contact sheets and full-size settings/manager/popup/prompt/theme/horizontal-tab images. Live captures retained in `/tmp/opencode/`.
-- **PR:** opened against `main` (not merged) from `phase-3-5`.
+- Prior whole-diff pass on `phase-3-5` fixed empty known section insertion in
+  `settings_edit.rs`, horizontal tab strip scrolling/pinned controls, custom
+  theme `spacing`/`fonts`/`radius_window`, and opened PR #1 into `main`.
+
+## Senior review (`review-3-5`, 28 Dec 2026)
+
+Branched `review-3-5` from `phase-3-5` (`9621a9f`) and audited all ~42,000 added
+lines across Phases 3–5, verifying every lead and running live real-engine
+checks, fault-injection mutations, stress tests, and a 1-hour automated browsing
+soak test. `engine/` remains completely untouched (prebuilt SDK only).
+
+### Verified fixes landed on `review-3-5`
+
+1. **GPU DMA-BUF import & modifier startup race (`7246ef8`):** Bridge API v8
+   passes both full allocated buffer dimensions (`width`/`height`) and
+   `painted_width`/`painted_height` in `solene_dmabuf_frame`, filters Rune's
+   `import_formats()` to `DRM_FORMAT_ARGB8888`, passes initial GPU config in
+   `solene_bridge_options` via `DeferredRealEngine` before `ladybird-gpu`
+   starts, and imports at full allocated size via
+   `VideoFrame::builder_from_gpu(...).crop_insets(...)` + `on_release(...)`.
+   Live-verified across 4 resizes (`1100×700 → 900×600 → 1240×780 → 960×640`)
+   at scales **1×, 1.5×, and 2×**: all stayed 100%
+   `GPU presentation (dma-buf frames)` with 0 CPU frames and 0 Vulkan errors.
+2. **Frame buffer lifetime & release synchronization (`3606b6e`):** Fixed 6
+   lifetime/release edge cases across view close, tab switch, renderer crash,
+   event coalescing, and CPU fallback so every emitted frame is released once
+   only after GPU reads complete.
+3. **Private window extension isolation & crashed cleanup (`28574d8`):** Parses
+   `InstalledExtensions.json`, copies only `enabled && !removed &&
+   privateBrowsingAllowed` `.xpi` files, never copies `Storage/` or full
+   `Settings.json`, preserves `--profile-dir` on `window.private`, fixes
+   `view_is_private` for `view_id == 0`, and cleans up crashed
+   `/tmp/solene-private-*` / `/tmp/solene-private-data-*` directories at next
+   startup via `.solene-live.lock` (`File::try_lock`) without touching live
+   private windows.
+4. **`bridge-smoke` mouse-leave flake (`417fded`):** Suppressed bootstrap
+   `about:blank` backing-store frames in `BridgeView` before navigation commits,
+   and waited for `#target` (`#ddd`) paint plus `MouseMove` delivery before
+   sending `MouseLeave` in `bridge/test/bridge_smoke.cpp` (eliminating the
+   Compositor-vs-Hub two-socket ordering race). Verified **30/30 consecutive
+   passes** (down from 4/30 failures in baseline).
+5. **Lenient config parser (`29d0e5c`):** Replaced `#[serde(deny_unknown_fields)]`
+   with `parse_config_lenient` so unknown keys, unknown sections, and comments
+   are tolerated and preserved, and one invalid field keeps only its own
+   last-good/default value (with line-numbered error) while all other valid
+   settings apply.
+6. **Download open confirmation (`3340a3e`):** Added modal
+   `PromptKind::OpenDownload` (Cancel focused) before spawning `xdg-open`,
+   flagging `.desktop` files, scripts, executables, ELF/`#!`/`MZ`/`[Desktop
+   Entry]` magic bytes, executable bits, symlinks, double extensions, bidi RLO
+   spoofing, and space-padded names.
+7. **Popup user-gesture hardening (`e7fd407`):** Restricted popup activation to
+   Primary/Middle clicks and non-repeat unmodified Enter or Space outside IME
+   within a **1.5 s** window, cleared on focus loss, visibility hide, scroll,
+   tab switch, and navigation.
+8. **Extension popup chrome, real icons, and context menus (`0e915b0`):**
+   Removed the extra 32 px popup header (closes on Escape/scrim), wired real
+   RGBA extension icons (`ExtensionToolbarIcons` / `icon_rgba`) into toolbar and
+   manager cards, wired `ExtensionMenus` items into right-click context menus
+   (API v8), fixed duplicate sibling keys in `view/extensions.rs`, and fixed
+   `Options` button navigation from `solene://extensions`. Live-verified with a
+   real `.xpi` (32×32 icon, headerless popup, options page, context menu click
+   setting badge `OK`).
+9. **Security, privacy, data loss, bridge, performance, polish, dead code:**
+   - Blocked untrusted pages and extensions from opening `solene://` or unsafe
+     schemes (`cfa7ab0`).
+   - Hardened prompt site formatting against lookalikes/bidi/long hostnames and
+     capped theme/bookmark file reads (`fd09e11`).
+   - Disabled remote search suggestions in private windows and stopped sending
+     URL-like inputs to remote search suggestion endpoints (`44e808c`).
+   - Locked concurrent bookmark/session writes and preserved damaged files with
+     `.corrupt` backups instead of silently clobbering (`fe62893`).
+   - Fixed bridge view teardown re-entrancy, owner popup/sidebar cleanup, and
+     shutdown ordering (`5e28da5`).
+   - Offloaded debounced session writes onto a background `solene-session-io`
+     thread (`622d6f6`).
+   - Added toolbar `Private` badge pill, omitted hardcoded mock `RECENTS` on the
+     real engine, preserved Settings themes-folder path casing verbatim under
+     Wavestorm, and added Settings selected-item sunset gradient (`086e943`).
+   - Removed all 36 `allow(dead_code)` / `allow(unused_imports)` suppressions
+     and deleted dead fields/methods (`2126ef0`).
+
+### Verified checks and measurements (`review-3-5`)
+
+- `cargo xtask check`: **pass** (fmt, clippy `-D warnings`, boundary,
+  forbidden-name, notice checks; 9 `solene` + 46 `solene-core` + 17 mock +
+  195 `solene-ui` + 30 `xtask` = **297 tests, 0 failures**).
+- Real-engine tests & clippy: `cargo test -p solene-engine --features real
+  --lib` (**6/6 pass**, API v8 ABI layout assertions), `cargo test -p solene
+  --features real` (**9/9 pass**), `cargo clippy -p solene-engine --features
+  real --all-targets -- -D warnings` (**clean**), `cargo clippy -p solene
+  --features real --all-targets -- -D warnings` (**clean**).
+- `rune check --a11y`: **no issues found (62 files checked)**; `rune check
+  --pins-only`: **Rune pins agree**.
+- `bridge-smoke`: **30/30 consecutive passes** (0 failures); ASan
+  `bridge-smoke` (`ASAN_OPTIONS=detect_leaks=0 ./target/asan-bridge/bridge-smoke`,
+  API 8): **pass**, 0 AddressSanitizer errors.
+- `real-smoke`: all 4 modes (**default, `--normal`, `--private-history`,
+  `--drop-on-engine-thread`**) **pass** with 0 leftover `ladybird-*` processes.
+- Visual UI check (`solene-ui-check`): rendered and visually inspected Settings,
+  headerless extension popup, and Private window badge across Neutral Light,
+  Neutral Dark, and Wavestorm at 1280×800 @2×.
+- Fault-injection test audit: 5/5 targeted mutations (disabling `solene://`
+  popup guard, widening popup gesture window to 5 s, breaking DMA-BUF
+  `crop_insets`, skipping `.corrupt` session backup, leaking `Storage/` into
+  private profile) were caught immediately by unit tests.
+- Live real-browser stress suite (isolated temp profiles, real engine):
+  - **20 tabs + restart:** 20/20 tabs loaded simultaneously, GPU presentation
+    (`dma-buf frames`) active in `solene://diagnostics`, clean `SIGTERM` exit
+    with 0 leftover helpers, and 20/20 tabs restored on restart.
+  - **Helper kills:** `SIGKILL` of `ladybird-render` displayed crash UI without
+    crashing Solene and `Ctrl+R` recovered the tab; `SIGKILL` of `ladybird-gpu`
+    kept Solene alive and navigable to a new page.
+  - **Private window isolation & crash cleanup:** clean exit removed both `0700`
+    temp dirs with 0 normal profile writes (`session.toml`, `History.db`
+    absent); `SIGKILL` of one private window while a second private window ran
+    caused the next startup to delete the crashed dirs while preserving the live
+    private window's dirs.
+- **1-hour automated browsing soak test** (real `solene` binary, isolated temp
+  profile, continuous local HTTP articles/redirects/canvas/SVG/scroll/find/tab
+  open-close/history/diagnostics):
+  - **Duration:** `60.06 min` (`1,464` cycles, **`2,165` navigations**,
+    **`491` tabs opened / `488` closed**, `0` errors).
+  - **Memory (RSS):** `solene` `234.0 MiB` (0m) → `252.0 MiB` (30m) →
+    **`233.9 MiB`** (60m, peak `256.3 MiB`); 6-process tree `589.6 MiB` (0m) →
+    `627.0 MiB` (30m) → **`608.0 MiB`** (60m, peak `629.2 MiB`). No memory leak.
+  - **Open FDs:** `solene` `134` → `129` → **`123`** (peak `134`);
+    `ladybird-gpu` `43` → `38` → **`37`**; `ladybird-render` `47` → `45` →
+    **`45`**; `ladybird-net` bounded sawtooth `86–267` (periodic pool cleanup,
+    ending at `86`); total tree FDs `315` → `479` → **`291`** (peak `481`). No
+    FD leak.
+  - **GPU mode & exit:** `GPU presentation (dma-buf frames)` active for the full
+    hour (`cpu_fallback: false`), clean `SIGTERM` exit (`code 0`), **0 leftover
+    `ladybird-*` processes**.
