@@ -98,6 +98,7 @@ void BridgeView::install_callbacks()
         m_engine.remove_pending_dialogs_for_view(m_bridge_id);
         m_engine.cancel_clipboard_reads_for_view(m_bridge_id);
         m_engine.remove_pending_prompts_for_view(m_bridge_id);
+        m_engine.clear_view_frame_accounting(m_bridge_id);
         m_suppressed_dialogs.clear();
         m_suppressed_clipboard_text.clear();
         m_last_cursor.clear();

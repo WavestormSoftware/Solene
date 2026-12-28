@@ -413,12 +413,16 @@ impl State {
         self.view_cursors
             .retain(|view_id, _| current.contains(view_id));
         self.view_ime.retain(|view_id, _| current.contains(view_id));
+        self.surfaces.retain(|view_id, _| current.contains(view_id));
 
         for view_id in views {
             let want_visible = self.window_visible && active_view == Some(view_id);
             let previous_visible = self.view_visible.get(&view_id).copied();
             let visibility_changed = previous_visible != Some(want_visible);
             if visibility_changed {
+                if !want_visible && let Some(surface) = self.surfaces.get(&view_id) {
+                    surface.clear();
+                }
                 self.send_set_visible(view_id, want_visible);
                 self.view_visible.insert(view_id, want_visible);
             }
@@ -695,6 +699,8 @@ impl State {
                 {
                     self.find_zoom.context_menu = None;
                 }
+                self.surfaces.remove(&view_id);
+                self.gpu.fallback_views.remove(&view_id);
                 self.find_zoom.zoom_by_view.remove(&view_id);
                 self.view_ime.remove(&view_id);
                 self.view_cursors.remove(&view_id);
@@ -962,7 +968,11 @@ impl State {
                         }
                     }
                     EngineEvent::ViewClosed { view_id } | EngineEvent::Crashed { view_id, .. } => {
-                        seen_later_frame.remove(view_id);
+                        // Earlier frames in the same batch belong to a view that
+                        // closed or crashed later in the batch; mark them
+                        // superseded so they are released immediately without
+                        // uploading to Rune.
+                        seen_later_frame.insert(*view_id);
                     }
                     _ => {}
                 }

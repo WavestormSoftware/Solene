@@ -623,3 +623,63 @@ fn surface_error_fallback_clears_error_once_and_keeps_later_cpu_frames() {
     let surface = state.surfaces.get(&ViewId::new(23)).expect("surface");
     assert!(surface.latest().is_some());
 }
+
+#[test]
+fn crash_tab_switch_and_batch_close_release_frames_and_clear_surfaces() {
+    // 1. Crashing a view removes its surface and clears fallback state.
+    let (mut state, commands, events) = state_with_active_view(ViewId::new(40), true);
+    state.gpu.enabled = true;
+    state.gpu.fallback_views.insert(ViewId::new(40));
+    queue(&events, frame_event(ViewId::new(40), 1, 5));
+    assert!(state.drain_engine());
+    assert!(state.surfaces.contains_key(&ViewId::new(40)));
+    let _ = take_commands(&commands);
+
+    queue(
+        &events,
+        EngineEvent::Crashed {
+            view_id: ViewId::new(40),
+            reason: "boom".to_string(),
+        },
+    );
+    assert!(state.drain_engine());
+    assert!(!state.surfaces.contains_key(&ViewId::new(40)));
+    assert!(!state.gpu.fallback_views.contains(&ViewId::new(40)));
+
+    // 2. Switching away from a tab clears its held frame immediately.
+    let (mut state, commands, events) = state_with_active_view(ViewId::new(41), true);
+    queue(&events, frame_event(ViewId::new(41), 10, 7));
+    assert!(state.drain_engine());
+    assert!(
+        state
+            .surfaces
+            .get(&ViewId::new(41))
+            .and_then(|s| s.latest())
+            .is_some()
+    );
+    let second = state.browser.new_tab("https://two.example/", "Two");
+    state.browser.set_view(second, Some(ViewId::new(42)));
+    state.select_tab(second);
+    assert!(
+        state
+            .surfaces
+            .get(&ViewId::new(41))
+            .and_then(|s| s.latest())
+            .is_none(),
+        "hiding a tab must clear its held surface frame"
+    );
+    let _ = take_commands(&commands);
+
+    // 3. A FrameReady followed by ViewClosed in the same batch skips upload and
+    //    still releases the frame once.
+    queue(&events, frame_event(ViewId::new(42), 20, 8));
+    queue(&events, EngineEvent::ViewClosed { view_id: ViewId::new(42) });
+    assert!(state.drain_engine());
+    assert!(!state.surfaces.contains_key(&ViewId::new(42)));
+    let sent = take_commands(&commands);
+    assert!(sent.iter().any(|cmd| matches!(
+        cmd,
+        EngineCommand::ReleaseFrame { view_id, frame_id, .. }
+            if *view_id == ViewId::new(42) && *frame_id == FrameId::new(20)
+    )));
+}

@@ -121,6 +121,10 @@ impl State {
                 self.page_pointer_view = None;
             }
             self.send_extension_window_report_before_close_tab(id);
+            // Drop any presented frame/surface before asking the engine to close
+            // the view so GPU backing-store release runs cleanly first.
+            self.surfaces.remove(&view_id);
+            self.gpu.fallback_views.remove(&view_id);
             let request_id = self.next_request();
             self.send_tracked(
                 request_id,
@@ -131,7 +135,6 @@ impl State {
                     view_id,
                 },
             );
-            self.surfaces.remove(&view_id);
             self.view_visible.remove(&view_id);
             self.view_focus.remove(&view_id);
             self.view_viewports.remove(&view_id);
@@ -268,6 +271,8 @@ impl State {
                     self.page_pointer_view = None;
                 }
                 self.send_extension_window_report_before_close_view(view_id);
+                self.surfaces.remove(&view_id);
+                self.gpu.fallback_views.remove(&view_id);
                 let request_id = self.next_request();
                 self.send_tracked(
                     request_id,
@@ -278,7 +283,6 @@ impl State {
                         view_id,
                     },
                 );
-                self.surfaces.remove(&view_id);
                 self.view_visible.remove(&view_id);
                 self.view_focus.remove(&view_id);
                 self.view_viewports.remove(&view_id);

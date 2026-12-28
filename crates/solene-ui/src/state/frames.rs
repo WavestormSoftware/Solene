@@ -234,7 +234,8 @@ impl State {
             FrameData::DmaBuf(dmabuf) => {
                 self.gpu.frames_dmabuf += 1;
                 let mut release_immediately = true;
-                if !superseded && allowed {
+                let in_cpu_fallback = self.gpu.fallback_views.contains(&view_id);
+                if !superseded && allowed && !in_cpu_fallback {
                     match Self::convert_dmabuf_frame(dmabuf) {
                         Ok(gpu_frame) => {
                             let gpu_frame =
@@ -373,9 +374,7 @@ impl State {
                     changed = true;
                 }
                 if let Some(surface) = self.surfaces.get(&view_id) {
-                    if newly_fallback {
-                        surface.clear();
-                    }
+                    surface.clear();
                     // `clear()` does not reset `last_error`; without this the
                     // error loop would clear every fresh CPU frame forever.
                     surface.set_error(None);
@@ -402,7 +401,12 @@ impl State {
         if !self.gpu.enabled {
             return false;
         }
-        let views = self.views_in_tabs();
+        let mut views = self.views_in_tabs();
+        for view_id in self.extensions.aux_view_ids() {
+            if !views.contains(&view_id) {
+                views.push(view_id);
+            }
+        }
         let mut changed = false;
         for view_id in views {
             if self.gpu.fallback_views.insert(view_id) {
@@ -422,7 +426,12 @@ impl State {
         if !self.gpu.enabled {
             return false;
         }
-        let views = self.views_in_tabs();
+        let mut views = self.views_in_tabs();
+        for view_id in self.extensions.aux_view_ids() {
+            if !views.contains(&view_id) {
+                views.push(view_id);
+            }
+        }
         let was_fallback = !self.gpu.fallback_views.is_empty();
         self.gpu.fallback_views.clear();
         self.gpu.last_error = None;

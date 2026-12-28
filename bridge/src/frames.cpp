@@ -70,6 +70,17 @@ void BridgeEngine::defer_or_release_backing_store(BridgeView& view, i32 bitmap_i
     view.release_backing_store_now(bitmap_id);
 }
 
+void BridgeEngine::clear_view_frame_accounting(solene_view_id view_id)
+{
+    m_bitmap_frame_refs.erase(view_id);
+    m_deferred_bitmap_releases.erase(view_id);
+    for (auto& [frame_id, info] : m_frame_info) {
+        (void)frame_id;
+        if (info.view_id == view_id)
+            info.bitmap_id.clear();
+    }
+}
+
 void BridgeView::emit_current_frame()
 {
     auto frame = backing_stores().displayed_frame();

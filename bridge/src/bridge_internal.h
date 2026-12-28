@@ -518,6 +518,7 @@ public:
     void handle_set_view_cpu_frames(Command const& command);
     void emit_frame_ready_dmabuf(solene_view_id view_id, Gfx::LinuxDmaBufHandle const& dmabuf, Gfx::IntSize frame_size, Optional<i32> bitmap_id);
     void defer_or_release_backing_store(BridgeView& view, i32 bitmap_id);
+    void clear_view_frame_accounting(solene_view_id view_id);
 
     String create_popup_view(BridgeView& opener, WebView::CanonicalTraversable& traversable,
         bool activate_tab, bool is_popup);
