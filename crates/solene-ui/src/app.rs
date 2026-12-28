@@ -1,12 +1,13 @@
 //! Rune app wiring for Solene.
 
-use rune::{AppSpec, Titlebar, Tx};
+use rune::{App, AppSpec, ColorScheme, Titlebar, Tx};
 use solene_core::ConfigStore;
 use solene_engine::Engine;
 
 use crate::state::{
-    SCENES, State, TOOLBAR_HEIGHT, app_clipboard_change_hook, app_ime_hook, desired_color_scheme,
-    on_app_key, poll_state, setup_state, window_focus_hook, window_visibility_hook,
+    DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, SCENES, State, TOOLBAR_HEIGHT,
+    app_clipboard_change_hook, app_ime_hook, desired_color_scheme, on_app_key, poll_state,
+    setup_state, window_focus_hook, window_visibility_hook,
 };
 use crate::view::view;
 
@@ -40,20 +41,12 @@ pub fn run(engine: Box<dyn Engine>, config_store: ConfigStore) {
 }
 
 /// Run the Solene UI with launch overrides such as a theme name.
-pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, options: RunOptions) {
-    let mut state = State::new(engine, config_store);
-    if let Some(theme) = options
-        .theme
-        .as_deref()
-        .filter(|theme| !theme.trim().is_empty())
-    {
-        state.set_theme_override(theme);
-    }
-    if let Some(url) = options.initial_url.as_deref() {
-        state.navigate_active(url);
-    }
-    let initial_scheme = desired_color_scheme(&state.config);
-    let mut spec = AppSpec::without_init("Solene", (1280.0, 800.0), view);
+fn build_app(state: State, initial_scheme: ColorScheme) -> App<State> {
+    let mut spec = AppSpec::without_init(
+        "Solene",
+        (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT),
+        view,
+    );
     spec.min_size = Some((720.0, 480.0));
     spec.scenes = SCENES;
     spec.setup = Some(setup_state);
@@ -72,7 +65,22 @@ pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, opti
         .on_visibility(window_visibility_hook)
         .on_ime(app_ime_hook)
         .on_clipboard_change(app_clipboard_change_hook)
-        .run();
+}
+
+pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, options: RunOptions) {
+    let mut state = State::new(engine, config_store);
+    if let Some(theme) = options
+        .theme
+        .as_deref()
+        .filter(|theme| !theme.trim().is_empty())
+    {
+        state.set_theme_override(theme);
+    }
+    if let Some(url) = options.initial_url.as_deref() {
+        state.navigate_active(url);
+    }
+    let initial_scheme = desired_color_scheme(&state.config);
+    build_app(state, initial_scheme).run();
 }
 
 #[cfg(test)]
@@ -117,14 +125,37 @@ mod tests {
 
     #[test]
     fn close_and_quit_hooks_shut_down_the_engine() {
-        let shutdowns = Arc::new(AtomicUsize::new(0));
-        let mut state = State::for_test(Box::new(ShutdownEngine {
-            shutdowns: Arc::clone(&shutdowns),
+        let close_shutdowns = Arc::new(AtomicUsize::new(0));
+        let state = State::for_test(Box::new(ShutdownEngine {
+            shutdowns: Arc::clone(&close_shutdowns),
         }));
-        let mut tx = Tx::default();
-        on_quit(&mut state, &mut tx);
-        assert_eq!(shutdowns.load(Ordering::SeqCst), 1);
-        on_close(&mut state, &mut tx);
-        assert_eq!(shutdowns.load(Ordering::SeqCst), 2);
+        // keep_running keeps the app alive when the last window closes, so only
+        // the on_close hook can shut the engine down.
+        let app = build_app(state, rune::ColorScheme::Light);
+        assert!(app.on_close.is_some());
+        assert!(app.on_quit.is_some());
+        let mut rt = app
+            .keep_running()
+            .headless_runtime((1280.0, 800.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert_eq!(close_shutdowns.load(Ordering::SeqCst), 0);
+        assert_eq!(rt.request_close(), rune::CloseResponse::Close);
+        assert_eq!(close_shutdowns.load(Ordering::SeqCst), 1);
+
+        // request_quit (the inspect/Ctrl+Q/menu quit path) must run on_quit.
+        let quit_shutdowns = Arc::new(AtomicUsize::new(0));
+        let state = State::for_test(Box::new(ShutdownEngine {
+            shutdowns: Arc::clone(&quit_shutdowns),
+        }));
+        let app = build_app(state, rune::ColorScheme::Light);
+        assert!(app.on_close.is_some());
+        assert!(app.on_quit.is_some());
+        let mut rt = app.headless_runtime((1280.0, 800.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert_eq!(
+            rt.request_quit(rune::QuitReason::User),
+            rune::QuitResponse::Quit
+        );
+        assert!(quit_shutdowns.load(Ordering::SeqCst) >= 1);
     }
 }

@@ -63,6 +63,9 @@ pub(crate) struct BasicsState {
     /// Focused UI key before the first queued dialog opened, restored when the
     /// last dialog closes.
     focus_before_dialog: Option<String>,
+    /// Scratch edit target used if an edit event arrives after its dialog was
+    /// pruned before the next view rebuild.
+    stale_dialog_input: TextEdit,
 }
 
 impl BasicsState {
@@ -253,6 +256,12 @@ impl State {
         };
         tx.read_clipboard(
             move |s: &mut State, content: &ClipboardContent, _tx: &mut Tx| {
+                // The clipboard read is asynchronous (for example the X11
+                // owner may answer later). Abandon the paste if the tab was
+                // switched/hidden or the page lost focus in the meantime.
+                if !s.page_can_receive_clipboard_action(view_id) {
+                    return;
+                }
                 let text = content.text().to_string();
                 // The engine reads the clipboard from its own copy, so hand it the
                 // current system clipboard text before asking it to paste.
@@ -324,12 +333,13 @@ impl State {
     }
 
     pub(crate) fn current_dialog_input_mut(&mut self) -> &mut TextEdit {
-        &mut self
-            .basics
-            .dialogs
-            .front_mut()
-            .expect("dialog overlay rendered without an open dialog")
-            .input
+        if let Some(dialog) = self.basics.dialogs.front_mut() {
+            return &mut dialog.input;
+        }
+        // The dialog can be pruned by Crashed/ViewClosed before the next view
+        // rebuild; an already-queued edit event must not panic.
+        self.basics.stale_dialog_input = TextEdit::default();
+        &mut self.basics.stale_dialog_input
     }
 
     pub(crate) fn accept_current_dialog(&mut self, tx: &mut Tx) {
@@ -775,7 +785,15 @@ mod tests {
     fn page_paste_reads_the_system_clipboard_then_sends_paste_to_the_active_view() {
         let (mut state, commands, _events) = fake_state();
         let tab = state.browser.active_tab_id().unwrap();
+        if let Some(tab) = state.browser.tab_mut(tab) {
+            tab.url = "https://example.com/".to_string();
+            tab.navigation.load = LoadState::Loaded;
+        }
         state.browser.set_view(tab, Some(ViewId::new(8)));
+        state.on_page_focus_change(true);
+        assert_eq!(state.active_page_view(), Some(ViewId::new(8)));
+        assert!(state.page_can_receive_clipboard_action(ViewId::new(8)));
+        let _ = take_commands(&commands);
         let mut rt = runtime(state);
         rt.update(|s, tx| s.request_page_paste(tx));
         let reads = rt.take_clipboard_read_requests();
@@ -793,7 +811,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_load_with_certificate_message_stays_failed_and_keeps_details() {
+    fn failed_load_with_certificate_message_shows_security_error_page() {
         let (mut state, _commands, events) = fake_state();
         let tab = state.browser.active_tab_id().unwrap();
         state.browser.set_view(tab, Some(ViewId::new(7)));
@@ -806,12 +824,134 @@ mod tests {
             },
         );
         assert!(state.drain_engine());
-        let tab = state.browser.tab(tab).unwrap();
-        assert_eq!(tab.url, "https://self-signed.invalid/");
-        assert!(matches!(
-            &tab.navigation.load,
-            LoadState::Failed { message }
-                if message == "Can’t connect securely to self-signed.invalid"
+        let message = match &state.browser.tab(tab).unwrap().navigation.load {
+            LoadState::Failed { message } => message.clone(),
+            other => panic!("expected Failed, got {other:?}"),
+        };
+        assert_eq!(message, "Can’t connect securely to self-signed.invalid");
+        let mut rt = runtime(state);
+        rt.frame(0.0);
+        assert!(rt.find("error-page").is_some());
+        assert!(rt.find("error-heading").is_some());
+        assert!(rt.find("error-detail").is_some());
+        let tree = rt.accessibility_tree();
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.author_id() == Some("error-heading")
+                && node
+                    .label()
+                    .is_some_and(|label| label.contains("secure connection"))
+        }));
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.label()
+                .is_some_and(|label| label.contains("self-signed.invalid"))
+        }));
+    }
+
+    #[test]
+    fn stale_paste_is_not_sent_after_switching_tabs() {
+        let (mut state, commands, _events) = fake_state();
+        let first = state.browser.active_tab_id().unwrap();
+        if let Some(tab) = state.browser.tab_mut(first) {
+            tab.url = "https://first.example/".to_string();
+            tab.navigation.load = LoadState::Loaded;
+        }
+        state.browser.set_view(first, Some(ViewId::new(8)));
+        state.on_page_focus_change(true);
+        let second = state.browser.new_tab("https://second.example/", "Second");
+        if let Some(tab) = state.browser.tab_mut(second) {
+            tab.navigation.load = LoadState::Loaded;
+        }
+        state.browser.set_view(second, Some(ViewId::new(9)));
+        state.sync_view_state();
+        let _ = take_commands(&commands);
+
+        let mut rt = runtime(state);
+        rt.update(|s, tx| s.request_page_paste(tx));
+        let reads = rt.take_clipboard_read_requests();
+        assert_eq!(reads.len(), 1);
+        rt.update(|s, _| s.select_tab(second));
+        let _ = take_commands(&commands);
+        assert!(rt.complete_clipboard_read(reads[0].id, ClipboardContent::new("late text")));
+        rt.frame(0.0);
+        assert!(
+            take_commands(&commands).is_empty(),
+            "late clipboard read must not edit the old or new tab"
+        );
+    }
+
+    #[test]
+    fn dialog_accessibility_exposes_modal_contents() {
+        let (mut state, _commands, events) = fake_state();
+        queue(
+            &events,
+            EngineEvent::DialogRequested {
+                dialog_id: RequestId::new(41),
+                view_id: ViewId::new(3),
+                kind: DialogKind::Prompt,
+                message: "Name?".to_string(),
+                default_text: "Ada".to_string(),
+            },
+        );
+        assert!(state.drain_engine());
+        let mut rt = runtime(state);
+        rt.frame(0.0);
+        let tree = rt.accessibility_tree();
+        for key in ["dialog-card", "dialog-input", "dialog-ok", "dialog-cancel"] {
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, node)| node.author_id() == Some(key)),
+                "missing {key} in accessibility tree"
+            );
+        }
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.author_id() == Some("dialog-card")
+                && node.label().is_some_and(|label| label.contains("Prompt"))
+        }));
+    }
+
+    #[test]
+    fn pruned_dialog_edit_target_does_not_panic_and_blocks_shortcuts() {
+        let (mut state, _commands, events) = fake_state();
+        let view_id = ViewId::new(3);
+        let tab = state.browser.active_tab_id().unwrap();
+        state.browser.set_view(tab, Some(view_id));
+        queue(
+            &events,
+            EngineEvent::DialogRequested {
+                dialog_id: RequestId::new(51),
+                view_id,
+                kind: DialogKind::Prompt,
+                message: "Name?".to_string(),
+                default_text: "Ada".to_string(),
+            },
+        );
+        assert!(state.drain_engine());
+        assert_eq!(state.basics.dialog_count(), 1);
+        let mut tx = super::Tx::default();
+        assert!(!crate::state::on_app_key(
+            &mut state,
+            &rune::KeyEvent {
+                key: rune::Key::Command('w'),
+                mods: rune::Mods {
+                    cmd: true,
+                    ctrl: true,
+                    ..rune::Mods::NONE
+                },
+            },
+            &mut tx,
         ));
+        assert_eq!(
+            state.browser.tabs.len(),
+            1,
+            "Ctrl+W is blocked while a modal dialog is open"
+        );
+
+        queue(&events, EngineEvent::ViewClosed { view_id });
+        assert!(state.drain_engine());
+        assert_eq!(state.basics.dialog_count(), 0);
+        // An edit event queued before the rebuild must not panic now that the dialog is gone.
+        state.current_dialog_input_mut().text = "discarded".to_string();
+        assert_eq!(state.basics.dialog_count(), 0);
     }
 }

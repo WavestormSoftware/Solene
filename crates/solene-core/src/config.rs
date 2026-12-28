@@ -207,11 +207,21 @@ pub fn default_config_path() -> PathBuf {
     default_config_path_from(xdg.as_deref(), home.as_deref())
 }
 
+fn absolute_profile_path(path: PathBuf) -> PathBuf {
+    if path.is_absolute() {
+        path
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("/"))
+            .join(path)
+    }
+}
+
 fn default_profile_dir_from(
     xdg_data_home: Option<&std::ffi::OsStr>,
     home: Option<&std::ffi::OsStr>,
 ) -> PathBuf {
-    if let Some(xdg) = xdg_data_home.filter(|value| !value.is_empty()) {
+    let path = if let Some(xdg) = xdg_data_home.filter(|value| !value.is_empty()) {
         PathBuf::from(xdg).join("solene").join("profile")
     } else if let Some(home) = home.filter(|value| !value.is_empty()) {
         PathBuf::from(home)
@@ -221,7 +231,8 @@ fn default_profile_dir_from(
             .join("profile")
     } else {
         PathBuf::from("solene-profile")
-    }
+    };
+    absolute_profile_path(path)
 }
 
 /// Persistent LibWebView profile directory in Solene's own data folder
@@ -1002,5 +1013,23 @@ page_card = false
 
         let actual = default_config_path();
         assert_eq!(actual.file_name(), Some(OsStr::new("solene.toml")));
+    }
+
+    #[test]
+    fn default_profile_dir_is_absolute_even_for_fallbacks() {
+        assert_eq!(
+            default_profile_dir_from(Some(OsStr::new("/tmp/xdg-data")), None),
+            PathBuf::from("/tmp/xdg-data/solene/profile")
+        );
+        assert_eq!(
+            default_profile_dir_from(None, Some(OsStr::new("/home/tester"))),
+            PathBuf::from("/home/tester/.local/share/solene/profile")
+        );
+        let fallback = default_profile_dir_from(None, None);
+        assert!(fallback.is_absolute());
+        assert_eq!(fallback.file_name(), Some(OsStr::new("solene-profile")));
+        let relative = default_profile_dir_from(Some(OsStr::new("relative-data")), None);
+        assert!(relative.is_absolute());
+        assert!(relative.ends_with("relative-data/solene/profile"));
     }
 }

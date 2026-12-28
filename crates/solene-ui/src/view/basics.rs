@@ -314,7 +314,6 @@ pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> Option
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .center()
             .fill(Color::BLACK.alpha(if t.dark { 0.5 } else { 0.35 }))
-            .a11y_hidden()
             .child(card),
     )
 }

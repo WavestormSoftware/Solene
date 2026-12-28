@@ -129,14 +129,27 @@ fn profile_dir_from_args(mut args: impl Iterator<Item = String>) -> Option<PathB
     None
 }
 
+#[cfg(any(feature = "real", test))]
+fn absolute_profile_path(path: PathBuf) -> PathBuf {
+    if path.is_absolute() {
+        path
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("/"))
+            .join(path)
+    }
+}
+
 #[cfg(feature = "real")]
 fn profile_dir() -> PathBuf {
     if let Ok(path) = std::env::var("SOLENE_PROFILE")
         && !path.trim().is_empty()
     {
-        return PathBuf::from(path);
+        return absolute_profile_path(PathBuf::from(path));
     }
-    profile_dir_from_args(std::env::args().skip(1)).unwrap_or_else(default_profile_dir)
+    absolute_profile_path(
+        profile_dir_from_args(std::env::args().skip(1)).unwrap_or_else(default_profile_dir),
+    )
 }
 
 fn build_engine(use_mock: bool) -> Box<dyn Engine> {
@@ -224,6 +237,18 @@ mod tests {
             Some(PathBuf::from("/tmp/solene-profile"))
         );
         assert_eq!(profile_dir_from_args(args(&["--profile-dir", ""])), None);
+    }
+
+    #[test]
+    fn relative_profile_paths_become_absolute() {
+        let path = absolute_profile_path(PathBuf::from("./prof"));
+        assert!(path.is_absolute());
+        assert_eq!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some("prof")
+        );
+        let absolute = absolute_profile_path(PathBuf::from("/tmp/prof"));
+        assert_eq!(absolute, PathBuf::from("/tmp/prof"));
     }
 
     #[test]
