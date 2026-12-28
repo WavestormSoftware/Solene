@@ -560,7 +560,11 @@ impl State {
         if !self.suggestions_open {
             return Vec::new();
         }
-        suggestions_for(&self.config, &self.address_edit.text)
+        suggestions_for_mode(
+            &self.config,
+            &self.address_edit.text,
+            !self.engine.capabilities().dmabuf_frames,
+        )
     }
 
     pub(crate) fn next_request(&mut self) -> RequestId {

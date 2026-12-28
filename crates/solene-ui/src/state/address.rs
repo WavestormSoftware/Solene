@@ -286,17 +286,28 @@ pub(crate) fn normalize_address_input(input: &str, config: &Config) -> String {
     search_url(config, trimmed)
 }
 
+#[cfg(test)]
 pub(crate) fn suggestions_for(config: &Config, query: &str) -> Vec<Suggestion> {
+    suggestions_for_mode(config, query, true)
+}
+
+pub(crate) fn suggestions_for_mode(
+    config: &Config,
+    query: &str,
+    include_mock_recents: bool,
+) -> Vec<Suggestion> {
     let query = query.trim();
     let mut out = Vec::new();
     if query.is_empty() {
-        for (url, title, subtitle) in RECENTS.iter().take(5) {
-            out.push(Suggestion {
-                url: (*url).to_string(),
-                title: (*title).to_string(),
-                subtitle: (*subtitle).to_string(),
-                search: false,
-            });
+        if include_mock_recents {
+            for (url, title, subtitle) in RECENTS.iter().take(5) {
+                out.push(Suggestion {
+                    url: (*url).to_string(),
+                    title: (*title).to_string(),
+                    subtitle: (*subtitle).to_string(),
+                    search: false,
+                });
+            }
         }
         return out;
     }
@@ -308,18 +319,20 @@ pub(crate) fn suggestions_for(config: &Config, query: &str) -> Vec<Suggestion> {
             search: false,
         });
     }
-    let lower = query.to_ascii_lowercase();
-    for (url, title, subtitle) in RECENTS {
-        if url.to_ascii_lowercase().contains(&lower)
-            || title.to_ascii_lowercase().contains(&lower)
-            || subtitle.to_ascii_lowercase().contains(&lower)
-        {
-            out.push(Suggestion {
-                url: (*url).to_string(),
-                title: (*title).to_string(),
-                subtitle: (*subtitle).to_string(),
-                search: false,
-            });
+    if include_mock_recents {
+        let lower = query.to_ascii_lowercase();
+        for (url, title, subtitle) in RECENTS {
+            if url.to_ascii_lowercase().contains(&lower)
+                || title.to_ascii_lowercase().contains(&lower)
+                || subtitle.to_ascii_lowercase().contains(&lower)
+            {
+                out.push(Suggestion {
+                    url: (*url).to_string(),
+                    title: (*title).to_string(),
+                    subtitle: (*subtitle).to_string(),
+                    search: false,
+                });
+            }
         }
     }
     let (engine, _) = engine_search(config);
@@ -361,10 +374,11 @@ impl State {
     pub(crate) fn suggestions_combined(&self) -> Vec<Suggestion> {
         const LIMIT: usize = 8;
         let query = self.address_edit.text.trim();
+        let include_mock_recents = !self.engine.capabilities().dmabuf_frames;
         let base = if self.suggestions_open {
             self.suggestions()
         } else {
-            suggestions_for(&self.config, query)
+            suggestions_for_mode(&self.config, query, include_mock_recents)
         };
         let mut out: Vec<Suggestion> = Vec::with_capacity(LIMIT);
         let mut seen: std::collections::HashSet<String> =
@@ -686,6 +700,48 @@ mod tests {
         assert_eq!(
             search_url(&bangs_off, "!yt rust"),
             "https://duckduckgo.com/?q=%21yt%20rust"
+        );
+    }
+
+    #[test]
+    fn real_engine_capabilities_omit_hardcoded_mock_recents() {
+        struct RealCapEngine;
+        impl solene_engine::Engine for RealCapEngine {
+            fn capabilities(&self) -> solene_engine::EngineCapabilities {
+                solene_engine::EngineCapabilities {
+                    cpu_frames: true,
+                    dmabuf_frames: true,
+                    popups: true,
+                    crash_events: true,
+                }
+            }
+            fn send(&self, _command: EngineCommand) -> Result<(), solene_engine::EngineError> {
+                Ok(())
+            }
+            fn poll_event(&self) -> Option<solene_engine::EngineEvent> {
+                None
+            }
+            fn set_wake_callback(&self, _callback: Option<solene_engine::WakeCallback>) {}
+            fn shutdown(&self) -> Result<(), solene_engine::EngineError> {
+                Ok(())
+            }
+        }
+
+        let mut state = State::for_test(Box::new(RealCapEngine));
+        state.suggestions_open = true;
+        state.address_edit.text.clear();
+        assert!(
+            state.suggestions_combined().is_empty(),
+            "real engine must not show hardcoded mock recents on empty query"
+        );
+
+        state.address_edit.text = "wiki".to_string();
+        let list = state.suggestions_combined();
+        assert_eq!(list.len(), 1);
+        assert!(list[0].search);
+        assert!(
+            !list.iter().any(|item| item.url.contains("anomalyco/solene")
+                || item.url.contains("en.wikipedia.org/wiki/Web_browser"))
         );
     }
 }

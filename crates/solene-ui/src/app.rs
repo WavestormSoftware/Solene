@@ -219,6 +219,22 @@ mod tests {
 
     #[test]
     fn private_window_uses_private_title_and_marks_tabs() {
+        {
+            let normal = State::for_test(Box::new(ShutdownEngine {
+                shutdowns: Arc::new(AtomicUsize::new(0)),
+            }));
+            let app = build_app(normal, rune::ColorScheme::Light);
+            let mut rt = app.headless_runtime((1280.0, 800.0), rune::Env::new(true, 1.0));
+            rt.frame(0.0);
+            let tree = rt.accessibility_tree();
+            assert!(
+                !tree
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.author_id() == Some("tb-private-badge")),
+                "normal window must not show private toolbar badge"
+            );
+        }
         let state = State::for_test(Box::new(ShutdownEngine {
             shutdowns: Arc::new(AtomicUsize::new(0)),
         }));
@@ -229,6 +245,13 @@ mod tests {
             let mut rt = app.headless_runtime((1280.0, 800.0), rune::Env::new(true, 1.0));
             rt.frame(0.0);
             assert_eq!(rt.window_title(), Some("Solene — Private"));
+            let tree = rt.accessibility_tree();
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, node)| node.author_id() == Some("tb-private-badge")),
+                "private window must render the private toolbar badge"
+            );
         }
         let (dir, lock) = create_private_data_dir().expect("private data dir");
         #[cfg(unix)]

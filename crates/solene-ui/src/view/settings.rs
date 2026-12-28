@@ -175,6 +175,18 @@ fn choice_option(
         .focusable(true)
         .press_on_return()
         .on_press(move |s: &mut State, tx: &mut Tx| on_press(s, tx));
+    if selected && t.gradient_start != t.gradient_end {
+        let alpha = if t.dark { 0.24 } else { 0.16 };
+        option = option
+            .linear_gradient(
+                std::f32::consts::FRAC_PI_2,
+                [
+                    (0.0, t.gradient_start.alpha(alpha)),
+                    (1.0, t.gradient_end.alpha(alpha)),
+                ],
+            )
+            .border(1.0, t.accent.alpha(0.4));
+    }
     if let Some(description) = description {
         option = option.description(description);
     }
@@ -495,10 +507,12 @@ fn appearance_section(s: &State, t: &ThemeTokens) -> El {
             )
             .children(theme_options)
             .child(
-                ui_text(theme_dir_text, t, 11.0, 400.0, t.text_muted)
+                text(theme_dir_text)
+                    .font(ui_font(t, 11.0, 400.0))
+                    .color(t.text_muted)
                     .key("settings-themes-dir")
-                    .truncate()
-                    .a11y_hidden(),
+                    .role("note")
+                    .truncate(),
             ),
     );
 
@@ -2040,5 +2054,37 @@ window_bg = "#654321"
         );
         let error = rt.state.settings.error.clone().expect("save error");
         assert!(error.contains("line 2"), "{error}");
+    }
+
+    #[test]
+    fn wavestorm_keeps_themes_folder_path_case_verbatim() {
+        let dir = TempDir::new("wavestorm-path-case");
+        let path = dir.config_path();
+        std::fs::write(&path, "[appearance]\ntheme = \"wavestorm\"\n").unwrap();
+        let mut state = State::new(Box::new(FakeEngine), ConfigStore::new(path));
+        state.open_settings_page();
+        let tokens = state.tokens(false);
+        assert!(tokens.uppercase_mono, "wavestorm uses uppercase labels");
+        let expected_path = state.config_store.themes_dir().display().to_string();
+        assert!(
+            expected_path.chars().any(|c| c.is_ascii_lowercase()),
+            "temp themes path must contain lowercase chars: {expected_path}"
+        );
+        let mut rt = runtime(state);
+        rt.frame(0.0);
+        let tree = rt.accessibility_tree();
+        let dir_label = tree
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.author_id() == Some("settings-themes-dir"))
+                    .then(|| node.label().map(str::to_string))
+                    .flatten()
+            })
+            .expect("settings-themes-dir text node");
+        assert!(
+            dir_label.contains(&expected_path),
+            "settings-themes-dir must keep exact filesystem path case under Wavestorm, got: {dir_label}"
+        );
     }
 }
