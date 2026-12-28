@@ -39,6 +39,9 @@ impl State {
 
     pub(crate) fn select_tab(&mut self, id: TabId) {
         if self.browser.active_tab_id() != Some(id) {
+            if let Some(prev) = self.browser.active_tab_id() {
+                self.user_action_at.remove(&prev);
+            }
             self.release_page_input();
         }
         if self.browser.select_tab(id) {

@@ -287,6 +287,7 @@ impl State {
             .and_then(|tab_id| self.browser.tab(tab_id))
             .is_some_and(|tab| tab.private);
         let site_key = popup_allow_key(&origin_key_for_url(&opener_url), private);
+        const POPUP_GESTURE_WINDOW: std::time::Duration = std::time::Duration::from_millis(1500);
         let recent_action = opener_tab.is_some_and(|tab_id| {
             self.window_visible
                 && self.window_focused
@@ -294,7 +295,7 @@ impl State {
                 && self
                     .user_action_at
                     .get(&tab_id)
-                    .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(5))
+                    .is_some_and(|at| at.elapsed() < POPUP_GESTURE_WINDOW)
         });
         let allowed = recent_action || self.popup_allowlist.contains(&site_key);
         if allowed {

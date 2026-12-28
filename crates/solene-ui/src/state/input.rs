@@ -29,6 +29,21 @@ pub(crate) fn app_ime_hook(state: &mut State, ime: &Ime, tx: &mut Tx) -> bool {
     state.on_app_ime(ime, tx)
 }
 
+pub(crate) fn is_popup_activation_button(button: MouseButton) -> bool {
+    matches!(button, MouseButton::Primary | MouseButton::Middle)
+}
+
+pub(crate) fn is_popup_activation_key(ev: &KeyEvent, repeat: bool, ime_enabled: bool) -> bool {
+    if repeat || ev.mods.ctrl || ev.mods.alt || ev.mods.cmd || ev.mods.logo {
+        return false;
+    }
+    match &ev.key {
+        Key::Enter => true,
+        Key::Text(text) if text == " " && !ime_enabled => true,
+        _ => false,
+    }
+}
+
 impl State {
     #[cfg(test)]
     pub(crate) fn page_focused(&self) -> bool {
@@ -84,6 +99,7 @@ impl State {
         }
         self.page_focused = focused;
         if !focused {
+            self.user_action_at.clear();
             self.release_page_input();
         }
         self.sync_view_state();
@@ -141,6 +157,7 @@ impl State {
         }
         self.window_focused = focused;
         if !focused {
+            self.user_action_at.clear();
             self.release_page_input();
             self.page_buttons = MouseButtons::default();
             self.held_page_keys.clear();
@@ -153,6 +170,7 @@ impl State {
             return;
         }
         if !visible {
+            self.user_action_at.clear();
             self.release_page_input();
             self.page_buttons = MouseButtons::default();
             self.held_page_keys.clear();
@@ -303,7 +321,7 @@ impl State {
         match drag.phase {
             Phase::Down => {
                 let view_id = self.active_page_view();
-                if view_id.is_some() {
+                if view_id.is_some() && is_popup_activation_button(button) {
                     self.mark_user_action();
                 }
                 self.page_pointer_cancelled = false;
@@ -396,6 +414,9 @@ impl State {
 
     pub(crate) fn on_page_wheel(&mut self, ev: WheelEvent, _tx: &mut Tx) -> bool {
         self.page_pointer = (ev.x, ev.y);
+        if let Some(tab_id) = self.browser.active_tab_id() {
+            self.user_action_at.remove(&tab_id);
+        }
         if self.active_page_view().is_some() {
             let event =
                 input_map::wheel_input(&ev, self.page_buttons, &mut self.wheel_gesture_active);
@@ -431,8 +452,14 @@ impl State {
             // Dead-key composition arrives through App::on_ime.
             return true;
         }
-        self.mark_user_action();
         let repeat = tx.key_repeat();
+        let ime_enabled = self
+            .view_ime
+            .get(&view_id)
+            .is_some_and(|ime| ime.enabled);
+        if is_popup_activation_key(ev, repeat, ime_enabled) {
+            self.mark_user_action();
+        }
         let alt_graph = tx.key_modifier_state().alt_graph();
         let Some(input) = input_map::key_input(ev, true, repeat, tx.key_base(), alt_graph) else {
             return true;
