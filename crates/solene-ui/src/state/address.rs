@@ -95,6 +95,66 @@ pub(crate) fn fallback_title(url: &str) -> String {
     }
 }
 
+pub(crate) fn url_scheme_lower(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let colon = trimmed.find(':')?;
+    let scheme = &trimmed[..colon];
+    let mut bytes = scheme.bytes();
+    let first = bytes.next()?;
+    if !first.is_ascii_alphabetic() {
+        return None;
+    }
+    if !bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')) {
+        return None;
+    }
+    Some(scheme.to_ascii_lowercase())
+}
+
+pub(crate) fn is_solene_scheme(url: &str) -> bool {
+    url_scheme_lower(url).as_deref() == Some("solene")
+}
+
+pub(crate) fn is_http_or_https(url: &str) -> bool {
+    matches!(
+        url_scheme_lower(url).as_deref(),
+        Some("http") | Some("https")
+    )
+}
+
+pub(crate) fn is_page_context_navigable(url: &str) -> bool {
+    let trimmed = url.trim();
+    match url_scheme_lower(trimmed).as_deref() {
+        Some("http" | "https" | "blob" | "data") => true,
+        Some("about") => trimmed.eq_ignore_ascii_case("about:blank"),
+        _ => false,
+    }
+}
+
+pub(crate) fn is_popup_url_allowed(url: &str, opener_url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    match url_scheme_lower(trimmed).as_deref() {
+        Some("http" | "https" | "blob" | "data" | "moz-extension" | "chrome-extension") => true,
+        Some("about") => trimmed.eq_ignore_ascii_case("about:blank"),
+        Some("file") => url_scheme_lower(opener_url).as_deref() == Some("file"),
+        _ => false,
+    }
+}
+
+pub(crate) fn is_extension_window_url_allowed(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || is_new_tab_url(trimmed) {
+        return true;
+    }
+    match url_scheme_lower(trimmed).as_deref() {
+        Some("http" | "https" | "moz-extension" | "chrome-extension") => true,
+        Some("about") => trimmed.eq_ignore_ascii_case("about:blank"),
+        _ => false,
+    }
+}
+
 pub(crate) fn display_address(tab: &TabState, config: &Config) -> String {
     if tab.is_new_tab() {
         return String::new();

@@ -320,11 +320,7 @@ impl State {
     pub(crate) fn external_page_url(&self) -> Option<String> {
         let tab = self.browser.active_tab()?;
         let url = tab.url.trim();
-        if url.is_empty()
-            || is_new_tab_url(url)
-            || url.starts_with("solene://")
-            || url.starts_with("about:")
-        {
+        if !is_http_or_https(url) {
             return None;
         }
         Some(url.to_string())
@@ -451,24 +447,26 @@ impl State {
     }
 
     pub(crate) fn context_download(&mut self, view_id: ViewId, url: String, prompt_for_path: bool) {
-        if url.trim().is_empty() {
+        let trimmed = url.trim();
+        if trimmed.is_empty() || is_solene_scheme(trimmed) {
             return;
         }
         let request_id = self.next_request();
         self.send_untracked(EngineCommand::DownloadUrl {
             request_id,
             view_id,
-            url,
+            url: trimmed.to_string(),
             prompt_for_path,
         });
     }
 
     pub(crate) fn open_url_in_new_tab(&mut self, url: &str) {
-        if url.trim().is_empty() {
+        let trimmed = url.trim();
+        if !is_page_context_navigable(trimmed) {
             return;
         }
         self.new_tab();
-        self.navigate_active(url.trim());
+        self.navigate_active(trimmed);
     }
 
     pub(crate) fn search_in_new_tab(&mut self, query: &str) {
@@ -1061,10 +1059,22 @@ mod tests {
     fn external_url_is_none_for_internal_pages() {
         let (mut state, _commands, _events) = fake_state();
         let tab = state.browser.active_tab_id().unwrap();
-        if let Some(tab) = state.browser.tab_mut(tab) {
-            tab.url = "solene://history".to_string();
+        for blocked in [
+            "solene://history",
+            "SOLENE://settings",
+            "file:///tmp/evil.desktop",
+            "data:text/html,hi",
+            "javascript:alert(1)",
+            "about:blank",
+        ] {
+            if let Some(tab) = state.browser.tab_mut(tab) {
+                tab.url = blocked.to_string();
+            }
+            assert!(
+                state.external_page_url().is_none(),
+                "expected {blocked} to be rejected by external_page_url"
+            );
         }
-        assert!(state.external_page_url().is_none());
         if let Some(tab) = state.browser.tab_mut(tab) {
             tab.url = "https://example.com/path".to_string();
         }
@@ -1072,6 +1082,71 @@ mod tests {
             state.external_page_url().as_deref(),
             Some("https://example.com/path")
         );
+    }
+
+    #[test]
+    fn untrusted_paths_cannot_reach_solene_or_file_urls() {
+        let (mut state, commands, _events) = fake_state();
+        let initial_tabs = state.browser.tabs.len();
+        state.open_url_in_new_tab("solene://extensions");
+        state.open_url_in_new_tab("SOLENE://settings");
+        state.open_url_in_new_tab("file:///etc/passwd");
+        state.open_url_in_new_tab("javascript:alert(1)");
+        assert_eq!(state.browser.tabs.len(), initial_tabs);
+
+        let tab_id = state.browser.active_tab_id().unwrap();
+        state.browser.set_view(tab_id, Some(ViewId::new(42)));
+        if let Some(tab) = state.browser.tab_mut(tab_id) {
+            tab.url = "https://evil.example/".to_string();
+        }
+        // Engine events cannot hijack a live web view into a solene:// internal page.
+        assert!(!state.handle_engine_event(EngineEvent::UrlChanged {
+            view_id: ViewId::new(42),
+            url: "solene://extensions".to_string(),
+        }));
+        assert_eq!(
+            state.browser.tab(tab_id).unwrap().url,
+            "https://evil.example/"
+        );
+
+        // Popup requests targeting solene:// or file:// from an https opener are rejected.
+        state.mark_user_action();
+        let changed = state.on_popup_requested(
+            RequestId::new(10),
+            Some(ViewId::new(42)),
+            "solene://extensions".to_string(),
+            true,
+            true,
+        );
+        assert!(!changed);
+        assert!(state.current_prompt().is_none());
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|cmd| matches!(
+            cmd,
+            EngineCommand::AnswerPopup {
+                popup_id,
+                accept: false,
+                ..
+            } if *popup_id == RequestId::new(10)
+        )));
+
+        // Extension windows.create cannot open solene:// or file:// URLs.
+        let tabs_before = state.browser.tabs.len();
+        state.on_extension_window_request(
+            99,
+            r#"{"id":99,"kind":"create","urls":["solene://extensions"],"focused":true,"private":false}"#
+                .to_string(),
+        );
+        assert_eq!(state.browser.tabs.len(), tabs_before);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|cmd| matches!(
+            cmd,
+            EngineCommand::ExtensionWindowRequestDone {
+                window_request_id: 99,
+                error,
+                ..
+            } if !error.is_empty()
+        )));
     }
 
     #[test]

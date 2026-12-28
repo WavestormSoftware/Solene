@@ -1726,6 +1726,14 @@ impl State {
                 } else {
                     request.urls.clone()
                 };
+                if urls.iter().any(|url| !is_extension_window_url_allowed(url)) {
+                    self.reply_extension_window_request(
+                        window_request_id,
+                        "Extensions cannot open restricted URLs",
+                        None,
+                    );
+                    return false;
+                }
                 let mut created = Vec::new();
                 for url in urls {
                     let tab_id = self.browser.new_tab("", "New Tab");

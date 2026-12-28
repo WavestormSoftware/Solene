@@ -560,6 +560,9 @@ impl State {
         match event {
             EngineEvent::Reply { request_id, reply } => self.handle_reply(request_id, reply),
             EngineEvent::LoadStarted { view_id, url } => {
+                if is_solene_scheme(&url) {
+                    return false;
+                }
                 let prompts_changed = self.prune_view_prompts(view_id);
                 if self
                     .find_zoom
@@ -595,6 +598,9 @@ impl State {
                 prompts_changed || true
             }
             EngineEvent::UrlChanged { view_id, url } => {
+                if is_solene_scheme(&url) {
+                    return false;
+                }
                 let Some(tab_id) = self.tab_for_view(view_id) else {
                     return false;
                 };
@@ -648,6 +654,9 @@ impl State {
                     .set_history_flags(tab_id, can_go_back, can_go_forward)
             }
             EngineEvent::LoadFinished { view_id, url } => {
+                if is_solene_scheme(&url) {
+                    return false;
+                }
                 let Some(tab_id) = self.tab_for_view(view_id) else {
                     return false;
                 };

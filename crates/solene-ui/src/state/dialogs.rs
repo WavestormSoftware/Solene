@@ -271,6 +271,15 @@ impl State {
             .and_then(|tab_id| self.browser.tab(tab_id))
             .map(|tab| tab.url.clone())
             .unwrap_or_default();
+        if !crate::state::is_popup_url_allowed(&url, &opener_url) {
+            let request_id = self.next_request();
+            self.send_untracked(EngineCommand::AnswerPopup {
+                request_id,
+                popup_id,
+                accept: false,
+            });
+            return false;
+        }
         let private = opener_tab
             .and_then(|tab_id| self.browser.tab(tab_id))
             .is_some_and(|tab| tab.private);
@@ -628,7 +637,9 @@ impl State {
                     return;
                 }
                 self.popup_allowlist.insert(prompt.allow_key.clone());
-                if url.trim().is_empty() {
+                if url.trim().is_empty()
+                    || !crate::state::is_popup_url_allowed(url, &prompt.allow_key)
+                {
                     return;
                 }
                 let tab_id = self.browser.new_tab("", "New Tab");
