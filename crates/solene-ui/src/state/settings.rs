@@ -379,10 +379,11 @@ impl State {
             });
 
         if !reusable {
+            const MAX_THEME_FILE_BYTES: u64 = 1024 * 1024;
             let result = if missing {
                 Err("theme file not found".to_string())
             } else {
-                match std::fs::read_to_string(&path) {
+                match read_regular_file_limited(&path, MAX_THEME_FILE_BYTES) {
                     Ok(source) => {
                         solene_core::parse_theme_file(&source).map_err(|error| error.to_string())
                     }

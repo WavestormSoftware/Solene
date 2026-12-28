@@ -963,6 +963,7 @@ impl State {
             .map(|tab| tab.url.clone())
             .unwrap_or_default();
         let host = authentication_host_for(&request.url, &tab_url);
+        let top_host = prompt_site_for(&tab_url);
         let id = self.allocate_prompt_id();
         self.dialogs.auth_inputs.insert(
             id,
@@ -971,6 +972,13 @@ impl State {
                 password: TextEdit::default(),
             },
         );
+        let message = if !request.navigates_top_level {
+            format!(
+                "An embedded frame or subresource on {top_host} is requesting a username and password for {host}."
+            )
+        } else {
+            format!("The server at {host} requires a username and password.")
+        };
         let prompt = Prompt {
             id,
             kind: PromptKind::Authentication {
@@ -982,7 +990,7 @@ impl State {
             tab_id,
             site: host.clone(),
             title: format!("Sign in to {host}"),
-            message: format!("The server at {host} requires a username and password."),
+            message,
             safe_label: "Cancel".to_string(),
             allow_label: "Sign in".to_string(),
             extra_label: None,
@@ -1544,10 +1552,51 @@ impl State {
     }
 }
 
+pub(crate) fn sanitize_and_format_site(raw: &str) -> String {
+    const MAX_SITE_CHARS: usize = 44;
+    let cleaned: String = raw
+        .chars()
+        .filter(|&ch| {
+            !ch.is_control()
+                && !matches!(
+                    ch,
+                    '\u{061C}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2066}'..='\u{2069}'
+                        | '\u{FEFF}'
+                )
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return "Unknown site".to_string();
+    }
+    let has_non_ascii = !trimmed.is_ascii();
+    let has_punycode = trimmed
+        .split('.')
+        .any(|label| label.to_ascii_lowercase().starts_with("xn--"));
+    let chars: Vec<char> = trimmed.chars().collect();
+    let shortened = if chars.len() > MAX_SITE_CHARS {
+        // Keep the rightmost characters so the registrable domain is never hidden.
+        let tail: String = chars[chars.len() - (MAX_SITE_CHARS - 1)..].iter().collect();
+        format!("…{tail}")
+    } else {
+        trimmed.to_string()
+    };
+    if has_non_ascii {
+        format!("{shortened} [non-ASCII]")
+    } else if has_punycode {
+        format!("{shortened} [IDN]")
+    } else {
+        shortened
+    }
+}
+
 fn prompt_site_for(url: &str) -> String {
     let host = host_of_url(url);
     if !host.is_empty() {
-        return host;
+        return sanitize_and_format_site(&host);
     }
     if is_new_tab_url(url) {
         "New Tab".to_string()
@@ -1611,15 +1660,15 @@ fn permission_site_for(request: &solene_engine::PermissionRequest, fallback_url:
     }
     let host = host_of_url(origin);
     if !host.is_empty() {
-        return host;
+        return sanitize_and_format_site(&host);
     }
-    origin.to_string()
+    sanitize_and_format_site(origin)
 }
 
 fn authentication_host_for(url: &str, fallback_url: &str) -> String {
     let host = host_of_url(url);
     if !host.is_empty() {
-        return host;
+        return sanitize_and_format_site(&host);
     }
     let trimmed = url.trim();
     if !trimmed.is_empty() {
@@ -1630,7 +1679,7 @@ fn authentication_host_for(url: &str, fallback_url: &str) -> String {
         let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
         let authority = authority.rsplit('@').next().unwrap_or(authority);
         if !authority.is_empty() {
-            return authority.to_string();
+            return sanitize_and_format_site(authority);
         }
     }
     prompt_site_for(fallback_url)
@@ -2922,5 +2971,79 @@ mod tests {
         assert!(state.current_prompt().is_some());
         state.close_tab(state.browser.active_tab_id().unwrap());
         assert!(state.current_prompt().is_some());
+    }
+
+    #[test]
+    fn prompt_site_formatting_preserves_tail_strips_bidi_and_flags_idn() {
+        let long = "accounts.google.com.verify.session.aaaaaaaaaaaaaaaaaaaa.evil.example";
+        let formatted = sanitize_and_format_site(long);
+        assert!(formatted.starts_with('…'));
+        assert!(formatted.ends_with(".evil.example"));
+
+        let bidi = "bank\u{202E}moc.live\u{202C}.example";
+        let cleaned = sanitize_and_format_site(bidi);
+        assert!(!cleaned.contains('\u{202E}'));
+        assert!(!cleaned.contains('\u{202C}'));
+
+        let puny = sanitize_and_format_site("xn--pple-43d.com");
+        assert!(puny.contains("[IDN]"));
+
+        let non_ascii = sanitize_and_format_site("p\u{0430}ypal.com");
+        assert!(non_ascii.contains("[non-ASCII]"));
+    }
+
+    #[test]
+    fn subresource_authentication_prompt_warns_about_embedded_frame() {
+        let (mut state, _commands, events) = prompt_state(ViewId::new(3));
+        let tab_id = state.browser.active_tab_id().unwrap();
+        if let Some(tab) = state.browser.tab_mut(tab_id) {
+            tab.url = "https://top.example/article".to_string();
+        }
+        queue(
+            &events,
+            EngineEvent::AuthenticationRequested(solene_engine::AuthenticationRequest {
+                auth_id: solene_core::AuthId::new(7),
+                view_id: ViewId::new(3),
+                url: "https://tracker.evil/secret".to_string(),
+                navigates_top_level: false,
+            }),
+        );
+        assert!(state.drain_engine());
+        let prompt = state.current_prompt().expect("auth prompt");
+        assert!(prompt.message.contains("embedded frame"));
+        assert!(prompt.message.contains("top.example"));
+        assert!(prompt.message.contains("tracker.evil"));
+    }
+
+    #[test]
+    fn js_dialog_displays_visible_site_attribution_and_file_reader_caps_special_files() {
+        let (mut state, _commands, events) = prompt_state(ViewId::new(3));
+        let tab_id = state.browser.active_tab_id().unwrap();
+        if let Some(tab) = state.browser.tab_mut(tab_id) {
+            tab.url = "https://shop.example/checkout".to_string();
+        }
+        queue(
+            &events,
+            EngineEvent::DialogRequested {
+                dialog_id: RequestId::new(4),
+                view_id: ViewId::new(3),
+                kind: solene_engine::DialogKind::Alert,
+                message: "Confirm payment".to_string(),
+                default_text: String::new(),
+            },
+        );
+        assert!(state.drain_engine());
+        let mut rt = rune::Runtime::new(
+            state,
+            crate::view::view,
+            (1280.0, 800.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("dialog-site").is_some());
+
+        // Special files like /dev/zero must be rejected immediately.
+        let err = read_regular_file_limited(Path::new("/dev/zero"), 1024).unwrap_err();
+        assert!(err.contains("regular file"));
     }
 }

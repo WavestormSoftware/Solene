@@ -66,6 +66,28 @@ pub(crate) fn default_bookmark_import_path() -> String {
     }
 }
 
+/// Read a UTF-8 regular file up to `max_bytes`, rejecting special files (like
+/// `/dev/zero` or FIFOs) and oversized files before loading them into memory.
+pub(crate) fn read_regular_file_limited(path: &Path, max_bytes: u64) -> Result<String, String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let meta = file.metadata().map_err(|error| error.to_string())?;
+    if !meta.file_type().is_file() {
+        return Err("not a regular file".to_string());
+    }
+    if meta.len() > max_bytes {
+        return Err(format!("file exceeds the {max_bytes}-byte limit"));
+    }
+    let mut bytes = Vec::with_capacity(meta.len().min(64 * 1024) as usize);
+    file.take(max_bytes + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(format!("file exceeds the {max_bytes}-byte limit"));
+    }
+    String::from_utf8(bytes).map_err(|_| "file is not valid UTF-8".to_string())
+}
+
 /// Expand a leading `~/` (or bare `~`) against `$HOME`.
 pub(crate) fn expand_user_path(input: &str) -> PathBuf {
     let trimmed = input.trim();
@@ -417,9 +439,10 @@ impl State {
                 Some("Bookmarks are not saved in private windows".to_string());
             return false;
         }
+        const MAX_BOOKMARKS_IMPORT_BYTES: u64 = 16 * 1024 * 1024;
         let raw = path.as_ref().to_string_lossy();
         let expanded = expand_user_path(&raw);
-        let contents = match std::fs::read_to_string(&expanded) {
+        let contents = match read_regular_file_limited(&expanded, MAX_BOOKMARKS_IMPORT_BYTES) {
             Ok(contents) => contents,
             Err(error) => {
                 self.session.import_error = Some(format!(
