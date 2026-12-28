@@ -199,7 +199,7 @@ fn dialog_button(
 
 /// Modal page dialogs (alert/confirm/prompt). Returns `None` when none is open.
 pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> Option<El> {
-    let dialog = s.basics.current_dialog()?;
+    let dialog = s.dialogs.current_dialog()?;
     let (role, title) = match dialog.kind {
         DialogKind::Alert => ("alertdialog", "Alert"),
         DialogKind::Confirm => ("dialog", "Confirm"),

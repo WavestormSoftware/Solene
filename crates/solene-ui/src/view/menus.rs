@@ -1,7 +1,7 @@
 //! Toolbar menu and site-controls popovers.
 
 use rune::{Color, El, Icon, Side, Tx, col, el, icon, row, text};
-use solene_core::AddressShows;
+use solene_core::{AddressShows, action_label};
 
 use crate::icons::{INFO, PIN, PIN_OFF, PLUS, ROTATE_CW, SETTINGS, SHIELD, X};
 use crate::state::{MenuKind, State, host_of_url};
@@ -183,6 +183,11 @@ fn menu_item(
     panel.child(item)
 }
 
+fn run_menu_action(s: &mut State, tx: &mut Tx, action: &'static str) {
+    s.close_menu(Some(tx));
+    let _ = crate::state::run_action(s, action, None, tx);
+}
+
 fn main_menu(s: &State, t: &ThemeTokens, mut panel: El) -> El {
     let shortcut_new = s
         .shortcut_label("tab.new")
@@ -193,15 +198,12 @@ fn main_menu(s: &State, t: &ThemeTokens, mut panel: El) -> El {
         panel,
         MenuItem::new(
             "menu-item-newtab",
-            "New tab",
+            action_label("tab.new"),
             Some(shortcut_new),
             Some(&PLUS),
             true,
         ),
-        |s, tx| {
-            s.close_menu(Some(tx));
-            s.new_tab();
-        },
+        |s, tx| run_menu_action(s, tx, "tab.new"),
     );
     let active = s.browser.active_tab();
     let pinned = active.is_some_and(|tab| tab.pinned);
@@ -218,10 +220,7 @@ fn main_menu(s: &State, t: &ThemeTokens, mut panel: El) -> El {
             Some(pin_icon),
             active.is_some(),
         ),
-        |s, tx| {
-            s.close_menu(Some(tx));
-            s.toggle_pin_active();
-        },
+        |s, tx| run_menu_action(s, tx, "tab.pin"),
     );
     let reload_enabled = s.can_reload();
     panel = menu_item(
@@ -233,16 +232,13 @@ fn main_menu(s: &State, t: &ThemeTokens, mut panel: El) -> El {
             if s.active_is_loading() {
                 "Stop loading"
             } else {
-                "Reload"
+                action_label("page.reload")
             },
             s.shortcut_label("page.reload"),
             Some(&ROTATE_CW),
             reload_enabled,
         ),
-        |s, tx| {
-            s.close_menu(Some(tx));
-            s.reload_or_stop();
-        },
+        |s, tx| run_menu_action(s, tx, "page.reload"),
     );
     panel = panel.child(separator(t));
     panel = menu_item(
@@ -250,26 +246,53 @@ fn main_menu(s: &State, t: &ThemeTokens, mut panel: El) -> El {
         t,
         panel,
         MenuItem::new(
+            "menu-item-history",
+            action_label("history.open"),
+            None,
+            None,
+            true,
+        ),
+        |s, tx| run_menu_action(s, tx, "history.open"),
+    );
+    panel = menu_item(
+        s,
+        t,
+        panel,
+        MenuItem::new(
+            "menu-item-downloads",
+            action_label("downloads.open"),
+            None,
+            None,
+            true,
+        ),
+        |s, tx| run_menu_action(s, tx, "downloads.open"),
+    );
+    panel = menu_item(
+        s,
+        t,
+        panel,
+        MenuItem::new(
             "menu-item-settings",
-            "Settings",
-            Some("Phase 5".to_string()),
+            action_label("settings.open"),
+            None,
             Some(&SETTINGS),
             true,
         ),
-        |s, tx| {
-            s.close_menu(Some(tx));
-        },
+        |s, tx| run_menu_action(s, tx, "settings.open"),
     );
     panel = panel.child(separator(t));
     panel = menu_item(
         s,
         t,
         panel,
-        MenuItem::new("menu-item-quit", "Quit Solene", None, Some(&X), true),
-        |s, tx| {
-            s.close_menu(Some(tx));
-            tx.quit();
-        },
+        MenuItem::new(
+            "menu-item-quit",
+            action_label("window.quit"),
+            None,
+            Some(&X),
+            true,
+        ),
+        |s, tx| run_menu_action(s, tx, "window.quit"),
     );
     panel
 }
@@ -281,20 +304,18 @@ fn profile_menu(s: &State, t: &ThemeTokens, mut panel: El) -> El {
         t,
     ));
     panel = panel.child(separator(t));
-    for (key, label, detail) in [
-        ("profile-item-history", "History", Some("Phase 3")),
-        ("profile-item-bookmarks", "Bookmarks", Some("Phase 3")),
-        ("profile-item-private", "Private window", Some("Phase 3")),
-        ("profile-item-settings", "Settings", Some("Phase 5")),
+    for (key, action) in [
+        ("profile-item-history", "history.open"),
+        ("profile-item-bookmarks", "bookmarks.open"),
+        ("profile-item-private", "window.private"),
+        ("profile-item-settings", "settings.open"),
     ] {
         panel = menu_item(
             s,
             t,
             panel,
-            MenuItem::new(key, label, detail.map(str::to_string), None, true),
-            |s, tx| {
-                s.close_menu(Some(tx));
-            },
+            MenuItem::new(key, action_label(action), None, None, true),
+            move |s, tx| run_menu_action(s, tx, action),
         );
     }
     panel
@@ -311,17 +332,17 @@ fn extensions_menu(s: &State, t: &ThemeTokens, mut panel: El) -> El {
         t,
     ));
     panel = panel.child(separator(t));
-    for (key, label, detail, glyph) in [
+    for (key, action, label, glyph) in [
         (
             "extensions-item-install",
+            "extensions.install",
             "Install from file…",
-            Some("Phase 4"),
             Some(&SHIELD),
         ),
         (
             "extensions-item-manage",
-            "Manage extensions",
-            Some("Phase 4"),
+            "extensions.manage",
+            action_label("extensions.manage"),
             Some(&INFO),
         ),
     ] {
@@ -329,10 +350,8 @@ fn extensions_menu(s: &State, t: &ThemeTokens, mut panel: El) -> El {
             s,
             t,
             panel,
-            MenuItem::new(key, label, detail.map(str::to_string), glyph, true),
-            |s, tx| {
-                s.close_menu(Some(tx));
-            },
+            MenuItem::new(key, label, None, glyph, true),
+            move |s, tx| run_menu_action(s, tx, action),
         );
     }
     panel

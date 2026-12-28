@@ -60,7 +60,8 @@ pub(crate) fn focus_border(
     _focused: bool,
     idle_border: Option<Color>,
 ) -> El {
-    el = el.no_focus_ring();
+    // Leave Rune's keyboard-only focus ring intact; only apply the optional
+    // idle border.
     if let Some(color) = idle_border {
         el = el.border(1.0, color);
     }
@@ -202,11 +203,7 @@ pub(crate) fn action_button(
     if let Some(description) = spec.description {
         button = button.description(description);
     }
-    if spec.focused {
-        focus_border(button, t, true, None)
-    } else {
-        button.no_focus_ring()
-    }
+    focus_border(button, t, spec.focused, None)
 }
 
 pub(crate) fn primary_button(

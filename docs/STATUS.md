@@ -500,3 +500,57 @@ page at startup.
 - Phase 2 ASan: bridge+bridge-smoke built with `-fsanitize=address`;
   `detect_leaks=0` run exit 0; default LSan reports 599 B system fontconfig
   leak (see Gate checks).
+
+## Phase 3-5 work on `phase-3-5` (started 28 Dec 2026)
+
+### Part A: foundation
+
+- `crates/solene-ui/src/state.rs` split into `state/{mod,tabs,address,frames,
+  input,dialogs,config,actions,scenes}.rs` with tests split under
+  `state/tests/{core,tabs,address,frames,input,dialogs,config,actions}.rs`
+  (behaviour preserved; all 62 UI tests still pass before new tests).
+  `state/dialogs.rs` now owns page dialogs, clipboard, errors, popups and the
+  shared prompt queue.
+- `bridge/src/engine.cpp` split into `engine.cpp` (host/lifecycle), 
+  `commands.cpp` (command dispatch/handlers), `frames.cpp` (frame emit/release
+  and view frame hooks), `api.cpp` (C ABI wrappers) and a new `prompts.cpp`.
+  `crates/solene-engine/src/real.rs` split into `real/{mod,ffi,events,commands,
+  tests}.rs`. Bridge builds cleanly.
+- Bridge API version raised to 3. Clipboard reads no longer auto-accept:
+  `SOLENE_EVENT_CLIPBOARD_READ_REQUESTED` + `solene_bridge_answer_clipboard_read`
+  replace the automatic `on_answer(true)`; pending reads are denied on view
+  close/crash. The UI shows a modal prompt naming the site; safe choice is
+  `Block` and focused; navigating away/crashing/closing the view closes the
+  prompt and denies the read. `real-smoke --normal` now waits for the prompt
+  event and answers allow explicitly; smoke/test mode keeps LibWebView's
+  auto-deny.
+- Shared prompt system in `state/dialogs.rs` +
+  `view/prompts.rs`: one queue/renderer for clipboard, popups and future
+  permissions/downloads/extensions; modal prompts are rendered last at the root
+  over a hit-blocking scrim, labelled `alertdialog`, with the safe action
+  autofocused and the site named; prompts are tied to their tab/view and closed
+  on navigation/crash/close.
+- Popup blocker: popups need a recent user gesture on the active, visible
+  opener tab (within 5 s) or an `allow for this site` entry; otherwise
+  `AnswerPopup` is rejected and a small `popup-blocked-notice` card (with `Keep
+  blocked` and `Allow for this site`) is shown for that tab. One gesture
+  authorizes one popup; navigation clears it, and background tabs cannot use an
+  old gesture. Allowing records the origin (scheme, host and port; private
+  origins use a separate `private:` scope), opens the blocked URL in a tab, and
+  allows later popups from that origin. Notices close on navigation/tab close.
+  Review fixes: crash cancels pending clipboard reads, view destruction detaches
+  handlers before cancelling reads (and detached/no-callback views deny
+  immediately), and `PopupRequest` keeps the opener's private flag so a popup
+  whose opener closed before `ViewCreated` still opens private.
+- Action list in `solene-core/src/actions.rs` (36 named actions, labels, default
+  chords); `state/actions.rs` dispatches through it, menus and toolbar buttons
+  call `run_action`, and shortcut defaults/fallback come from the same list.
+- Keyboard-only focus outline: removed transparent/no-focus-ring overrides on
+  chrome and set Rune's default `focus_ring(2.0, 2.0, accent)`; Rune shows it
+  only after keyboard focus, not after mouse presses.
+- Multi-window design: Rune supports shared-state secondary windows
+  (`SharedWindowSpec` + `App::shared_window`/`Tx::open_shared_window`) and
+  LibWebView supports many views in one Application; added `WindowId`,
+  `WindowState` and `WindowSet` to `solene-core` (main window ID 1, private flag,
+  active/focus/visibility) for phase 3 private windows and phase 4 window
+  reports.

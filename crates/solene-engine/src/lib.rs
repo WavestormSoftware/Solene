@@ -1,4 +1,4 @@
-use solene_core::{FrameId, RequestId, ViewId};
+use solene_core::{ClipboardReadId, FrameId, RequestId, ViewId};
 use std::fmt;
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
@@ -416,6 +416,11 @@ pub enum EngineCommand {
         accept: bool,
         text: Option<String>,
     },
+    AnswerClipboardRead {
+        request_id: RequestId,
+        read_id: ClipboardReadId,
+        accept: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -497,6 +502,10 @@ pub enum EngineEvent {
         kind: DialogKind,
         message: String,
         default_text: String,
+    },
+    ClipboardReadRequested {
+        read_id: ClipboardReadId,
+        view_id: ViewId,
     },
     /// The engine host received a process termination signal (SIGINT/SIGTERM).
     /// The host should shut the application down through its normal quit path.

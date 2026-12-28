@@ -1,6 +1,6 @@
 //! Headless smoke test for the real LibWebView engine trait path.
 
-use solene_core::{FrameId, RequestId, ViewId};
+use solene_core::{ClipboardReadId, FrameId, RequestId, ViewId};
 use solene_engine::real::{RealEngine, RealEngineMode, RealEngineOptions};
 use solene_engine::{
     CreateViewOptions, DialogKind, Engine, EngineCommand, EngineError, EngineEvent, EngineReply,
@@ -286,6 +286,7 @@ struct SmokeContext {
     expected_crashes: HashSet<ViewId>,
     dialogs: Vec<DialogInfo>,
     clipboard_changes: Vec<(ViewId, String)>,
+    clipboard_read_requests: Vec<(ClipboardReadId, ViewId)>,
     shutdown_requested: bool,
     pending_frame_releases: HashMap<RequestId, (ViewId, FrameId)>,
     released_frames: usize,
@@ -304,6 +305,7 @@ impl SmokeContext {
             expected_crashes: HashSet::new(),
             dialogs: Vec::new(),
             clipboard_changes: Vec::new(),
+            clipboard_read_requests: Vec::new(),
             shutdown_requested: false,
             pending_frame_releases: HashMap::new(),
             released_frames: 0,
@@ -437,6 +439,9 @@ impl SmokeContext {
             }
             EngineEvent::ClipboardChanged { view_id, text } => {
                 self.clipboard_changes.push((view_id, text));
+            }
+            EngineEvent::ClipboardReadRequested { read_id, view_id } => {
+                self.clipboard_read_requests.push((read_id, view_id));
             }
             EngineEvent::ShutdownRequested => {
                 self.shutdown_requested = true;
@@ -1548,6 +1553,45 @@ fn run(options: RealEngineOptions) -> Result<(), String> {
             &mut seen_wake,
             "click external-clipboard read",
         )?;
+        if normal_mode {
+            // No page may read the clipboard without an explicit answer: wait
+            // for the prompt event, then allow this one read.
+            if let Err(error) = pump_until(
+                &engine,
+                &wake,
+                &mut context,
+                &mut seen_wake,
+                Instant::now() + Duration::from_secs(15),
+                "clipboard read confirmation request",
+                |context| {
+                    context
+                        .clipboard_read_requests
+                        .iter()
+                        .any(|(_, view)| *view == clipboard_view)
+                },
+            ) {
+                return Err(error);
+            }
+            let read_id = context
+                .clipboard_read_requests
+                .iter()
+                .rev()
+                .find(|(_, view)| *view == clipboard_view)
+                .map(|(id, _)| *id)
+                .expect("clipboard read request id");
+            send_ok(
+                &engine,
+                &wake,
+                &mut context,
+                &mut seen_wake,
+                "allow external clipboard read",
+                |request_id| EngineCommand::AnswerClipboardRead {
+                    request_id,
+                    read_id,
+                    accept: true,
+                },
+            )?;
+        }
         let expected_clipboard_title = if normal_mode {
             "clip:external clip"
         } else {

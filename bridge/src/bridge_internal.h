@@ -22,6 +22,8 @@
 #include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/ViewImplementation.h>
 
+#include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <cstdint>
@@ -78,6 +80,11 @@ struct PendingDialog {
     int32_t type { 0 };
 };
 
+struct PendingClipboardRead {
+    solene_view_id view_id { 0 };
+    Function<void(bool)> answer;
+};
+
 struct QueuedDialog {
     solene_dialog_id dialog_id { 0 };
     int32_t type { 0 };
@@ -107,6 +114,7 @@ enum class CommandKind {
     CutSelection,
     PasteFromClipboard,
     AnswerDialog,
+    AnswerClipboardRead,
     Shutdown,
 };
 
@@ -117,6 +125,7 @@ struct Command {
     solene_frame_id frame_id { 0 };
     solene_popup_id popup_id { 0 };
     solene_dialog_id dialog_id { 0 };
+    solene_clipboard_read_id clipboard_read_id { 0 };
     solene_view_id opener { 0 };
     std::string text;
     uint32_t viewport_width { 0 };
@@ -289,6 +298,10 @@ public:
 
     // Implemented in basics.cpp.
     void emit_clipboard_changed(solene_view_id view_id, StringView text);
+    void emit_clipboard_read_requested(solene_clipboard_read_id read_id, solene_view_id view_id);
+    void request_clipboard_read(solene_view_id view_id, Function<void(bool)> answer);
+    void cancel_clipboard_reads_for_view(solene_view_id view_id);
+    void handle_answer_clipboard_read(Command const& command);
     void emit_dialog_requested(solene_dialog_id dialog_id, solene_view_id view_id, int32_t dialog_type,
         StringView message, StringView default_text);
     solene_dialog_id allocate_dialog_id();
@@ -362,11 +375,42 @@ private:
     std::unordered_map<solene_popup_id, solene_view_id> m_pending_popups;
     std::unordered_map<solene_view_id, std::unordered_set<solene_frame_id>> m_outstanding_frames;
     std::unordered_map<solene_dialog_id, PendingDialog> m_pending_dialogs;
+    std::unordered_map<solene_clipboard_read_id, PendingClipboardRead> m_pending_clipboard_reads;
     std::string m_clipboard_text;
     solene_view_id m_next_view_id { 1 };
     solene_popup_id m_next_popup_id { 1 };
     solene_frame_id m_next_frame_id { 1 };
     solene_dialog_id m_next_dialog_id { 1 };
+    solene_clipboard_read_id m_next_clipboard_read_id { 1 };
 };
 
+
+inline std::atomic<bool> s_engine_exists { false };
+
+inline bool copy_string(solene_str value, std::string& out)
+{
+    if (value.len == 0) {
+        out.clear();
+        return true;
+    }
+    if (!value.data)
+        return false;
+    out.assign(value.data, value.len);
+    return true;
+}
+
+inline Optional<Web::DevicePixelSize> device_viewport_size(uint32_t width, uint32_t height, float scale)
+{
+    if (width == 0 || height == 0 || !std::isfinite(scale) || scale <= 0.0f)
+        return {};
+    double scaled_width = static_cast<double>(width) * static_cast<double>(scale);
+    double scaled_height = static_cast<double>(height) * static_cast<double>(scale);
+    if (!(scaled_width > 0.0) || !(scaled_height > 0.0) || scaled_width > 65536.0 || scaled_height > 65536.0)
+        return {};
+    int device_width = static_cast<int>(std::lround(scaled_width));
+    int device_height = static_cast<int>(std::lround(scaled_height));
+    if (device_width <= 0 || device_height <= 0)
+        return {};
+    return Web::DevicePixelSize { device_width, device_height };
+}
 }

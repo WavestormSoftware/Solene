@@ -1,4 +1,4 @@
-use crate::ids::{TabId, ViewId};
+use crate::ids::{TabId, ViewId, WindowId};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum LoadState {
@@ -288,6 +288,110 @@ impl BrowserState {
     }
 }
 
+/// State for one top-level browser window. Views are engine-global, while
+/// tabs, active selection, private mode and focus belong to the window.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowState {
+    pub id: WindowId,
+    pub browser: BrowserState,
+    pub private: bool,
+    pub focused: bool,
+    pub visible: bool,
+}
+
+impl WindowState {
+    pub fn new(id: WindowId, private: bool) -> Self {
+        Self {
+            id,
+            browser: BrowserState::new(),
+            private,
+            focused: true,
+            visible: true,
+        }
+    }
+}
+
+/// Ordered set of top-level windows for one engine process. The first window
+/// is always the primary (`WindowId::new(1)`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowSet {
+    pub windows: Vec<WindowState>,
+    pub active: Option<WindowId>,
+    next_id: u64,
+}
+
+impl Default for WindowSet {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WindowSet {
+    pub fn new() -> Self {
+        let mut set = Self {
+            windows: Vec::new(),
+            active: None,
+            next_id: 1,
+        };
+        let id = set.add(false);
+        set.active = Some(id);
+        set
+    }
+
+    pub fn add(&mut self, private: bool) -> WindowId {
+        let id = WindowId::new(self.next_id);
+        self.next_id += 1;
+        self.windows.push(WindowState::new(id, private));
+        if self.active.is_none() {
+            self.active = Some(id);
+        }
+        id
+    }
+
+    pub fn active_window(&self) -> Option<&WindowState> {
+        let id = self.active?;
+        self.window(id)
+    }
+
+    pub fn active_window_mut(&mut self) -> Option<&mut WindowState> {
+        let id = self.active?;
+        self.window_mut(id)
+    }
+
+    pub fn window(&self, id: WindowId) -> Option<&WindowState> {
+        self.windows.iter().find(|window| window.id == id)
+    }
+
+    pub fn window_mut(&mut self, id: WindowId) -> Option<&mut WindowState> {
+        self.windows.iter_mut().find(|window| window.id == id)
+    }
+
+    pub fn select_window(&mut self, id: WindowId) -> bool {
+        if self.window(id).is_some() {
+            self.active = Some(id);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Remove a window. Closing the last window leaves no windows; the host
+    /// decides whether to quit. Returns the new active window, if any.
+    pub fn remove_window(&mut self, id: WindowId) -> Option<WindowId> {
+        let Some(index) = self.windows.iter().position(|window| window.id == id) else {
+            return self.active;
+        };
+        self.windows.remove(index);
+        if self.active == Some(id) {
+            self.active = self
+                .windows
+                .get(index.min(self.windows.len().saturating_sub(1)))
+                .map(|window| window.id);
+        }
+        self.active
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,5 +429,22 @@ mod tests {
         assert!(state.active_tab().unwrap().navigation.load.is_failed());
         assert!(state.crash(id, "renderer gone"));
         assert!(state.active_tab().unwrap().navigation.load.is_crashed());
+    }
+    #[test]
+    fn window_set_tracks_private_and_active_windows() {
+        let mut set = WindowSet::new();
+        let main = set.active.unwrap();
+        assert!(!set.window(main).unwrap().private);
+        let private = set.add(true);
+        assert!(set.window(private).unwrap().private);
+        assert_eq!(set.windows.len(), 2);
+        assert!(set.select_window(private));
+        assert_eq!(set.active, Some(private));
+        assert_eq!(set.remove_window(private), Some(main));
+        assert_eq!(set.windows.len(), 1);
+        assert_eq!(set.remove_window(main), None);
+        assert!(set.windows.is_empty());
+        let fresh = set.add(false);
+        assert!(set.select_window(fresh));
     }
 }

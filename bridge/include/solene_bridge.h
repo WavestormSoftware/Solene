@@ -43,12 +43,13 @@
  *    frees the handle. The callback/userdata pair must stay valid until
  *    solene_bridge_destroy() returns.
  *
- * API version 2 delivers CPU frames only (SOLENE_FRAME_KIND_CPU); the dma-buf
- * frame payload is declared for a later version and is not emitted. Version 2
- * adds the normal (non-headless, persistent-profile) app host mode, input and
- * IME commands, cursor/focus/visibility events, clipboard commands/events,
- * page dialog events, a shutdown request event for process signals and a
- * silent frame-release acknowledgement helper.
+ * API version 3 delivers CPU frames only (SOLENE_FRAME_KIND_CPU); the dma-buf
+ * frame payload is declared for a later version and is not emitted. Version 3
+ * adds the clipboard read confirmation request/answer pair so the host must
+ * explicitly allow or deny every page clipboard read; no page can read the
+ * clipboard without an answer. (Version 2 added the normal
+ * persistent-profile host mode, input/IME commands, cursor/focus/visibility
+ * events, clipboard/dialog events, shutdown requests and silent frame release.)
  */
 
 #ifndef SOLENE_BRIDGE_H
@@ -61,7 +62,7 @@
 extern "C" {
 #endif
 
-#define SOLENE_BRIDGE_API_VERSION 2u
+#define SOLENE_BRIDGE_API_VERSION 3u
 
 /* Opaque engine handle. */
 typedef struct solene_bridge solene_bridge;
@@ -72,6 +73,7 @@ typedef uint64_t solene_request_id;
 typedef uint64_t solene_frame_id;
 typedef uint64_t solene_popup_id;
 typedef uint64_t solene_dialog_id;
+typedef uint64_t solene_clipboard_read_id;
 
 /* Fixed-width status values (maps to solene_engine::EngineError in Rust). */
 typedef int32_t solene_status;
@@ -152,6 +154,10 @@ enum {
     /* The host process received SIGINT/SIGTERM. The engine stays alive until
      * the host shuts it down; the event has no payload. */
     SOLENE_EVENT_SHUTDOWN_REQUESTED = 17,
+    /* A page wants to read the system clipboard. Answer with
+     * solene_bridge_answer_clipboard_read(); until then the read waits and
+     * must not be treated as allowed. */
+    SOLENE_EVENT_CLIPBOARD_READ_REQUESTED = 18,
 };
 
 /* Frame payload tags for solene_frame_ready_event.frame_kind. */
@@ -482,6 +488,11 @@ typedef struct solene_dialog_requested_event {
     solene_str default_text;
 } solene_dialog_requested_event;
 
+typedef struct solene_clipboard_read_requested_event {
+    solene_clipboard_read_id read_id;
+    solene_view_id view_id;
+} solene_clipboard_read_requested_event;
+
 typedef struct solene_popup_requested_event {
     solene_popup_id popup_id;
     solene_view_id opener;
@@ -512,6 +523,7 @@ typedef struct solene_event {
         solene_input_method_state_event input_method_state;
         solene_clipboard_changed_event clipboard_changed;
         solene_dialog_requested_event dialog_requested;
+        solene_clipboard_read_requested_event clipboard_read_requested;
     } u;
 } solene_event;
 
@@ -652,6 +664,13 @@ solene_status solene_bridge_paste_from_clipboard(solene_bridge* bridge,
 solene_status solene_bridge_answer_dialog(solene_bridge* bridge,
     solene_request_id request_id, solene_dialog_id dialog_id, int32_t accept,
     solene_str text);
+
+/* Answer a SOLENE_EVENT_CLIPBOARD_READ_REQUESTED. The pending read resolves
+ * with `accept` (non-zero allows the page to read the clipboard, zero denies).
+ * Unknown/already-cancelled read IDs reply with INVALID_REQUEST. */
+solene_status solene_bridge_answer_clipboard_read(solene_bridge* bridge,
+    solene_request_id request_id, solene_clipboard_read_id read_id,
+    int32_t accept);
 
 #ifdef __cplusplus
 }

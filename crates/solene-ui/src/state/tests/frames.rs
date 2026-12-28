@@ -1,0 +1,539 @@
+#![allow(unused_imports)]
+use super::*;
+
+#[test]
+fn frames_accept_rgba_and_strided_pixel_layouts() {
+    let (mut state, commands, events) = state_with_active_view(ViewId::new(12), true);
+    let rgba = CpuFrame {
+        width: 2,
+        height: 2,
+        stride: 12,
+        format: PixelFormat::Rgba8888Premultiplied,
+        pixels: vec![
+            10, 20, 30, 255, 40, 50, 60, 255, 1, 2, 3, 4, 70, 80, 90, 255, 100, 110, 120, 255, 5,
+            6, 7, 8,
+        ],
+    };
+    let (converted, stride) = cpu_frame_to_byte_frame(rgba.clone());
+    assert_eq!(stride, 12);
+    assert!(matches!(converted.format, Format::Bgra));
+    // Row 0: RGBA -> BGRA, then padding; row 1 starts after the 12-byte stride.
+    assert_eq!(
+        &converted.planes[0][0..8],
+        &[30, 20, 10, 255, 60, 50, 40, 255]
+    );
+    assert_eq!(
+        &converted.planes[0][12..20],
+        &[90, 80, 70, 255, 120, 110, 100, 255]
+    );
+
+    queue(
+        &events,
+        EngineEvent::FrameReady {
+            view_id: ViewId::new(12),
+            frame_id: FrameId::new(1),
+            frame: FrameData::Cpu(rgba),
+        },
+    );
+    assert!(state.drain_engine());
+    {
+        let surface = state.surfaces.get(&ViewId::new(12)).expect("surface");
+        let frame = surface.latest().expect("latest frame");
+        assert_eq!(frame.size, [2, 2]);
+        assert!(matches!(frame.format, Format::Bgra));
+    }
+    let sent = take_commands(&commands);
+    assert!(matches!(
+        sent.as_slice(),
+        [EngineCommand::ReleaseFrame { frame_id, .. }] if *frame_id == FrameId::new(1)
+    ));
+
+    let bgra = CpuFrame {
+        width: 2,
+        height: 2,
+        stride: 8,
+        format: PixelFormat::Bgra8888Premultiplied,
+        pixels: vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    };
+    let (converted, stride) = cpu_frame_to_byte_frame(bgra.clone());
+    assert_eq!(stride, 8);
+    assert!(matches!(converted.format, Format::Bgra));
+    assert_eq!(
+        &converted.planes[0],
+        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    );
+
+    // Padded RGBA rows must be swizzled at each row's real stride offset.
+    let rgba_padded = CpuFrame {
+        width: 2,
+        height: 2,
+        stride: 10,
+        format: PixelFormat::Rgba8888Premultiplied,
+        pixels: vec![
+            1, 2, 3, 255, 4, 5, 6, 255, 90, 91, 10, 20, 30, 255, 40, 50, 60, 255, 80, 81,
+        ],
+    };
+    let (converted, stride) = cpu_frame_to_byte_frame(rgba_padded);
+    assert_eq!(stride, 10);
+    assert_eq!(&converted.planes[0][0..8], &[3, 2, 1, 255, 6, 5, 4, 255]);
+    assert_eq!(
+        &converted.planes[0][10..18],
+        &[30, 20, 10, 255, 60, 50, 40, 255]
+    );
+
+    // Opaque BGRx/RGBx formats keep their channel order and report opaque formats.
+    let bgrx = CpuFrame {
+        width: 1,
+        height: 1,
+        stride: 4,
+        format: PixelFormat::Bgrx8888,
+        pixels: vec![1, 2, 3, 0],
+    };
+    let (converted, _) = cpu_frame_to_byte_frame(bgrx);
+    assert!(matches!(converted.format, Format::Bgrx));
+    assert_eq!(converted.planes[0], [1, 2, 3, 0]);
+    let rgbx = CpuFrame {
+        width: 1,
+        height: 1,
+        stride: 4,
+        format: PixelFormat::Rgbx8888,
+        pixels: vec![1, 2, 3, 0],
+    };
+    let (converted, _) = cpu_frame_to_byte_frame(rgbx);
+    assert!(matches!(converted.format, Format::Rgbx));
+    assert_eq!(converted.planes[0], [1, 2, 3, 0]);
+    queue(
+        &events,
+        EngineEvent::FrameReady {
+            view_id: ViewId::new(12),
+            frame_id: FrameId::new(2),
+            frame: FrameData::Cpu(bgra),
+        },
+    );
+    assert!(state.drain_engine());
+    let sent = take_commands(&commands);
+    assert!(matches!(
+        sent.as_slice(),
+        [EngineCommand::ReleaseFrame { frame_id, .. }] if *frame_id == FrameId::new(2)
+    ));
+}
+
+#[test]
+fn draining_releases_every_queued_frame_beyond_256_events() {
+    let (mut state, commands, events) = state_with_active_view(ViewId::new(30), true);
+    for frame_id in 1..=300u64 {
+        queue(&events, frame_event(ViewId::new(30), frame_id, 7));
+    }
+    assert!(state.drain_engine());
+    let sent = take_commands(&commands);
+    assert_eq!(sent.len(), 300);
+    let mut released = Vec::new();
+    for command in sent {
+        match command {
+            EngineCommand::ReleaseFrame {
+                view_id, frame_id, ..
+            } => {
+                assert_eq!(view_id, ViewId::new(30));
+                released.push(frame_id.get());
+            }
+            other => panic!("expected ReleaseFrame, got {other:?}"),
+        }
+    }
+    assert_eq!(released, (1..=300u64).collect::<Vec<_>>());
+}
+
+#[test]
+fn drain_budget_bounds_work_and_marks_more_events_pending() {
+    let (mut state, commands, events) = state_with_active_view(ViewId::new(33), true);
+    for frame_id in 1..=1100u64 {
+        queue(&events, frame_event(ViewId::new(33), frame_id, 7));
+    }
+    assert!(state.drain_engine());
+    assert!(state.engine_drain_pending);
+    let first: Vec<u64> = take_commands(&commands)
+        .into_iter()
+        .filter_map(|command| match command {
+            EngineCommand::ReleaseFrame { frame_id, .. } => Some(frame_id.get()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(first.len(), DRAIN_EVENT_BUDGET);
+    assert!(state.drain_engine());
+    assert!(!state.engine_drain_pending);
+    let rest: Vec<u64> = take_commands(&commands)
+        .into_iter()
+        .filter_map(|command| match command {
+            EngineCommand::ReleaseFrame { frame_id, .. } => Some(frame_id.get()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rest.len(), 1100 - DRAIN_EVENT_BUDGET);
+    assert_eq!(
+        first.into_iter().chain(rest).collect::<Vec<_>>(),
+        (1..=1100u64).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn viewport_measures_the_page_surface_shell_not_the_card() {
+    use rune::{Env, Runtime};
+
+    // Even on New Tab before any engine view or frame exists, the page-surface
+    // shell measures its exact rect and monitor scale from frame 0.
+    let (state, _commands, _events) = fake_state();
+    let mut rt = Runtime::new(
+        state,
+        crate::view::view,
+        (1280.0, 800.0),
+        Env::new(true, 1.5),
+    );
+    rt.frame(0.0);
+    rt.frame(0.0);
+    assert_eq!(rt.state.viewport, ViewportSize::new(1078, 758, 1.5));
+
+    // Loading (with the overlay loading-line visible) and Loaded keep the exact
+    // same 1078x758 page-surface height with no 3 px layout shift.
+    let (mut state, _commands, events) = state_with_active_view(ViewId::new(32), false);
+    queue(&events, frame_event(ViewId::new(32), 1, 7));
+    assert!(state.drain_engine());
+    let mut rt = Runtime::new(
+        state,
+        crate::view::view,
+        (1280.0, 800.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    rt.frame(0.0);
+    assert_eq!(rt.state.viewport, ViewportSize::new(1078, 758, 1.0));
+
+    queue(
+        &events,
+        EngineEvent::LoadFinished {
+            view_id: ViewId::new(32),
+            url: "https://example.com/".to_string(),
+        },
+    );
+    rt.update(|s, _| {
+        assert!(s.drain_engine());
+    });
+    rt.frame(0.0);
+    rt.frame(0.0);
+    assert_eq!(rt.state.viewport, ViewportSize::new(1078, 758, 1.0));
+}
+
+#[test]
+fn create_view_resizes_on_reply_only_if_viewport_changed_in_flight() {
+    let (mut state, commands, events) = fake_state();
+    state.viewport = ViewportSize::new(900, 600, 1.0);
+    state.navigate_active("example.com");
+    let create_req = match take_commands(&commands).as_slice() {
+        [EngineCommand::CreateView { request_id, .. }] => *request_id,
+        other => panic!("expected CreateView, got {other:?}"),
+    };
+
+    // Window resizes before CreateView finishes.
+    state.update_viewport([0.0, 40.0, 1078.0, 758.0], 1.5);
+    assert!(take_commands(&commands).is_empty());
+
+    queue(
+        &events,
+        EngineEvent::Reply {
+            request_id: create_req,
+            reply: Ok(EngineReply::ViewCreated {
+                view_id: ViewId::new(9),
+            }),
+        },
+    );
+    assert!(state.drain_engine());
+    let sent = take_commands(&commands);
+    assert!(sent.iter().any(|command| matches!(
+        command,
+        EngineCommand::Resize { view_id, viewport, .. }
+            if *view_id == ViewId::new(9) && *viewport == ViewportSize::new(1078, 758, 1.5)
+    )));
+}
+
+#[test]
+fn update_viewport_resizes_only_active_tab_and_ignores_degenerate_rects() {
+    let (mut state, commands, _events) = state_with_active_view(ViewId::new(1), true);
+    let second = state.browser.new_tab("https://second.example/", "Second");
+    state.browser.set_view(second, Some(ViewId::new(2)));
+    state.sync_view_state();
+    let _ = take_commands(&commands);
+
+    // Degenerate / minimized rects must be ignored.
+    let before = state.viewport;
+    state.update_viewport([0.0, 0.0, 0.0, 0.0], 1.0);
+    state.update_viewport([0.0, 0.0, f32::NAN, 700.0], 1.0);
+    assert_eq!(state.viewport, before);
+    assert!(take_commands(&commands).is_empty());
+
+    // Real resize updates only the active tab's view immediately.
+    state.update_viewport([201.0, 41.0, 1200.0, 820.0], 1.25);
+    let sent = take_commands(&commands);
+    assert!(matches!(
+        sent.as_slice(),
+        [EngineCommand::Resize { view_id, viewport, .. }]
+            if *view_id == ViewId::new(1) && *viewport == ViewportSize::new(1200, 820, 1.25)
+    ));
+
+    // Switching to the hidden tab catches it up to the new viewport.
+    state.select_tab(second);
+    let sent = take_commands(&commands);
+    assert!(sent.iter().any(|command| matches!(
+        command,
+        EngineCommand::Resize { view_id, viewport, .. }
+            if *view_id == ViewId::new(2) && *viewport == ViewportSize::new(1200, 820, 1.25)
+    )));
+}
+
+#[test]
+fn frame_coalescing_releases_every_frame_and_recycles_superseded_buffers() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct RecyclingEngine {
+        commands: CommandLog,
+        events: EventQueue,
+        recycled: Arc<AtomicUsize>,
+    }
+
+    impl Engine for RecyclingEngine {
+        fn capabilities(&self) -> EngineCapabilities {
+            EngineCapabilities {
+                cpu_frames: true,
+                dmabuf_frames: false,
+                popups: true,
+                crash_events: true,
+            }
+        }
+
+        fn send(&self, command: EngineCommand) -> Result<(), EngineError> {
+            self.commands.lock().unwrap().push(command);
+            Ok(())
+        }
+
+        fn poll_event(&self) -> Option<EngineEvent> {
+            self.events.lock().unwrap().pop_front()
+        }
+
+        fn set_wake_callback(&self, _callback: Option<WakeCallback>) {}
+
+        fn cpu_buffer_recycler(&self) -> Option<BufferRecycler> {
+            let recycled = Arc::clone(&self.recycled);
+            Some(Arc::new(move |buf| {
+                assert!(buf.capacity() > 0);
+                recycled.fetch_add(1, Ordering::SeqCst);
+            }))
+        }
+
+        fn shutdown(&self) -> Result<(), EngineError> {
+            Ok(())
+        }
+    }
+
+    let commands: CommandLog = Arc::new(Mutex::new(Vec::new()));
+    let events: EventQueue = Arc::new(Mutex::new(VecDeque::new()));
+    let recycled = Arc::new(AtomicUsize::new(0));
+    let engine = RecyclingEngine {
+        commands: Arc::clone(&commands),
+        events: Arc::clone(&events),
+        recycled: Arc::clone(&recycled),
+    };
+    let mut state = State::for_test(Box::new(engine));
+    let tab = state.browser.active_tab_id().unwrap();
+    if let Some(tab) = state.browser.tab_mut(tab) {
+        tab.url = "https://example.com/".to_string();
+        tab.navigation.load = LoadState::Loaded;
+    }
+    state.browser.set_view(tab, Some(ViewId::new(5)));
+    state.sync_view_state();
+    let _ = take_commands(&commands);
+
+    for id in 1..=5u64 {
+        queue(&events, frame_event(ViewId::new(5), id, id as u8));
+    }
+    assert!(state.drain_engine());
+
+    // All 5 frames must be acknowledged with ReleaseFrame in order.
+    let released: Vec<u64> = take_commands(&commands)
+        .into_iter()
+        .filter_map(|cmd| match cmd {
+            EngineCommand::ReleaseFrame {
+                view_id, frame_id, ..
+            } if view_id == ViewId::new(5) => Some(frame_id.get()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(released, vec![1, 2, 3, 4, 5]);
+
+    // The 4 superseded frames were recycled immediately without uploading,
+    // and the surface holds the newest frame (5).
+    assert_eq!(recycled.load(Ordering::SeqCst), 4);
+    let latest = state
+        .surfaces
+        .get(&ViewId::new(5))
+        .and_then(|surface| surface.latest_video_frame())
+        .expect("latest frame uploaded");
+    assert_eq!(latest.id(), 5);
+    assert_eq!(latest.as_bytes().expect("packed bytes").planes[0][0], 5);
+
+    // Dropping the surface recycles the 5th buffer too.
+    drop(latest);
+    state.surfaces.remove(&ViewId::new(5));
+    assert_eq!(recycled.load(Ordering::SeqCst), 5);
+}
+
+#[test]
+fn frame_for_a_missing_tab_is_still_released_once() {
+    let (mut state, commands, events) = fake_state();
+    queue(&events, frame_event(ViewId::new(90), 7, 1));
+    assert!(!state.drain_engine());
+    assert!(!state.surfaces.contains_key(&ViewId::new(90)));
+    let sent = take_commands(&commands);
+    assert!(matches!(
+        sent.as_slice(),
+        [EngineCommand::ReleaseFrame { view_id, frame_id, .. }]
+            if *view_id == ViewId::new(90) && *frame_id == FrameId::new(7)
+    ));
+}
+
+#[test]
+fn frames_only_push_for_the_visible_tab_and_release_once() {
+    let (mut state, commands, events) = state_with_active_view(ViewId::new(7), true);
+    let second_tab = state.browser.new_tab("https://second.example/", "Second");
+    if let Some(tab) = state.browser.tab_mut(second_tab) {
+        tab.navigation.load = LoadState::Loaded;
+    }
+    state.browser.set_view(second_tab, Some(ViewId::new(8)));
+    state.sync_view_state();
+    let _ = take_commands(&commands);
+
+    // Active view: push the frame and release it exactly once.
+    queue(&events, frame_event(ViewId::new(7), 1, 10));
+    assert!(state.drain_engine());
+    assert!(state.surfaces.contains_key(&ViewId::new(7)));
+    let sent = take_commands(&commands);
+    assert_eq!(sent.len(), 1);
+    assert!(matches!(
+        &sent[0],
+        EngineCommand::ReleaseFrame { view_id, frame_id, .. }
+            if *view_id == ViewId::new(7) && *frame_id == FrameId::new(1)
+    ));
+
+    // Hidden view: drop the frame without creating a surface, release it once.
+    queue(&events, frame_event(ViewId::new(8), 2, 20));
+    assert!(!state.drain_engine());
+    assert!(!state.surfaces.contains_key(&ViewId::new(8)));
+    let sent = take_commands(&commands);
+    assert_eq!(sent.len(), 1);
+    assert!(matches!(
+        &sent[0],
+        EngineCommand::ReleaseFrame { view_id, frame_id, .. }
+            if *view_id == ViewId::new(8) && *frame_id == FrameId::new(2)
+    ));
+
+    // Switching tabs makes the new view visible (and refreshes it), hides the old one.
+    let first_tab = state
+        .browser
+        .tabs
+        .iter()
+        .find(|tab| tab.view == Some(ViewId::new(7)))
+        .unwrap()
+        .id;
+    state.select_tab(second_tab);
+    let sent = take_commands(&commands);
+    assert!(sent.iter().any(|command| matches!(
+        command,
+        EngineCommand::SetVisible {
+            view_id,
+            visible: false,
+            ..
+        } if *view_id == ViewId::new(7)
+    )));
+    assert!(sent.iter().any(|command| matches!(
+        command,
+        EngineCommand::SetVisible {
+            view_id,
+            visible: true,
+            ..
+        } if *view_id == ViewId::new(8)
+    )));
+    assert!(sent.iter().any(|command| matches!(
+        command,
+        EngineCommand::Resize { view_id, .. } if *view_id == ViewId::new(8)
+    )));
+
+    // Now view 8 is pushed; view 7's late frame is dropped and released once.
+    queue(&events, frame_event(ViewId::new(8), 3, 30));
+    assert!(state.drain_engine());
+    assert!(state.surfaces.contains_key(&ViewId::new(8)));
+    let sent = take_commands(&commands);
+    assert!(matches!(
+        sent.as_slice(),
+        [EngineCommand::ReleaseFrame { view_id, frame_id, .. }]
+            if *view_id == ViewId::new(8) && *frame_id == FrameId::new(3)
+    ));
+    queue(&events, frame_event(ViewId::new(7), 4, 40));
+    assert!(!state.drain_engine());
+    let sent = take_commands(&commands);
+    assert!(matches!(
+        sent.as_slice(),
+        [EngineCommand::ReleaseFrame { view_id, frame_id, .. }]
+            if *view_id == ViewId::new(7) && *frame_id == FrameId::new(4)
+    ));
+
+    // Hiding the window drops visible frames too, still releasing once.
+    state.on_window_visibility(false);
+    let sent = take_commands(&commands);
+    assert!(sent.iter().any(|command| matches!(
+        command,
+        EngineCommand::SetVisible {
+            view_id,
+            visible: false,
+            ..
+        } if *view_id == ViewId::new(8)
+    )));
+    queue(&events, frame_event(ViewId::new(8), 5, 50));
+    assert!(!state.drain_engine());
+    let sent = take_commands(&commands);
+    assert!(matches!(
+        sent.as_slice(),
+        [EngineCommand::ReleaseFrame { view_id, frame_id, .. }]
+            if *view_id == ViewId::new(8) && *frame_id == FrameId::new(5)
+    ));
+    state.select_tab(first_tab);
+    // Not visible while window is hidden, so frames for the active tab stay dropped.
+    queue(&events, frame_event(ViewId::new(7), 6, 60));
+    assert!(!state.drain_engine());
+    let sent = take_commands(&commands);
+    assert!(matches!(
+        sent.as_slice(),
+        [EngineCommand::ReleaseFrame { view_id, frame_id, .. }]
+            if *view_id == ViewId::new(7) && *frame_id == FrameId::new(6)
+    ));
+}
+
+#[test]
+fn viewport_scale_is_clamped_to_one_through_two_and_changes_resize() {
+    let (mut state, commands, _events) = state_with_active_view(ViewId::new(5), true);
+    state.update_viewport([0.0, 40.0, 800.4, 600.6], 0.5);
+    assert_eq!(state.viewport, ViewportSize::new(800, 601, 1.0));
+    let sent = take_commands(&commands);
+    assert!(matches!(
+        sent.as_slice(),
+        [EngineCommand::Resize { view_id, viewport, .. }]
+            if *view_id == ViewId::new(5) && *viewport == ViewportSize::new(800, 601, 1.0)
+    ));
+    state.update_viewport([0.0, 40.0, 800.4, 600.6], 3.0);
+    assert_eq!(state.viewport, ViewportSize::new(800, 601, 2.0));
+    let sent = take_commands(&commands);
+    assert!(matches!(
+        sent.as_slice(),
+        [EngineCommand::Resize { view_id, viewport, .. }]
+            if *view_id == ViewId::new(5) && *viewport == ViewportSize::new(800, 601, 2.0)
+    ));
+    // Same viewport and scale coalesce into no command.
+    state.update_viewport([0.0, 40.0, 800.4, 600.6], 2.5);
+    assert_eq!(state.viewport, ViewportSize::new(800, 601, 2.0));
+    assert!(take_commands(&commands).is_empty());
+}

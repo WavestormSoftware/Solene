@@ -163,7 +163,9 @@ fn toolbar_item_button(s: &State, t: &ThemeTokens, name: &str) -> Option<El> {
             if let Some(shortcut) = s.shortcut_label("sidebar.toggle") {
                 spec = spec.description(format!("Toggle sidebar ({shortcut})"));
             }
-            Some(action_button(t, spec, |s, _tx| s.toggle_sidebar()))
+            Some(action_button(t, spec, |s, tx| {
+                let _ = crate::state::run_action(s, "sidebar.toggle", None, tx);
+            }))
         }
         "back" => {
             let key = "tb-back";
@@ -173,7 +175,9 @@ fn toolbar_item_button(s: &State, t: &ThemeTokens, name: &str) -> Option<El> {
             if let Some(shortcut) = s.shortcut_label("page.back") {
                 spec = spec.description(format!("Go back ({shortcut})"));
             }
-            Some(action_button(t, spec, |s, _tx| s.go_back()))
+            Some(action_button(t, spec, |s, tx| {
+                let _ = crate::state::run_action(s, "page.back", None, tx);
+            }))
         }
         "forward" => {
             let key = "tb-forward";
@@ -182,7 +186,9 @@ fn toolbar_item_button(s: &State, t: &ThemeTokens, name: &str) -> Option<El> {
             Some(action_button(
                 t,
                 IconButtonSpec::new(key, "Forward", &ARROW_RIGHT, focused).enabled(enabled),
-                |s, _tx| s.go_forward(),
+                |s, tx| {
+                    let _ = crate::state::run_action(s, "page.forward", None, tx);
+                },
             ))
         }
         "reload" => {
@@ -195,7 +201,14 @@ fn toolbar_item_button(s: &State, t: &ThemeTokens, name: &str) -> Option<El> {
             Some(action_button(
                 t,
                 IconButtonSpec::new(key, label, glyph, focused).enabled(enabled),
-                |s, _tx| s.reload_or_stop(),
+                |s, tx| {
+                    let action = if s.active_is_loading() {
+                        "page.stop"
+                    } else {
+                        "page.reload"
+                    };
+                    let _ = crate::state::run_action(s, action, None, tx);
+                },
             ))
         }
         "newtab" => {
@@ -205,7 +218,9 @@ fn toolbar_item_button(s: &State, t: &ThemeTokens, name: &str) -> Option<El> {
             if let Some(shortcut) = s.shortcut_label("tab.new") {
                 spec = spec.description(format!("Open a new tab ({shortcut})"));
             }
-            Some(action_button(t, spec, |s, _tx| s.new_tab()))
+            Some(action_button(t, spec, |s, tx| {
+                let _ = crate::state::run_action(s, "tab.new", None, tx);
+            }))
         }
         "extensions" => Some(menu_button(
             s,
@@ -248,7 +263,15 @@ fn menu_button(
     let button = action_button(
         t,
         IconButtonSpec::new(key, label, glyph, focused).active(active),
-        move |s, tx| s.toggle_menu(kind, Some(tx)),
+        move |s, tx| {
+            let action = match kind {
+                MenuKind::Main => "menu.main",
+                MenuKind::Profile => "menu.profile",
+                MenuKind::Extensions => "menu.extensions",
+                MenuKind::SiteControls => "menu.site",
+            };
+            let _ = crate::state::run_action(s, action, None, tx);
+        },
     );
     button
         .has_popup(HasPopup::Menu)
@@ -306,7 +329,9 @@ fn address_bar(s: &State, t: &ThemeTokens, cx: &mut Cx<State>, width: f32) -> El
             .size(26.0, 14.0)
             .description(s.site_security())
             .active(s.menu == Some(MenuKind::SiteControls)),
-        |s, tx| s.toggle_site_menu(tx),
+        |s, tx| {
+            let _ = crate::state::run_action(s, "menu.site", None, tx);
+        },
     )
     .has_popup(HasPopup::Menu)
     .expanded(s.menu == Some(MenuKind::SiteControls));
@@ -343,7 +368,6 @@ fn address_bar(s: &State, t: &ThemeTokens, cx: &mut Cx<State>, width: f32) -> El
             ui_label("Search or enter address", t),
             t.address_placeholder,
         )
-        .no_focus_ring()
         .on_edit(|s: &mut State| &mut s.address_edit)
         .on_input_change(|s: &mut State, _tx: &mut Tx| {
             s.suggestions_open = true;

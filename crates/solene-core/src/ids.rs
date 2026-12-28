@@ -33,3 +33,5 @@ id_type!(TabId);
 id_type!(ViewId);
 id_type!(RequestId);
 id_type!(FrameId);
+id_type!(ClipboardReadId);
+id_type!(WindowId);

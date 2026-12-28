@@ -500,3 +500,52 @@ Rune `46d482a99c575cacd11a435662526dd2b35d618f`:
   (`rune-el/src/runtime/cx.rs:340`) overrides the default keyboard focus ring,
   and `El::no_focus_ring()` (`rune-el/src/el/focus/ring.rs:155-160`) suppresses
   focus rings per element while keeping keyboard focus and accessibility.
+
+### Part A foundation notes (28 Dec 2026)
+
+Rune `46d482a99c575cacd11a435662526dd2b35d618f`:
+
+- Secondary windows sharing one app state are supported on Linux through
+  `App::shared_window(SharedWindowSpec<S>)` (`crates/rune-host/src/app.rs:598`),
+  `Tx::open_shared_window(spec)` (`crates/rune-el/src/el/tx/window.rs:794`), and
+  `AppHandle::open_shared_window(spec)` (`crates/rune-host/src/app/handle.rs:339`).
+  `SharedWindowSpec::new(key, title, (w, h), view)` lives in
+  `crates/rune-host/src/window/spec/shared.rs`; each window has a stable
+  `window_key` (`Cx::window_key` / `Tx::window_key`) and shares `S` with the
+  primary window. This is enough for several Solene windows from one Rune app
+  and one engine.
+- Keyboard-only focus rings are built into Rune: `Cx::focus_ring(width, offset,
+  color)` (`crates/rune-el/src/runtime/cx.rs:340,428`) sets the default ring and
+  shows it only for keyboard focus; `El::no_focus_ring`
+  (`crates/rune-el/src/el/focus/ring.rs:155`) suppresses it.
+  `Tx::focus_visible()` (`crates/rune-el/src/el/tx/focus.rs:159`) reports the
+  current modality; `Cx::keyboard_focus_only` (`cx.rs:618`) keeps pointer
+  presses from focusing controls; `El::focus_ring_always` (`ring.rs:132`) opts
+  into modality-agnostic rings. Solene sets `cx.focus_ring(2.0, 2.0, accent)`
+  and no longer calls `no_focus_ring` on chrome controls, so the outline appears
+  after keyboard navigation and not after a mouse click.
+
+Ladybird `2026.52.0` bridge facts for Part A:
+
+- `BridgeView::on_request_paste_confirmation` is
+  `Function<void(Function<void(bool)>)>` and `on_cancel_paste_confirmation` is
+  `Function<void()>` (`LibWebView/ViewImplementation.h:849-850`). The callback
+  is installed per view; the bridge now emits
+  `SOLENE_EVENT_CLIPBOARD_READ_REQUESTED` and waits for
+  `solene_bridge_answer_clipboard_read()` (API v3). Suppressed/inactive views
+  deny immediately; view close/crash cancels pending reads with `false`.
+- A single `WebView::Application` can own many `ViewImplementation` views;
+  `ViewImplementation::for_each_view` (`ViewImplementation.h:165`) and
+  `Application::active_web_view()` exist, but `Application.h` has no
+  create-window/register-window hook. Window identity is a host concept;
+  LibWebView's extension window reporting uses opaque `u64 window_id` values
+  (`ExtensionTabs::window_id_of`, `WindowReport` in `LibWebView/ExtensionTabs.h`).
+  Design: `WindowId` is allocated in `solene-core`; each UI window has its own
+  `BrowserState`; view IDs stay global; `WindowId::get()` is passed to the
+  bridge for extension tab/window reports and (later) window-scoped extension
+  sidebars.
+- Rune multi-window check result: yes for the UI (shared state secondary
+  windows) and yes for LibWebView (multiple views per Application). One engine
+  process stays the rule; private windows are separate `WindowState`s whose
+  views use `CreateViewOptions.private = true`, so LibWebView keeps a separate
+  private browsing session.

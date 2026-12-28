@@ -3,6 +3,7 @@
 mod basics;
 mod menus;
 mod page;
+mod prompts;
 mod sidebar;
 mod toolbar;
 mod widgets;
@@ -19,7 +20,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = s.tokens(cx.system_dark());
     cx.caption_color(if t.dark { Color::WHITE } else { Color::BLACK });
     cx.press_on_return();
-    cx.focus_ring(0.0, 0.0, Color::TRANSPARENT);
+    // Rune shows its focus ring only for keyboard focus, never after a mouse
+    // press. Use the theme accent so the outline is visible in every look.
+    cx.focus_ring(2.0, 2.0, t.accent);
     let (win_w, _win_h) = cx.window_size();
     let show_chrome = !s.config.layout.frameless || s.frameless_revealed;
 
@@ -50,7 +53,14 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         root = root.child(page::page_area(s, &t, cx));
     }
+    if let Some(notice) = prompts::notices(s, &t, cx) {
+        root = root.child(notice);
+    }
     if let Some(overlay) = basics::overlay(s, &t, cx) {
+        root = root.child(overlay);
+    }
+    // The shared prompt overlay is last so no page or chrome can cover it.
+    if let Some(overlay) = prompts::overlay(s, &t, cx) {
         root = root.child(overlay);
     }
     root

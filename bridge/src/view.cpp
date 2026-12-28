@@ -96,6 +96,7 @@ void BridgeView::install_callbacks()
         // Any dialog pending in this renderer can never be answered; drop it
         // before the host prunes its own copy on the crash event.
         m_engine.remove_pending_dialogs_for_view(m_bridge_id);
+        m_engine.cancel_clipboard_reads_for_view(m_bridge_id);
         m_suppressed_dialogs.clear();
         m_suppressed_clipboard_text.clear();
         m_last_cursor.clear();
@@ -150,12 +151,18 @@ void BridgeView::install_callbacks()
     on_request_permission = [](WebView::PermissionPromptRequest const&, WebView::PermissionPromptCallback on_outcome) {
         on_outcome(Web::Permissions::PromptOutcome::Dismissed);
     };
-    // Phase 2 has no paste-confirmation UI; allow page clipboard reads for the
-    // host-mirrored system clipboard (including external clipboard changes).
-    on_request_paste_confirmation = [](Function<void(bool)> on_answer) {
-        on_answer(true);
+    // Every page clipboard read waits for an explicit host answer. Suppressed
+    // popups and detached views are denied immediately.
+    on_request_paste_confirmation = [this](Function<void(bool)> on_answer) {
+        if (!should_emit()) {
+            on_answer(false);
+            return;
+        }
+        m_engine.request_clipboard_read(m_bridge_id, std::move(on_answer));
     };
-    on_cancel_paste_confirmation = [] {};
+    on_cancel_paste_confirmation = [this]() {
+        m_engine.cancel_clipboard_reads_for_view(m_bridge_id);
+    };
 
     install_input_callbacks();
 }
@@ -367,33 +374,6 @@ void BridgeView::check_history_state()
     m_can_go_back = can_back;
     m_can_go_forward = can_forward;
     m_engine.emit_history_changed(m_bridge_id, can_back, can_forward);
-}
-
-void BridgeView::emit_current_frame()
-{
-    auto frame = backing_stores().displayed_frame();
-    if (!frame.has_value() || !frame->shared_image_buffer)
-        return;
-    auto bitmap = frame->shared_image_buffer->bitmap_if_present();
-    if (!bitmap)
-        return;
-    // The compositor may over-allocate backing stores during a resize (for example +256 px on
-    // each axis) or retain a larger store after shrinking; `frame->size` is the painted region.
-    m_engine.emit_frame_ready(m_bridge_id, *bitmap, frame->size);
-}
-
-void BridgeView::did_accept_presented_backing_store(i32, Gfx::IntRect)
-{
-    if (!should_emit())
-        return;
-    emit_current_frame();
-}
-
-void BridgeView::release_backing_store(i32 bitmap_id)
-{
-    // Frames are copied synchronously before the view returns from did_accept_presented_backing_store(),
-    // so the previous front backing store can go back to the compositor right away.
-    ViewImplementation::release_backing_store(bitmap_id);
 }
 
 void BridgeView::did_change_state()

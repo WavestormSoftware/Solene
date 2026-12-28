@@ -1,0 +1,644 @@
+//! C ABI types, constants and small conversion helpers for the bridge.
+#![allow(dead_code)]
+use crate::{
+    CursorShape, DialogKind, EngineError, InputMode, MouseButton, MouseEventType, PixelFormat,
+    PointerType, ScrollGesturePhase, WheelPrecision,
+};
+use solene_core::{RequestId, ViewId};
+use std::ffi::{c_char, c_void};
+use std::ptr;
+
+pub(super) const BRIDGE_API_VERSION: u32 = 3;
+
+pub(super) const SOLENE_STATUS_OK: i32 = 0;
+pub(super) const SOLENE_STATUS_NOT_RUNNING: i32 = 1;
+pub(super) const SOLENE_STATUS_CLOSED: i32 = 2;
+pub(super) const SOLENE_STATUS_INVALID_VIEW: i32 = 3;
+pub(super) const SOLENE_STATUS_INVALID_REQUEST: i32 = 4;
+pub(super) const SOLENE_STATUS_UNSUPPORTED: i32 = 5;
+pub(super) const SOLENE_STATUS_BACKEND_ERROR: i32 = 6;
+
+pub(super) const SOLENE_EVENT_REPLY: i32 = 1;
+pub(super) const SOLENE_EVENT_LOAD_STARTED: i32 = 2;
+pub(super) const SOLENE_EVENT_URL_CHANGED: i32 = 3;
+pub(super) const SOLENE_EVENT_TITLE_CHANGED: i32 = 4;
+pub(super) const SOLENE_EVENT_HISTORY_CHANGED: i32 = 5;
+pub(super) const SOLENE_EVENT_LOAD_PROGRESS: i32 = 6;
+pub(super) const SOLENE_EVENT_LOAD_FINISHED: i32 = 7;
+pub(super) const SOLENE_EVENT_LOAD_FAILED: i32 = 8;
+pub(super) const SOLENE_EVENT_FRAME_READY: i32 = 9;
+pub(super) const SOLENE_EVENT_CRASHED: i32 = 10;
+pub(super) const SOLENE_EVENT_POPUP_REQUESTED: i32 = 11;
+pub(super) const SOLENE_EVENT_VIEW_CLOSED: i32 = 12;
+pub(super) const SOLENE_EVENT_CURSOR_CHANGED: i32 = 13;
+pub(super) const SOLENE_EVENT_INPUT_METHOD_STATE: i32 = 14;
+pub(super) const SOLENE_EVENT_CLIPBOARD_CHANGED: i32 = 15;
+pub(super) const SOLENE_EVENT_DIALOG_REQUESTED: i32 = 16;
+pub(super) const SOLENE_EVENT_SHUTDOWN_REQUESTED: i32 = 17;
+pub(super) const SOLENE_EVENT_CLIPBOARD_READ_REQUESTED: i32 = 18;
+
+pub(super) const SOLENE_FRAME_KIND_CPU: i32 = 1;
+pub(super) const SOLENE_PIXEL_FORMAT_BGRA8888_PREMULTIPLIED: i32 = 1;
+pub(super) const SOLENE_PIXEL_FORMAT_RGBA8888_PREMULTIPLIED: i32 = 2;
+pub(super) const SOLENE_PIXEL_FORMAT_BGRX8888: i32 = 3;
+pub(super) const SOLENE_PIXEL_FORMAT_RGBX8888: i32 = 4;
+
+#[repr(C)]
+pub(super) struct SoleneBridge {
+    pub(super) _private: [u8; 0],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneStr {
+    pub(super) data: *const c_char,
+    pub(super) len: usize,
+}
+
+pub(super) const SOLENE_BRIDGE_MODE_NORMAL: i32 = 0;
+pub(super) const SOLENE_BRIDGE_MODE_SMOKE_TEST: i32 = 1;
+
+#[repr(C)]
+pub(super) struct SoleneBridgeOptions {
+    pub(super) api_version: u32,
+    pub(super) flags: u32,
+    pub(super) sdk_directory: SoleneStr,
+    pub(super) profile_directory: SoleneStr,
+    pub(super) mode: i32,
+    pub(super) reserved: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneReplyEvent {
+    pub(super) request_id: u64,
+    pub(super) view_id: u64,
+    pub(super) created_view_id: u64,
+    pub(super) status: i32,
+    pub(super) reserved: i32,
+    pub(super) message: SoleneStr,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneViewUrlEvent {
+    pub(super) view_id: u64,
+    pub(super) url: SoleneStr,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneViewTitleEvent {
+    pub(super) view_id: u64,
+    pub(super) title: SoleneStr,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneHistoryChangedEvent {
+    pub(super) view_id: u64,
+    pub(super) can_go_back: i32,
+    pub(super) can_go_forward: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneLoadProgressEvent {
+    pub(super) view_id: u64,
+    pub(super) progress: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneLoadFailedEvent {
+    pub(super) view_id: u64,
+    pub(super) url: SoleneStr,
+    pub(super) message: SoleneStr,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneCpuFrame {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) stride: u32,
+    pub(super) pixel_format: i32,
+    pub(super) pixels: *const u8,
+    pub(super) pixels_len: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneDmabufPlane {
+    pub(super) object_index: u32,
+    pub(super) offset: u32,
+    pub(super) pitch: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneDmabufFrame {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) drm_format: u32,
+    pub(super) object_count: u32,
+    pub(super) modifier: u64,
+    pub(super) object_fds: *const i32,
+    pub(super) planes: *const SoleneDmabufPlane,
+    pub(super) plane_count: u32,
+    pub(super) reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) union SoleneFrameData {
+    pub(super) cpu: SoleneCpuFrame,
+    pub(super) dmabuf: SoleneDmabufFrame,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneFrameReadyEvent {
+    pub(super) view_id: u64,
+    pub(super) frame_id: u64,
+    pub(super) frame_kind: i32,
+    pub(super) reserved: i32,
+    pub(super) frame: SoleneFrameData,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneCrashedEvent {
+    pub(super) view_id: u64,
+    pub(super) reason: SoleneStr,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SolenePopupRequestedEvent {
+    pub(super) popup_id: u64,
+    pub(super) opener: u64,
+    pub(super) url: SoleneStr,
+    pub(super) activate: i32,
+    pub(super) is_popup: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneViewClosedEvent {
+    pub(super) view_id: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneCursorChangedEvent {
+    pub(super) view_id: u64,
+    pub(super) cursor: i32,
+    pub(super) reserved: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneInputMethodStateEvent {
+    pub(super) view_id: u64,
+    pub(super) enabled: i32,
+    pub(super) sensitive: i32,
+    pub(super) cursor_position: i32,
+    pub(super) anchor_position: i32,
+    pub(super) text_before_cursor: SoleneStr,
+    pub(super) text_after_cursor: SoleneStr,
+    pub(super) has_caret_rect: i32,
+    pub(super) caret_x: f32,
+    pub(super) caret_y: f32,
+    pub(super) caret_width: f32,
+    pub(super) caret_height: f32,
+    pub(super) input_mode: i32,
+    pub(super) reserved: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneClipboardChangedEvent {
+    pub(super) view_id: u64,
+    pub(super) text: SoleneStr,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneClipboardReadRequestedEvent {
+    pub(super) read_id: u64,
+    pub(super) view_id: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneDialogRequestedEvent {
+    pub(super) dialog_id: u64,
+    pub(super) view_id: u64,
+    pub(super) dialog_type: i32,
+    pub(super) reserved: i32,
+    pub(super) message: SoleneStr,
+    pub(super) default_text: SoleneStr,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneMouseEvent {
+    pub(super) view_id: u64,
+    pub(super) event_type: i32,
+    pub(super) button: i32,
+    pub(super) buttons: u32,
+    pub(super) modifiers: u32,
+    pub(super) click_count: i32,
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) wheel_delta_x: f32,
+    pub(super) wheel_delta_y: f32,
+    pub(super) wheel_precision: i32,
+    pub(super) scroll_phase: i32,
+    pub(super) pointer_type: i32,
+    pub(super) reserved: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneKeyEvent {
+    pub(super) view_id: u64,
+    pub(super) event_type: i32,
+    pub(super) modifiers: u32,
+    pub(super) key_code: u32,
+    pub(super) physical_key: u32,
+    pub(super) unmodified_key: u32,
+    pub(super) code_point: u32,
+    pub(super) repeat: i32,
+    pub(super) should_insert_text: i32,
+    pub(super) reserved: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneTextInputEvent {
+    pub(super) view_id: u64,
+    pub(super) event_type: i32,
+    pub(super) replacement_start: i32,
+    pub(super) replacement_length: i32,
+    pub(super) reserved: i32,
+    pub(super) text: SoleneStr,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) union SoleneEventData {
+    pub(super) reply: SoleneReplyEvent,
+    pub(super) load_started: SoleneViewUrlEvent,
+    pub(super) url_changed: SoleneViewUrlEvent,
+    pub(super) title_changed: SoleneViewTitleEvent,
+    pub(super) history_changed: SoleneHistoryChangedEvent,
+    pub(super) load_progress: SoleneLoadProgressEvent,
+    pub(super) load_finished: SoleneViewUrlEvent,
+    pub(super) load_failed: SoleneLoadFailedEvent,
+    pub(super) frame_ready: SoleneFrameReadyEvent,
+    pub(super) crashed: SoleneCrashedEvent,
+    pub(super) popup_requested: SolenePopupRequestedEvent,
+    pub(super) view_closed: SoleneViewClosedEvent,
+    pub(super) cursor_changed: SoleneCursorChangedEvent,
+    pub(super) input_method_state: SoleneInputMethodStateEvent,
+    pub(super) clipboard_changed: SoleneClipboardChangedEvent,
+    pub(super) dialog_requested: SoleneDialogRequestedEvent,
+    pub(super) clipboard_read_requested: SoleneClipboardReadRequestedEvent,
+}
+
+#[repr(C)]
+pub(super) struct SoleneEvent {
+    pub(super) event_type: i32,
+    pub(super) data: SoleneEventData,
+}
+
+pub(super) type SoleneEventCallback = Option<unsafe extern "C" fn(*mut c_void, *const SoleneEvent)>;
+
+// SAFETY: These declarations mirror bridge/include/solene_bridge.h (API v3) exactly in names,
+// calling convention, and types. Every call site in this module upholds the header's pointer,
+// lifetime, and handle-ownership rules. `bridge_event_callback` catches unwinding panics so
+// no panic crosses the C ABI boundary.
+unsafe extern "C" {
+    pub(super) fn solene_bridge_api_version() -> u32;
+    pub(super) fn solene_bridge_version() -> *const c_char;
+    pub(super) fn solene_bridge_create(
+        options: *const SoleneBridgeOptions,
+        callback: SoleneEventCallback,
+        user_data: *mut c_void,
+        out_bridge: *mut *mut SoleneBridge,
+    ) -> i32;
+    pub(super) fn solene_bridge_destroy(bridge: *mut SoleneBridge);
+    pub(super) fn solene_bridge_shutdown(bridge: *mut SoleneBridge) -> i32;
+    pub(super) fn solene_bridge_create_view(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        url: SoleneStr,
+        viewport_width: u32,
+        viewport_height: u32,
+        scale: f32,
+        is_private: i32,
+        opener: u64,
+    ) -> i32;
+    pub(super) fn solene_bridge_close_view(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+    ) -> i32;
+    pub(super) fn solene_bridge_navigate(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+        url: SoleneStr,
+    ) -> i32;
+    pub(super) fn solene_bridge_reload(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+    ) -> i32;
+    pub(super) fn solene_bridge_stop(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+    ) -> i32;
+    pub(super) fn solene_bridge_go_back(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+    ) -> i32;
+    pub(super) fn solene_bridge_go_forward(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+    ) -> i32;
+    pub(super) fn solene_bridge_resize(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+        viewport_width: u32,
+        viewport_height: u32,
+        scale: f32,
+    ) -> i32;
+    pub(super) fn solene_bridge_release_frame(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+        frame_id: u64,
+    ) -> i32;
+    pub(super) fn solene_bridge_release_frame_silent(
+        bridge: *mut SoleneBridge,
+        view_id: u64,
+        frame_id: u64,
+    ) -> i32;
+    pub(super) fn solene_bridge_answer_popup(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        popup_id: u64,
+        accept: i32,
+    ) -> i32;
+    pub(super) fn solene_bridge_send_mouse_event(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        event: *const SoleneMouseEvent,
+    ) -> i32;
+    pub(super) fn solene_bridge_send_key_event(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        event: *const SoleneKeyEvent,
+    ) -> i32;
+    pub(super) fn solene_bridge_send_text_input(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        event: *const SoleneTextInputEvent,
+    ) -> i32;
+    pub(super) fn solene_bridge_set_view_focus(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+        focused: i32,
+    ) -> i32;
+    pub(super) fn solene_bridge_set_view_visible(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+        visible: i32,
+    ) -> i32;
+    pub(super) fn solene_bridge_set_clipboard_text(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        text: SoleneStr,
+    ) -> i32;
+    pub(super) fn solene_bridge_copy_selection(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+    ) -> i32;
+    pub(super) fn solene_bridge_cut_selection(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+    ) -> i32;
+    pub(super) fn solene_bridge_paste_from_clipboard(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+    ) -> i32;
+    pub(super) fn solene_bridge_answer_dialog(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        dialog_id: u64,
+        accept: i32,
+        text: SoleneStr,
+    ) -> i32;
+    pub(super) fn solene_bridge_answer_clipboard_read(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        read_id: u64,
+        accept: i32,
+    ) -> i32;
+}
+
+/// Host mode for [`RealEngine`]. The app uses [`RealEngineMode::Normal`];
+pub(super) unsafe fn copy_solene_str(value: SoleneStr) -> String {
+    if value.data.is_null() || value.len == 0 {
+        return String::new();
+    }
+    if value.len > isize::MAX as usize {
+        return String::new();
+    }
+    // SAFETY: The caller guarantees `data` points to `len` initialized bytes
+    // valid for the duration of this call.
+    let bytes = unsafe { std::slice::from_raw_parts(value.data.cast::<u8>(), value.len) };
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+pub(super) fn format_from_c(value: i32) -> Option<PixelFormat> {
+    match value {
+        SOLENE_PIXEL_FORMAT_BGRA8888_PREMULTIPLIED => Some(PixelFormat::Bgra8888Premultiplied),
+        SOLENE_PIXEL_FORMAT_RGBA8888_PREMULTIPLIED => Some(PixelFormat::Rgba8888Premultiplied),
+        SOLENE_PIXEL_FORMAT_BGRX8888 => Some(PixelFormat::Bgrx8888),
+        SOLENE_PIXEL_FORMAT_RGBX8888 => Some(PixelFormat::Rgbx8888),
+        _ => None,
+    }
+}
+
+pub(super) fn cursor_from_c(value: i32) -> CursorShape {
+    match value {
+        0 => CursorShape::None,
+        1 => CursorShape::Hidden,
+        2 => CursorShape::Arrow,
+        3 => CursorShape::Crosshair,
+        4 => CursorShape::IBeam,
+        5 => CursorShape::ResizeHorizontal,
+        6 => CursorShape::ResizeVertical,
+        7 => CursorShape::ResizeDiagonalTlbr,
+        8 => CursorShape::ResizeDiagonalBltr,
+        9 => CursorShape::ResizeColumn,
+        10 => CursorShape::ResizeRow,
+        11 => CursorShape::Hand,
+        12 => CursorShape::Help,
+        13 => CursorShape::OpenHand,
+        14 => CursorShape::Drag,
+        15 => CursorShape::DragCopy,
+        16 => CursorShape::DragLink,
+        17 => CursorShape::Move,
+        18 => CursorShape::Wait,
+        19 => CursorShape::Progress,
+        20 => CursorShape::Disallowed,
+        21 => CursorShape::Eyedropper,
+        22 => CursorShape::ZoomIn,
+        23 => CursorShape::ZoomOut,
+        _ => CursorShape::Arrow,
+    }
+}
+
+pub(super) fn input_mode_from_c(value: i32) -> InputMode {
+    match value {
+        0 => InputMode::None,
+        2 => InputMode::Telephone,
+        3 => InputMode::Url,
+        4 => InputMode::Email,
+        5 => InputMode::Numeric,
+        6 => InputMode::Decimal,
+        7 => InputMode::Search,
+        _ => InputMode::Text,
+    }
+}
+
+pub(super) fn dialog_kind_from_c(value: i32) -> Option<DialogKind> {
+    match value {
+        1 => Some(DialogKind::Alert),
+        2 => Some(DialogKind::Confirm),
+        3 => Some(DialogKind::Prompt),
+        _ => None,
+    }
+}
+
+pub(super) fn mouse_event_type_from_rust(value: MouseEventType) -> i32 {
+    match value {
+        MouseEventType::Move => 1,
+        MouseEventType::Down => 2,
+        MouseEventType::Up => 3,
+        MouseEventType::Leave => 4,
+        MouseEventType::Cancel => 5,
+        MouseEventType::Wheel => 6,
+    }
+}
+
+pub(super) fn mouse_button_to_c(value: MouseButton) -> i32 {
+    match value {
+        MouseButton::None => 0,
+        MouseButton::Primary => 1,
+        MouseButton::Middle => 2,
+        MouseButton::Secondary => 4,
+        MouseButton::Backward => 8,
+        MouseButton::Forward => 16,
+    }
+}
+
+pub(super) fn wheel_precision_to_c(value: WheelPrecision) -> i32 {
+    match value {
+        WheelPrecision::Discrete => 0,
+        WheelPrecision::Precise => 1,
+    }
+}
+
+pub(super) fn scroll_phase_to_c(value: ScrollGesturePhase) -> i32 {
+    match value {
+        ScrollGesturePhase::None => 0,
+        ScrollGesturePhase::Ongoing => 1,
+        ScrollGesturePhase::Momentum => 2,
+        ScrollGesturePhase::Ended => 3,
+    }
+}
+
+pub(super) fn pointer_type_to_c(value: PointerType) -> i32 {
+    match value {
+        PointerType::Mouse => 0,
+        PointerType::Pen => 1,
+        PointerType::Touch => 2,
+    }
+}
+
+pub(super) fn error_from_status(
+    status: i32,
+    view_id: u64,
+    request_id: u64,
+    message: String,
+) -> EngineError {
+    match status {
+        SOLENE_STATUS_NOT_RUNNING => EngineError::NotRunning,
+        SOLENE_STATUS_CLOSED => EngineError::Closed,
+        SOLENE_STATUS_INVALID_VIEW => EngineError::InvalidView(ViewId::new(view_id)),
+        SOLENE_STATUS_INVALID_REQUEST => EngineError::InvalidRequest(RequestId::new(request_id)),
+        SOLENE_STATUS_UNSUPPORTED => {
+            if message.is_empty() {
+                EngineError::Unsupported("bridge command is unsupported".to_string())
+            } else {
+                EngineError::Unsupported(message)
+            }
+        }
+        SOLENE_STATUS_BACKEND_ERROR => {
+            if message.is_empty() {
+                EngineError::Backend("bridge command failed".to_string())
+            } else {
+                EngineError::Backend(message)
+            }
+        }
+        other => EngineError::Backend(format!("bridge returned unknown status {other}")),
+    }
+}
+
+/// Decode one bridge event.
+///
+/// # Safety
+/// `event` must point to a valid bridge-populated `SoleneEvent`; its
+/// `event_type` must match the active union member, and any string pointer in
+/// that payload must point to initialized bytes valid for this call.
+
+pub(super) fn check_sync(status: i32, view_id: u64, request_id: u64) -> Result<(), EngineError> {
+    if status == SOLENE_STATUS_OK {
+        Ok(())
+    } else {
+        Err(error_from_status(
+            status,
+            view_id,
+            request_id,
+            String::new(),
+        ))
+    }
+}
+
+pub(super) fn solene_str_from_str(value: Option<&str>) -> SoleneStr {
+    match value {
+        Some(value) if !value.is_empty() => SoleneStr {
+            data: value.as_ptr().cast::<c_char>(),
+            len: value.len(),
+        },
+        _ => SoleneStr {
+            data: ptr::null(),
+            len: 0,
+        },
+    }
+}

@@ -733,7 +733,8 @@ fn dispatch(state: &mut MockState, command: EngineCommand) {
         | EngineCommand::CopySelection { request_id, .. }
         | EngineCommand::CutSelection { request_id, .. }
         | EngineCommand::PasteFromClipboard { request_id, .. }
-        | EngineCommand::AnswerDialog { request_id, .. } => {
+        | EngineCommand::AnswerDialog { request_id, .. }
+        | EngineCommand::AnswerClipboardRead { request_id, .. } => {
             enqueue_reply(state, request_id, Ok(EngineReply::Empty));
         }
     }

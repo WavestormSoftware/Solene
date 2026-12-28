@@ -1,0 +1,230 @@
+#![allow(unused_imports)]
+//! Named actions, key chords and keyboard dispatch.
+
+use super::*;
+use solene_core::actions::{ACTIONS, action_label, default_chords};
+
+pub(crate) fn format_chord(chord: &str) -> String {
+    chord
+        .split('+')
+        .map(|part| match part.trim().to_ascii_lowercase().as_str() {
+            "ctrl" => "Ctrl".to_string(),
+            "alt" => "Alt".to_string(),
+            "shift" => "Shift".to_string(),
+            "cmd" | "mod" => "Ctrl".to_string(),
+            "enter" => "Enter".to_string(),
+            "tab" => "Tab".to_string(),
+            "escape" => "Esc".to_string(),
+            other => {
+                let mut chars = other.chars();
+                match chars.next() {
+                    Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+                    None => String::new(),
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+pub(crate) fn chord_of(ev: &KeyEvent) -> Option<String> {
+    let mut ctrl = ev.mods.cmd || ev.mods.ctrl;
+    let key = match &ev.key {
+        Key::Command(c) => {
+            ctrl = true;
+            c.to_ascii_lowercase().to_string()
+        }
+        Key::Text(text) => {
+            let lower = text.to_ascii_lowercase();
+            if lower.chars().count() == 1 {
+                lower
+            } else {
+                return None;
+            }
+        }
+        Key::Enter => "enter".to_string(),
+        Key::Escape => "escape".to_string(),
+        Key::Tab => "tab".to_string(),
+        Key::Backspace => "backspace".to_string(),
+        Key::Delete => "delete".to_string(),
+        Key::Left => "left".to_string(),
+        Key::Right => "right".to_string(),
+        Key::Up => "up".to_string(),
+        Key::Down => "down".to_string(),
+        Key::Home => "home".to_string(),
+        Key::End => "end".to_string(),
+        Key::Function(n) => format!("f{n}"),
+        _ => return None,
+    };
+    let mut parts = Vec::new();
+    if ctrl {
+        parts.push("ctrl");
+    }
+    if ev.mods.alt {
+        parts.push("alt");
+    }
+    if ev.mods.shift {
+        parts.push("shift");
+    }
+    parts.push(&key);
+    Some(parts.join("+"))
+}
+
+pub(crate) fn action_for_key(state: &State, ev: &KeyEvent) -> Option<String> {
+    let chord = chord_of(ev)?;
+    if let Some(action) = state.config.keys.get(&chord) {
+        return Some(action.clone());
+    }
+    if chord == "escape" && (state.menu.is_some() || state.suggestions_open) {
+        return Some("ui.dismiss".to_string());
+    }
+    // Defaults come from the same action list as menus and the command palette.
+    // The three actions in the default `[keys]` table are fully controlled by
+    // the config, so removing one there disables its default chord.
+    if let Some(spec) = ACTIONS.iter().find(|spec| {
+        !matches!(spec.id, "tab.new" | "address.focus" | "sidebar.toggle")
+            && spec.default_chords.contains(&chord.as_str())
+    }) {
+        return Some(spec.id.to_string());
+    }
+    // Common zoom chords with shifted plus/equals produce different chord text
+    // depending on the keyboard layout.
+    match chord.as_str() {
+        "ctrl+shift+=" | "ctrl+shift++" => Some("zoom.in".to_string()),
+        "ctrl+shift+-" => Some("zoom.out".to_string()),
+        _ => None,
+    }
+}
+
+/// Run an action by its stable name. Returns true when the action was known
+/// and handled.
+pub(crate) fn run_action(
+    state: &mut State,
+    action: &str,
+    ev: Option<&KeyEvent>,
+    tx: &mut Tx,
+) -> bool {
+    match action {
+        "tab.new" => {
+            state.new_tab();
+            true
+        }
+        "tab.close" => {
+            state.close_active_tab();
+            true
+        }
+        "tab.next" => {
+            state.cycle_tab(1);
+            true
+        }
+        "tab.prev" => {
+            state.cycle_tab(-1);
+            true
+        }
+        "tab.pin" => {
+            state.toggle_pin_active();
+            true
+        }
+        "address.focus" => {
+            state.focus_address(tx);
+            true
+        }
+        "sidebar.toggle" => {
+            state.toggle_sidebar();
+            true
+        }
+        "page.reload" => {
+            state.reload_or_stop();
+            true
+        }
+        "page.stop" => {
+            if state.active_is_loading() {
+                state.reload_or_stop();
+            }
+            true
+        }
+        "page.back" => {
+            state.go_back();
+            true
+        }
+        "page.forward" => {
+            state.go_forward();
+            true
+        }
+        "bookmark.toggle" => {
+            state.toggle_bookmark_active();
+            true
+        }
+        "menu.main" | "menu.open" => {
+            state.toggle_menu(MenuKind::Main, Some(tx));
+            true
+        }
+        "menu.profile" => {
+            state.toggle_menu(MenuKind::Profile, Some(tx));
+            true
+        }
+        "menu.extensions" => {
+            state.toggle_menu(MenuKind::Extensions, Some(tx));
+            true
+        }
+        "menu.site" => {
+            state.toggle_menu(MenuKind::SiteControls, Some(tx));
+            true
+        }
+        "ui.dismiss" | "dismiss" => {
+            if state.current_prompt().is_some() {
+                state.dismiss_current_prompt(tx);
+            } else if state.dialogs.current_dialog().is_some() {
+                state.dismiss_current_dialog(tx);
+            } else if state.menu.is_some() {
+                state.close_menu(Some(tx));
+            } else if state.suggestions_open {
+                state.suggestions_open = false;
+            }
+            true
+        }
+        "window.fullscreen" => {
+            let _ = ev;
+            tx.toggle_full_screen();
+            true
+        }
+        "window.quit" => {
+            tx.quit();
+            true
+        }
+        "palette.open" | "history.open" | "bookmarks.open" | "downloads.open" | "find.open"
+        | "find.next" | "find.prev" | "zoom.in" | "zoom.out" | "zoom.reset"
+        | "extensions.manage" | "extensions.install" | "settings.open" | "tab.reopen"
+        | "window.new" | "window.private" => {
+            // Feature handlers are wired by the corresponding phase builders.
+            let _ = ev;
+            false
+        }
+        _ => {
+            let _ = ev;
+            false
+        }
+    }
+}
+
+pub(crate) fn on_app_key(state: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if state.current_prompt().is_some() || state.dialogs.current_dialog().is_some() {
+        // A modal prompt/dialog owns keyboard focus; do not run global
+        // tab/window shortcuts that could prune it behind its own handlers.
+        return false;
+    }
+    if let Key::Escape = ev.key {
+        if state.menu.is_some() {
+            state.close_menu(Some(tx));
+            return true;
+        }
+        if state.suggestions_open {
+            state.suggestions_open = false;
+            return true;
+        }
+    }
+    let Some(action) = action_for_key(state, ev) else {
+        return false;
+    };
+    run_action(state, &action, Some(ev), tx)
+}

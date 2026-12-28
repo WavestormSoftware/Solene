@@ -1,20 +1,21 @@
-//! Everyday browser basics state: popups, page dialogs, clipboard sync and errors.
-//! Owned by the everyday-basics builder; hooks are called from `state.rs`.
+//! Dialogs, prompts, popups, clipboard sync and load errors for browser state.
+//! Hooks are called from the state core.
+
+#![allow(unused_imports)]
+use super::*;
 
 use std::collections::{HashMap, VecDeque};
 
 use rune::{ClipboardContent, TextEdit, Tx};
-use solene_core::{RequestId, ViewId};
+use solene_core::{ClipboardReadId, RequestId, TabId, ViewId};
 use solene_engine::{DialogKind, EngineCommand, EngineError, EngineReply};
-
-use crate::state::State;
 
 #[derive(Debug, Clone)]
 pub(crate) struct PopupRequest {
-    pub(crate) opener: Option<ViewId>,
     pub(crate) url: String,
     pub(crate) activate: bool,
     pub(crate) is_popup: bool,
+    pub(crate) private: bool,
 }
 
 pub(crate) struct PageDialog {
@@ -50,8 +51,39 @@ impl PageDialog {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PromptKind {
+    ClipboardRead {
+        read_id: ClipboardReadId,
+    },
+    BlockedPopup {
+        url: String,
+        activate: bool,
+        private: bool,
+    },
+}
+
+/// A prompt raised by the browser chrome for a page. Modal prompts are shown
+/// one at a time in front of everything; non-modal notices sit beside the page
+/// and belong to their tab. The safe choice is always the default.
+#[derive(Debug, Clone)]
+pub(crate) struct Prompt {
+    pub(crate) id: u64,
+    pub(crate) kind: PromptKind,
+    pub(crate) view_id: ViewId,
+    pub(crate) tab_id: TabId,
+    pub(crate) site: String,
+    pub(crate) title: String,
+    pub(crate) message: String,
+    pub(crate) safe_label: String,
+    pub(crate) allow_label: String,
+    /// Origin-scoped key recorded when the user allows popups for this site.
+    pub(crate) allow_key: String,
+    pub(crate) modal: bool,
+}
+
 #[derive(Default)]
-pub(crate) struct BasicsState {
+pub(crate) struct DialogsState {
     /// Accepted popup answers still waiting for their `ViewCreated` reply, keyed by
     /// the `AnswerPopup` command's request ID.
     popups: HashMap<RequestId, PopupRequest>,
@@ -66,9 +98,13 @@ pub(crate) struct BasicsState {
     /// Scratch edit target used if an edit event arrives after its dialog was
     /// pruned before the next view rebuild.
     stale_dialog_input: TextEdit,
+    /// Shared prompts (clipboard, permissions, popups, downloads, extensions).
+    prompts: Vec<Prompt>,
+    next_prompt_id: u64,
+    focus_before_prompt: Option<String>,
 }
 
-impl BasicsState {
+impl DialogsState {
     pub(crate) fn current_dialog(&self) -> Option<&PageDialog> {
         self.dialogs.front()
     }
@@ -76,6 +112,16 @@ impl BasicsState {
     #[cfg(test)]
     pub(crate) fn dialog_count(&self) -> usize {
         self.dialogs.len()
+    }
+
+    pub(crate) fn current_prompt(&self) -> Option<&Prompt> {
+        self.prompts.iter().find(|prompt| prompt.modal)
+    }
+
+    pub(crate) fn notice_for_tab(&self, tab_id: TabId) -> Option<&Prompt> {
+        self.prompts
+            .iter()
+            .find(|prompt| !prompt.modal && prompt.tab_id == tab_id)
     }
 }
 
@@ -138,30 +184,356 @@ impl State {
         activate: bool,
         is_popup: bool,
     ) -> bool {
-        // Phase 2 has no popup blocker UI yet: accept every popup request. The tab
-        // is created when the engine answers with the popup view's ID.
+        let opener_view = opener.or_else(|| self.active_view());
+        let opener_tab = opener_view.and_then(|view| self.tab_for_view(view));
+        let site = opener_tab
+            .and_then(|tab_id| self.browser.tab(tab_id))
+            .map(|tab| prompt_site_for(&tab.url))
+            .unwrap_or_else(|| "Unknown site".to_string());
+        let opener_url = opener_tab
+            .and_then(|tab_id| self.browser.tab(tab_id))
+            .map(|tab| tab.url.clone())
+            .unwrap_or_default();
+        let private = opener_tab
+            .and_then(|tab_id| self.browser.tab(tab_id))
+            .is_some_and(|tab| tab.private);
+        let site_key = popup_allow_key(&origin_key_for_url(&opener_url), private);
+        let recent_action = opener_tab.is_some_and(|tab_id| {
+            self.window_visible
+                && self.window_focused
+                && self.browser.active_tab_id() == Some(tab_id)
+                && self
+                    .user_action_at
+                    .get(&tab_id)
+                    .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(5))
+        });
+        let allowed = recent_action || self.popup_allowlist.contains(&site_key);
+        if allowed {
+            if recent_action && let Some(tab_id) = opener_tab {
+                // One user gesture authorizes one popup, not a burst of popups.
+                self.user_action_at.remove(&tab_id);
+            }
+            // The tab is created when the engine answers with the popup view's ID.
+            let request_id = self.next_request();
+            self.dialogs.popups.insert(
+                request_id,
+                PopupRequest {
+                    url,
+                    activate,
+                    is_popup,
+                    private,
+                },
+            );
+            self.send_untracked(EngineCommand::AnswerPopup {
+                request_id,
+                popup_id,
+                accept: true,
+            });
+            return false;
+        }
+
+        // No user action (and the site is not allowed): reject the popup and
+        // show a small notice belonging to the opener tab.
         let request_id = self.next_request();
-        self.basics.popups.insert(
-            request_id,
-            PopupRequest {
-                opener,
-                url,
-                activate,
-                is_popup,
-            },
-        );
         self.send_untracked(EngineCommand::AnswerPopup {
             request_id,
             popup_id,
-            accept: true,
+            accept: false,
         });
-        false
+        let (Some(view_id), Some(tab_id)) = (opener_view, opener_tab) else {
+            return false;
+        };
+        if let Some(existing) = self
+            .dialogs
+            .prompts
+            .iter_mut()
+            .find(|prompt| !prompt.modal && prompt.tab_id == tab_id)
+        {
+            existing.kind = PromptKind::BlockedPopup {
+                url,
+                activate,
+                private,
+            };
+            existing.site = site.clone();
+            existing.message = format!("{site} tried to open a popup. It was blocked.");
+            existing.allow_key = popup_allow_key(&origin_key_for_url(&opener_url), private);
+            return true;
+        }
+        let id = self.dialogs.next_prompt_id.max(1);
+        self.dialogs.next_prompt_id = id + 1;
+        self.dialogs.prompts.push(Prompt {
+            id,
+            kind: PromptKind::BlockedPopup {
+                url,
+                activate,
+                private,
+            },
+            view_id,
+            tab_id,
+            site: site.clone(),
+            title: "Popup blocked".to_string(),
+            message: format!("{site} tried to open a popup. It was blocked."),
+            safe_label: "Keep blocked".to_string(),
+            allow_label: "Allow for this site".to_string(),
+            allow_key: popup_allow_key(&origin_key_for_url(&opener_url), private),
+            modal: false,
+        });
+        true
+    }
+
+    pub(crate) fn mark_user_action(&mut self) {
+        if let Some(tab_id) = self.browser.active_tab_id() {
+            self.user_action_at
+                .insert(tab_id, std::time::Instant::now());
+        }
+    }
+
+    pub(crate) fn on_clipboard_read_requested(
+        &mut self,
+        read_id: ClipboardReadId,
+        view_id: ViewId,
+    ) -> bool {
+        let Some(tab_id) = self.tab_for_view(view_id) else {
+            self.answer_clipboard_read(read_id, false);
+            return false;
+        };
+        if self.dialogs.prompts.iter().any(|prompt| {
+            matches!(prompt.kind, PromptKind::ClipboardRead { read_id: existing } if existing == read_id)
+        }) {
+            return false;
+        }
+        let site = self
+            .browser
+            .tab(tab_id)
+            .map(|tab| prompt_site_for(&tab.url))
+            .unwrap_or_else(|| "Unknown site".to_string());
+        let prompt = Prompt {
+            id: self.dialogs.next_prompt_id.max(1),
+            kind: PromptKind::ClipboardRead { read_id },
+            view_id,
+            tab_id,
+            site: site.clone(),
+            title: "Read your clipboard?".to_string(),
+            message: format!("{site} wants to see the text on your clipboard."),
+            safe_label: "Block".to_string(),
+            allow_label: "Allow once".to_string(),
+            allow_key: String::new(),
+            modal: true,
+        };
+        self.dialogs.next_prompt_id = prompt.id + 1;
+        let had_modal = self.dialogs.prompts.iter().any(|prompt| prompt.modal);
+        self.dialogs.prompts.push(prompt);
+        if !had_modal {
+            let previous = self
+                .focused_key
+                .clone()
+                .or_else(|| self.address_focused.then(|| "address-input".to_string()));
+            self.dialogs.focus_before_prompt = previous;
+            self.pending_focus = Some("prompt-safe".to_string());
+        }
+        true
+    }
+
+    pub(crate) fn current_prompt(&self) -> Option<&Prompt> {
+        self.dialogs.current_prompt()
+    }
+
+    pub(crate) fn active_popup_notice(&self) -> Option<&Prompt> {
+        let tab_id = self.browser.active_tab_id()?;
+        self.dialogs.notice_for_tab(tab_id)
+    }
+
+    pub(crate) fn dismiss_current_prompt(&mut self, tx: &mut Tx) {
+        self.resolve_current_prompt(false, tx);
+    }
+
+    pub(crate) fn allow_current_prompt(&mut self, tx: &mut Tx) {
+        self.resolve_current_prompt(true, tx);
+    }
+
+    fn resolve_current_prompt(&mut self, allow: bool, tx: &mut Tx) {
+        let Some(index) = self.dialogs.prompts.iter().position(|prompt| prompt.modal) else {
+            return;
+        };
+        let prompt = self.dialogs.prompts.remove(index);
+        self.apply_prompt_decision(&prompt, allow);
+        self.restore_focus_after_prompt(Some(tx));
+    }
+
+    pub(crate) fn dismiss_blocked_popup(&mut self, tab_id: TabId) -> bool {
+        let Some(index) = self
+            .dialogs
+            .prompts
+            .iter()
+            .position(|prompt| !prompt.modal && prompt.tab_id == tab_id)
+        else {
+            return false;
+        };
+        let prompt = self.dialogs.prompts.remove(index);
+        self.apply_prompt_decision(&prompt, false);
+        true
+    }
+
+    pub(crate) fn allow_blocked_popup(&mut self, tab_id: TabId, tx: &mut Tx) -> bool {
+        let Some(index) = self
+            .dialogs
+            .prompts
+            .iter()
+            .position(|prompt| !prompt.modal && prompt.tab_id == tab_id)
+        else {
+            return false;
+        };
+        let prompt = self.dialogs.prompts.remove(index);
+        self.apply_prompt_decision(&prompt, true);
+        let active = self.browser.active_tab_id();
+        if active != Some(tab_id) {
+            self.pending_focus = Some("page-surface".to_string());
+        }
+        let _ = tx;
+        true
+    }
+
+    fn apply_prompt_decision(&mut self, prompt: &Prompt, allow: bool) {
+        match &prompt.kind {
+            PromptKind::ClipboardRead { read_id } => {
+                self.answer_clipboard_read(*read_id, allow);
+            }
+            PromptKind::BlockedPopup {
+                url,
+                activate,
+                private,
+            } => {
+                if !allow {
+                    return;
+                }
+                self.popup_allowlist.insert(prompt.allow_key.clone());
+                if url.trim().is_empty() {
+                    return;
+                }
+                let tab_id = self.browser.new_tab("", "New Tab");
+                if *private && let Some(tab) = self.browser.tab_mut(tab_id) {
+                    tab.private = true;
+                }
+                let title = crate::state::fallback_title(url);
+                if !title.is_empty()
+                    && let Some(tab) = self.browser.tab_mut(tab_id)
+                {
+                    tab.title = title;
+                }
+                if *activate {
+                    self.select_tab(tab_id);
+                }
+                self.navigate_tab(tab_id, url.clone());
+            }
+        }
+    }
+
+    fn answer_clipboard_read(&mut self, read_id: ClipboardReadId, accept: bool) {
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::AnswerClipboardRead {
+            request_id,
+            read_id,
+            accept,
+        });
+    }
+
+    fn restore_focus_after_prompt(&mut self, tx: Option<&mut Tx>) {
+        if self.dialogs.prompts.iter().any(|prompt| prompt.modal) {
+            self.pending_focus = Some("prompt-safe".to_string());
+            if let Some(tx) = tx {
+                tx.focus("prompt-safe", true);
+            }
+            return;
+        }
+        let previous = self.dialogs.focus_before_prompt.take();
+        let key = match previous {
+            Some(key) if !key.is_empty() && !key.starts_with("prompt-") => key,
+            _ => "page-surface".to_string(),
+        };
+        match tx {
+            Some(tx) => tx.focus(&key, true),
+            None => self.pending_focus = Some(key),
+        }
+    }
+
+    /// Close prompts and notices that belong to a view whose page navigated
+    /// away, crashed or closed. Clipboard reads are denied (the safe choice).
+    pub(crate) fn prune_view_prompts(&mut self, view_id: ViewId) -> bool {
+        if !self
+            .dialogs
+            .prompts
+            .iter()
+            .any(|prompt| prompt.view_id == view_id)
+        {
+            return false;
+        }
+        let current_removed = self
+            .dialogs
+            .current_prompt()
+            .is_some_and(|prompt| prompt.view_id == view_id);
+        let mut kept = Vec::new();
+        let mut removed = Vec::new();
+        for prompt in self.dialogs.prompts.drain(..) {
+            if prompt.view_id == view_id {
+                removed.push(prompt);
+            } else {
+                kept.push(prompt);
+            }
+        }
+        self.dialogs.prompts = kept;
+        for prompt in removed {
+            self.apply_prompt_decision(&prompt, false);
+        }
+        if current_removed {
+            self.restore_focus_after_prompt(None);
+        }
+        true
+    }
+
+    pub(crate) fn prune_all_prompts(&mut self) {
+        let prompts: Vec<Prompt> = std::mem::take(&mut self.dialogs.prompts);
+        for prompt in prompts {
+            self.apply_prompt_decision(&prompt, false);
+        }
+        self.dialogs.focus_before_prompt = None;
+    }
+
+    pub(crate) fn prune_tab_prompts(&mut self, tab_id: TabId) -> bool {
+        if !self
+            .dialogs
+            .prompts
+            .iter()
+            .any(|prompt| prompt.tab_id == tab_id)
+        {
+            return false;
+        }
+        let current_removed = self
+            .dialogs
+            .current_prompt()
+            .is_some_and(|prompt| prompt.tab_id == tab_id);
+        let mut kept = Vec::new();
+        let mut removed = Vec::new();
+        for prompt in self.dialogs.prompts.drain(..) {
+            if prompt.tab_id == tab_id {
+                removed.push(prompt);
+            } else {
+                kept.push(prompt);
+            }
+        }
+        self.dialogs.prompts = kept;
+        for prompt in removed {
+            self.apply_prompt_decision(&prompt, false);
+        }
+        if current_removed {
+            self.restore_focus_after_prompt(None);
+        }
+        true
     }
 
     pub(crate) fn on_clipboard_changed(&mut self, _view_id: ViewId, text: String) -> bool {
         // The page wrote the clipboard (copy/cut or navigator.clipboard.writeText).
         // Echo it to the system clipboard on the next frame's Tx.
-        self.basics.clipboard_writes.push_back(text);
+        self.dialogs.clipboard_writes.push_back(text);
         true
     }
 
@@ -173,16 +545,16 @@ impl State {
         message: String,
         default_text: String,
     ) -> bool {
-        let was_empty = self.basics.dialogs.is_empty();
+        let was_empty = self.dialogs.dialogs.is_empty();
         let dialog = PageDialog::new(dialog_id, view_id, kind, message, default_text);
         let focus_key = dialog.initial_focus_key();
-        self.basics.dialogs.push_back(dialog);
+        self.dialogs.dialogs.push_back(dialog);
         if was_empty {
             let previous = self
                 .focused_key
                 .clone()
                 .or_else(|| self.address_focused.then(|| "address-input".to_string()));
-            self.basics.focus_before_dialog = previous;
+            self.dialogs.focus_before_dialog = previous;
             self.pending_focus = Some(focus_key.to_string());
             true
         } else {
@@ -195,7 +567,7 @@ impl State {
         request_id: RequestId,
         reply: Result<EngineReply, EngineError>,
     ) -> Option<bool> {
-        let popup = self.basics.popups.remove(&request_id)?;
+        let popup = self.dialogs.popups.remove(&request_id)?;
         match reply {
             Ok(EngineReply::ViewCreated { view_id }) => {
                 let title = crate::state::fallback_title(&popup.url);
@@ -206,11 +578,7 @@ impl State {
                 };
                 let tab_id = self.browser.new_tab(popup.url.clone(), title);
                 self.browser.begin_navigation(tab_id, popup.url.clone());
-                let private = popup
-                    .opener
-                    .and_then(|opener| self.tab_for_view(opener))
-                    .and_then(|tab_id| self.browser.tab(tab_id))
-                    .is_some_and(|tab| tab.private);
+                let private = popup.private;
                 if private && let Some(tab) = self.browser.tab_mut(tab_id) {
                     tab.private = true;
                 }
@@ -284,7 +652,7 @@ impl State {
     /// visible dialog was among the removed ones.
     pub(crate) fn prune_view_dialogs(&mut self, view_id: ViewId) -> bool {
         if !self
-            .basics
+            .dialogs
             .dialogs
             .iter()
             .any(|dialog| dialog.view_id == view_id)
@@ -292,17 +660,17 @@ impl State {
             return false;
         }
         let front_removed = self
-            .basics
+            .dialogs
             .current_dialog()
             .is_some_and(|dialog| dialog.view_id == view_id);
-        self.basics
+        self.dialogs
             .dialogs
             .retain(|dialog| dialog.view_id != view_id);
         if front_removed {
-            if let Some(next) = self.basics.current_dialog() {
+            if let Some(next) = self.dialogs.current_dialog() {
                 self.pending_focus = Some(next.initial_focus_key().to_string());
             } else {
-                let previous = self.basics.focus_before_dialog.take();
+                let previous = self.dialogs.focus_before_dialog.take();
                 self.pending_focus = Some(match previous {
                     Some(key) if !key.is_empty() && !key.starts_with("dialog-") => key,
                     _ => "page-surface".to_string(),
@@ -325,21 +693,21 @@ impl State {
     }
 
     pub(crate) fn flush_basics_side_effects(&mut self, tx: &mut Tx) {
-        if !self.basics.clipboard_writes.is_empty() {
-            let text = self.basics.clipboard_writes.pop_back().unwrap_or_default();
-            self.basics.clipboard_writes.clear();
+        if !self.dialogs.clipboard_writes.is_empty() {
+            let text = self.dialogs.clipboard_writes.pop_back().unwrap_or_default();
+            self.dialogs.clipboard_writes.clear();
             tx.copy(text);
         }
     }
 
     pub(crate) fn current_dialog_input_mut(&mut self) -> &mut TextEdit {
-        if let Some(dialog) = self.basics.dialogs.front_mut() {
+        if let Some(dialog) = self.dialogs.dialogs.front_mut() {
             return &mut dialog.input;
         }
         // The dialog can be pruned by Crashed/ViewClosed before the next view
         // rebuild; an already-queued edit event must not panic.
-        self.basics.stale_dialog_input = TextEdit::default();
-        &mut self.basics.stale_dialog_input
+        self.dialogs.stale_dialog_input = TextEdit::default();
+        &mut self.dialogs.stale_dialog_input
     }
 
     pub(crate) fn accept_current_dialog(&mut self, tx: &mut Tx) {
@@ -352,14 +720,14 @@ impl State {
 
     pub(crate) fn dismiss_current_dialog(&mut self, tx: &mut Tx) {
         let accept = self
-            .basics
+            .dialogs
             .current_dialog()
             .is_some_and(|dialog| dialog.kind == DialogKind::Alert);
         self.answer_current_dialog(accept, tx);
     }
 
     fn answer_current_dialog(&mut self, accept: bool, tx: &mut Tx) {
-        let Some(dialog) = self.basics.dialogs.pop_front() else {
+        let Some(dialog) = self.dialogs.dialogs.pop_front() else {
             return;
         };
         let accept = match dialog.kind {
@@ -377,10 +745,10 @@ impl State {
             accept,
             text,
         });
-        if let Some(next) = self.basics.dialogs.front() {
+        if let Some(next) = self.dialogs.dialogs.front() {
             self.pending_focus = Some(next.initial_focus_key().to_string());
         } else {
-            let previous = self.basics.focus_before_dialog.take();
+            let previous = self.dialogs.focus_before_dialog.take();
             match previous {
                 Some(key) if !key.is_empty() && !key.starts_with("dialog-") => {
                     tx.focus(key, true);
@@ -391,6 +759,45 @@ impl State {
                 }
             }
         }
+    }
+}
+
+fn prompt_site_for(url: &str) -> String {
+    let host = host_of_url(url);
+    if !host.is_empty() {
+        return host;
+    }
+    if is_new_tab_url(url) {
+        "New Tab".to_string()
+    } else if url.starts_with("solene://") {
+        "Solene".to_string()
+    } else {
+        "Unknown site".to_string()
+    }
+}
+
+fn origin_key_for_url(url: &str) -> String {
+    if let Some((scheme, rest)) = url.split_once("://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let authority = authority.rsplit('@').next().unwrap_or(authority);
+        let scheme = scheme.to_ascii_lowercase();
+        if matches!(scheme.as_str(), "http" | "https") && !authority.is_empty() {
+            return format!("{scheme}://{}", authority.to_ascii_lowercase());
+        }
+    }
+    let host = host_of_url(url);
+    if host.is_empty() {
+        format!("opaque:{}", url.trim().to_ascii_lowercase())
+    } else {
+        host.to_ascii_lowercase()
+    }
+}
+
+fn popup_allow_key(origin: &str, private: bool) -> String {
+    if private {
+        format!("private:{origin}")
+    } else {
+        origin.to_string()
     }
 }
 
@@ -472,6 +879,7 @@ mod tests {
         let (mut state, commands, events) = fake_state();
         let opener_tab = state.browser.active_tab_id().unwrap();
         state.browser.set_view(opener_tab, Some(ViewId::new(3)));
+        state.mark_user_action();
 
         queue(
             &events,
@@ -534,6 +942,7 @@ mod tests {
         if let Some(tab) = state.browser.tab_mut(opener_tab) {
             tab.private = true;
         }
+        state.mark_user_action();
 
         queue(
             &events,
@@ -629,7 +1038,7 @@ mod tests {
             },
         );
         assert!(state.drain_engine());
-        assert_eq!(state.basics.dialogs.len(), 2);
+        assert_eq!(state.dialogs.dialogs.len(), 2);
         assert_eq!(state.pending_focus.as_deref(), Some("dialog-input"));
         let mut rt = runtime(state);
         rt.frame(0.0);
@@ -654,7 +1063,7 @@ mod tests {
                     && *accept
                     && text.as_deref() == Some("Grace")
         ));
-        assert_eq!(rt.state.basics.dialogs.len(), 1);
+        assert_eq!(rt.state.dialogs.dialogs.len(), 1);
         assert!(rt.find("dialog-input").is_none());
         assert!(rt.find("dialog-cancel").is_some());
         assert_eq!(rt.state.pending_focus.as_deref(), Some("dialog-ok"));
@@ -670,7 +1079,7 @@ mod tests {
             [EngineCommand::AnswerDialog { dialog_id, accept: false, text: None, .. }]
                 if *dialog_id == RequestId::new(22)
         ));
-        assert!(rt.state.basics.dialogs.is_empty());
+        assert!(rt.state.dialogs.dialogs.is_empty());
         rt.frame(0.0);
         assert!(rt.find("dialog-card").is_none());
         let focused = rt
@@ -710,7 +1119,7 @@ mod tests {
             [EngineCommand::AnswerDialog { dialog_id, accept: true, text: None, .. }]
                 if *dialog_id == RequestId::new(31)
         ));
-        assert!(rt.state.basics.dialogs.is_empty());
+        assert!(rt.state.dialogs.dialogs.is_empty());
         rt.frame(0.0);
         let focused = rt
             .elements()
@@ -725,12 +1134,12 @@ mod tests {
         let (mut state, _commands, _events) = fake_state();
         assert!(state.on_clipboard_changed(ViewId::new(3), "copied".to_string()));
         assert_eq!(
-            state.basics.clipboard_writes.back().map(String::as_str),
+            state.dialogs.clipboard_writes.back().map(String::as_str),
             Some("copied")
         );
         let mut rt = runtime(state);
         rt.update(|s, tx| s.flush_basics_side_effects(tx));
-        assert!(rt.state.basics.clipboard_writes.is_empty());
+        assert!(rt.state.dialogs.clipboard_writes.is_empty());
         let copied = rt
             .take_copy_request()
             .expect("system clipboard copy request");
@@ -927,7 +1336,7 @@ mod tests {
             },
         );
         assert!(state.drain_engine());
-        assert_eq!(state.basics.dialog_count(), 1);
+        assert_eq!(state.dialogs.dialog_count(), 1);
         let mut tx = super::Tx::default();
         assert!(!crate::state::on_app_key(
             &mut state,
@@ -949,9 +1358,9 @@ mod tests {
 
         queue(&events, EngineEvent::ViewClosed { view_id });
         assert!(state.drain_engine());
-        assert_eq!(state.basics.dialog_count(), 0);
+        assert_eq!(state.dialogs.dialog_count(), 0);
         // An edit event queued before the rebuild must not panic now that the dialog is gone.
         state.current_dialog_input_mut().text = "discarded".to_string();
-        assert_eq!(state.basics.dialog_count(), 0);
+        assert_eq!(state.dialogs.dialog_count(), 0);
     }
 }
