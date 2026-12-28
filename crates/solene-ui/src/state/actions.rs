@@ -172,7 +172,9 @@ pub(crate) fn run_action(
             true
         }
         "ui.dismiss" | "dismiss" => {
-            if state.current_prompt().is_some() {
+            if state.find_zoom.context_menu.is_some() {
+                state.close_context_menu();
+            } else if state.current_prompt().is_some() {
                 state.dismiss_current_prompt(tx);
             } else if state.dialogs.current_dialog().is_some() {
                 state.dismiss_current_dialog(tx);
@@ -192,10 +194,60 @@ pub(crate) fn run_action(
             tx.quit();
             true
         }
-        "palette.open" | "history.open" | "bookmarks.open" | "downloads.open" | "find.open"
-        | "find.next" | "find.prev" | "zoom.in" | "zoom.out" | "zoom.reset"
-        | "extensions.manage" | "extensions.install" | "settings.open" | "tab.reopen"
-        | "window.new" | "window.private" => {
+        "tab.reopen" => {
+            state.reopen_closed_tab();
+            true
+        }
+        "history.open" => {
+            state.open_history_page();
+            true
+        }
+        "bookmarks.open" => {
+            state.open_bookmarks_page();
+            true
+        }
+        "bookmarks.import" => {
+            state.import_bookmarks_dialog();
+            true
+        }
+        "downloads.open" => {
+            state.open_downloads_page();
+            true
+        }
+        "find.open" => {
+            state.open_find_bar();
+            true
+        }
+        "find.next" => {
+            state.find_next();
+            true
+        }
+        "find.prev" => {
+            state.find_previous();
+            true
+        }
+        "zoom.in" => {
+            state.zoom_in();
+            true
+        }
+        "zoom.out" => {
+            state.zoom_out();
+            true
+        }
+        "zoom.reset" => {
+            state.zoom_reset();
+            true
+        }
+        "page.open_in_other_browser" => {
+            state.open_in_other_browser();
+            true
+        }
+        "window.private" => {
+            state.open_private_window();
+            true
+        }
+        "palette.open" | "extensions.manage" | "extensions.install" | "settings.open"
+        | "window.new" => {
             // Feature handlers are wired by the corresponding phase builders.
             let _ = ev;
             false
@@ -212,6 +264,22 @@ pub(crate) fn on_app_key(state: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool 
         // A modal prompt/dialog owns keyboard focus; do not run global
         // tab/window shortcuts that could prune it behind its own handlers.
         return false;
+    }
+    if state.find_zoom.context_menu.is_some() {
+        // The context menu is modal for global shortcuts; its items handle
+        // Enter/Space themselves, while arrows/Tab stay inside the menu.
+        match ev.key {
+            Key::Escape => {
+                state.close_context_menu();
+                return true;
+            }
+            Key::Down => return state.move_context_menu_focus(1),
+            Key::Up => return state.move_context_menu_focus(-1),
+            Key::Tab => {
+                return state.move_context_menu_focus(if ev.mods.shift { -1 } else { 1 });
+            }
+            _ => return false,
+        }
     }
     if let Key::Escape = ev.key {
         if state.menu.is_some() {

@@ -1,10 +1,17 @@
 //! Bridge event decoding, callback containment and CPU frame buffer pooling.
 #![allow(dead_code)]
 use super::ffi::*;
-use crate::{CpuFrame, EngineEvent, EngineReply, FrameData, InputMethodState};
-use solene_core::{FrameId, RequestId, ViewId};
+use crate::{
+    AuthenticationRequest, AutocompleteEntry, AutocompleteSource, ContextMenuKind,
+    ContextMenuRequested, CpuFrame, DownloadChange, DownloadEntry, DownloadStatus, EngineEvent,
+    EngineReply, FilePickerRequest, FrameData, HistoryEntry, InputMethodState, PermissionKind,
+    PermissionPromptKind, PermissionRequest,
+};
+use crate::{DmaBufFrame, DmaBufPlane};
+use solene_core::{AuthId, DownloadPathId, FilePickerId, FrameId, PermissionId, RequestId, ViewId};
 use std::collections::VecDeque;
 use std::ffi::c_void;
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -172,9 +179,62 @@ pub(super) unsafe fn convert_event(
             SOLENE_EVENT_FRAME_READY => {
                 // SAFETY: The union holds `frame_ready` for this event type.
                 let payload = event.data.frame_ready;
+                if payload.frame_kind == SOLENE_FRAME_KIND_DMABUF {
+                    // SAFETY: The union holds `frame.dmabuf` for a dma-buf frame.
+                    let dmabuf = payload.frame.dmabuf;
+                    if dmabuf.width == 0
+                        || dmabuf.height == 0
+                        || dmabuf.object_count == 0
+                        || dmabuf.object_count > 4
+                        || dmabuf.plane_count == 0
+                        || dmabuf.plane_count > 4
+                    {
+                        return None;
+                    }
+                    if dmabuf.object_fds.is_null() || dmabuf.planes.is_null() {
+                        return None;
+                    }
+                    // SAFETY: The bridge promises valid arrays for the callback.
+                    let raw_fds =
+                        std::slice::from_raw_parts(dmabuf.object_fds, dmabuf.object_count as usize);
+                    let mut objects: Vec<OwnedFd> = Vec::with_capacity(raw_fds.len());
+                    for &fd in raw_fds {
+                        if fd < 0 {
+                            return None;
+                        }
+                        // SAFETY: The bridge guarantees the fd is open for the
+                        // duration of this callback; try_clone_to_owned dups it.
+                        let borrowed = BorrowedFd::borrow_raw(fd);
+                        objects.push(borrowed.try_clone_to_owned().ok()?);
+                    }
+                    // SAFETY: The bridge promises plane_count valid planes.
+                    let raw_planes =
+                        std::slice::from_raw_parts(dmabuf.planes, dmabuf.plane_count as usize);
+                    let mut planes = Vec::with_capacity(raw_planes.len());
+                    for plane in raw_planes {
+                        if plane.object_index >= dmabuf.object_count {
+                            return None;
+                        }
+                        planes.push(DmaBufPlane {
+                            object_index: plane.object_index,
+                            offset: plane.offset,
+                            pitch: plane.pitch,
+                        });
+                    }
+                    return Some(EngineEvent::FrameReady {
+                        view_id: ViewId::new(payload.view_id),
+                        frame_id: FrameId::new(payload.frame_id),
+                        frame: FrameData::DmaBuf(DmaBufFrame {
+                            width: dmabuf.width,
+                            height: dmabuf.height,
+                            drm_format: dmabuf.drm_format,
+                            modifier: dmabuf.modifier,
+                            objects,
+                            planes,
+                        }),
+                    });
+                }
                 if payload.frame_kind != SOLENE_FRAME_KIND_CPU {
-                    // Dma-buf frames are declared in the header for a later
-                    // version; API version 2 only emits CPU frames.
                     return None;
                 }
                 // SAFETY: The union holds `frame.cpu` when frame_kind is CPU.
@@ -307,6 +367,207 @@ pub(super) unsafe fn convert_event(
                 Some(EngineEvent::ClipboardReadRequested {
                     read_id: solene_core::ClipboardReadId::new(payload.read_id),
                     view_id: ViewId::new(payload.view_id),
+                })
+            }
+            SOLENE_EVENT_FIND_IN_PAGE => {
+                let payload = event.data.find_in_page;
+                Some(EngineEvent::FindInPageResult {
+                    view_id: ViewId::new(payload.view_id),
+                    current_match: payload.current_match,
+                    total_matches: (payload.has_total != 0).then_some(payload.total_matches),
+                })
+            }
+            SOLENE_EVENT_ZOOM_CHANGED => {
+                let payload = event.data.zoom_changed;
+                Some(EngineEvent::ZoomChanged {
+                    view_id: ViewId::new(payload.view_id),
+                    zoom: payload.zoom,
+                })
+            }
+            SOLENE_EVENT_CONTEXT_MENU_REQUESTED => {
+                let payload = event.data.context_menu_requested;
+                let kind = match payload.kind {
+                    0 => ContextMenuKind::Page,
+                    1 => ContextMenuKind::Link,
+                    2 => ContextMenuKind::Image,
+                    3 => ContextMenuKind::Media,
+                    _ => return None,
+                };
+                let opt = |value: SoleneStr| {
+                    let text = copy_solene_str(value);
+                    (!text.is_empty()).then_some(text)
+                };
+                Some(EngineEvent::ContextMenuRequested(ContextMenuRequested {
+                    view_id: ViewId::new(payload.view_id),
+                    kind,
+                    x: payload.x,
+                    y: payload.y,
+                    is_editable: payload.is_editable != 0,
+                    link_url: opt(payload.link_url),
+                    page_url: opt(payload.page_url),
+                    selected_text: opt(payload.selected_text),
+                    image_can_be_copied: payload.image_can_be_copied != 0,
+                    image_mime_type: opt(payload.image_mime_type),
+                    has_media: payload.has_media != 0,
+                }))
+            }
+            SOLENE_EVENT_PERMISSION_REQUESTED => {
+                let payload = event.data.permission_requested;
+                let permission = match payload.permission {
+                    0 => PermissionKind::Camera,
+                    1 => PermissionKind::Geolocation,
+                    2 => PermissionKind::Microphone,
+                    3 => PermissionKind::Notifications,
+                    _ => return None,
+                };
+                let kind = match payload.kind {
+                    0 => PermissionPromptKind::Question,
+                    1 => PermissionPromptKind::SystemDeniedNotice,
+                    _ => return None,
+                };
+                Some(EngineEvent::PermissionRequested(PermissionRequest {
+                    permission_id: PermissionId::new(payload.permission_id),
+                    view_id: ViewId::new(payload.view_id),
+                    permission,
+                    kind,
+                    is_file: payload.is_file != 0,
+                    show_os_hint: payload.show_os_hint != 0,
+                    origin: copy_solene_str(payload.origin),
+                }))
+            }
+            SOLENE_EVENT_PERMISSION_CANCELLED => {
+                let payload = event.data.permission_cancelled;
+                Some(EngineEvent::PermissionCancelled {
+                    permission_id: PermissionId::new(payload.permission_id),
+                    view_id: ViewId::new(payload.view_id),
+                })
+            }
+            SOLENE_EVENT_AUTH_REQUESTED => {
+                let payload = event.data.auth_requested;
+                Some(EngineEvent::AuthenticationRequested(
+                    AuthenticationRequest {
+                        auth_id: AuthId::new(payload.auth_id),
+                        view_id: ViewId::new(payload.view_id),
+                        url: copy_solene_str(payload.url),
+                        navigates_top_level: payload.navigates_top_level != 0,
+                    },
+                ))
+            }
+            SOLENE_EVENT_AUTH_CANCELLED => {
+                let payload = event.data.auth_cancelled;
+                Some(EngineEvent::AuthenticationCancelled {
+                    auth_id: AuthId::new(payload.auth_id),
+                    view_id: ViewId::new(payload.view_id),
+                })
+            }
+            SOLENE_EVENT_FILE_PICKER_REQUESTED => {
+                let payload = event.data.file_picker_requested;
+                Some(EngineEvent::FilePickerRequested(FilePickerRequest {
+                    picker_id: FilePickerId::new(payload.picker_id),
+                    view_id: ViewId::new(payload.view_id),
+                    allow_multiple: payload.allow_multiple != 0,
+                    accepted_types: copy_solene_str(payload.accepted_types),
+                }))
+            }
+            SOLENE_EVENT_DOWNLOAD_PATH_REQUESTED => {
+                let payload = event.data.download_path_requested;
+                Some(EngineEvent::DownloadPathRequested {
+                    path_id: DownloadPathId::new(payload.path_id),
+                    suggested_path: copy_solene_str(payload.suggested_path),
+                })
+            }
+            SOLENE_EVENT_DOWNLOAD_CHANGED => {
+                let payload = event.data.download_changed;
+                let change = match payload.change {
+                    1 => DownloadChange::Added,
+                    2 => DownloadChange::Updated,
+                    3 => DownloadChange::Removed,
+                    _ => return None,
+                };
+                let status = match payload.status {
+                    0 => DownloadStatus::InProgress,
+                    1 => DownloadStatus::Paused,
+                    2 => DownloadStatus::Completed,
+                    3 => DownloadStatus::Canceled,
+                    4 => DownloadStatus::Failed,
+                    _ => return None,
+                };
+                let error = copy_solene_str(payload.error);
+                Some(EngineEvent::DownloadChanged {
+                    change,
+                    download: DownloadEntry {
+                        id: payload.download_id,
+                        url: copy_solene_str(payload.url),
+                        destination: copy_solene_str(payload.destination),
+                        status,
+                        is_private: payload.is_private != 0,
+                        downloaded_size: payload.downloaded_size,
+                        total_size: (payload.total_size != 0).then_some(payload.total_size),
+                        can_resume: payload.can_resume != 0,
+                        can_retry: payload.can_retry != 0,
+                        waiting_to_retry: payload.waiting_to_retry != 0,
+                        error: (!error.is_empty()).then_some(error),
+                    },
+                })
+            }
+            SOLENE_EVENT_HISTORY_LIST => {
+                let payload = event.data.history_list;
+                if payload.entry_count > 10_000 {
+                    return None;
+                }
+                if payload.entry_count > 0 && payload.entries.is_null() {
+                    return None;
+                }
+                let raw = if payload.entry_count == 0 {
+                    &[][..]
+                } else {
+                    // SAFETY: Bridge promises entry_count valid entries for this callback.
+                    std::slice::from_raw_parts(payload.entries, payload.entry_count as usize)
+                };
+                let entries = raw
+                    .iter()
+                    .map(|entry| HistoryEntry {
+                        url: copy_solene_str(entry.url),
+                        title: copy_solene_str(entry.title),
+                        visit_count: entry.visit_count,
+                        last_visited_unix: entry.last_visited_unix,
+                    })
+                    .collect();
+                Some(EngineEvent::HistoryListResult {
+                    request_id: RequestId::new(payload.request_id),
+                    entries,
+                })
+            }
+            SOLENE_EVENT_AUTOCOMPLETE_RESULTS => {
+                let payload = event.data.autocomplete_results;
+                if payload.entry_count > 10_000 {
+                    return None;
+                }
+                if payload.entry_count > 0 && payload.entries.is_null() {
+                    return None;
+                }
+                let raw = if payload.entry_count == 0 {
+                    &[][..]
+                } else {
+                    // SAFETY: Bridge promises entry_count valid entries for this callback.
+                    std::slice::from_raw_parts(payload.entries, payload.entry_count as usize)
+                };
+                let entries = raw
+                    .iter()
+                    .map(|entry| AutocompleteEntry {
+                        url: copy_solene_str(entry.url),
+                        title: copy_solene_str(entry.title),
+                        subtitle: copy_solene_str(entry.subtitle),
+                        source: if entry.source == 1 {
+                            AutocompleteSource::Search
+                        } else {
+                            AutocompleteSource::History
+                        },
+                    })
+                    .collect();
+                Some(EngineEvent::AutocompleteResults {
+                    request_id: RequestId::new(payload.request_id),
+                    entries,
                 })
             }
             SOLENE_EVENT_SHUTDOWN_REQUESTED => Some(EngineEvent::ShutdownRequested),

@@ -119,6 +119,9 @@ impl Default for AppearanceConfig {
 pub struct SearchConfig {
     pub default: String,
     pub bangs: bool,
+    /// Remote search suggestions send the typed query to the search engine.
+    /// Off unless the user turns them on.
+    pub suggestions: bool,
 }
 
 impl Default for SearchConfig {
@@ -126,6 +129,7 @@ impl Default for SearchConfig {
         Self {
             default: "duckduckgo".to_string(),
             bangs: true,
+            suggestions: false,
         }
     }
 }
@@ -289,6 +293,7 @@ struct RawAppearance {
 struct RawSearch {
     default: Option<String>,
     bangs: Option<bool>,
+    suggestions: Option<bool>,
 }
 
 fn line_number(source: &str, byte_offset: usize) -> usize {
@@ -443,6 +448,9 @@ pub fn parse_config(source: &str) -> Result<Config, ConfigError> {
     let search = SearchConfig {
         default: raw_search.default.unwrap_or(defaults.search.default),
         bangs: raw_search.bangs.unwrap_or(defaults.search.bangs),
+        suggestions: raw_search
+            .suggestions
+            .unwrap_or(defaults.search.suggestions),
     };
 
     let keys = raw.keys.unwrap_or(defaults.keys);
@@ -650,11 +658,19 @@ page_card = false
         assert_eq!(config.appearance.accent, "sunset");
         assert_eq!(config.search.default, "duckduckgo");
         assert!(config.search.bangs);
+        assert!(!config.search.suggestions);
         assert_eq!(config.keys.len(), 3);
         assert_eq!(
             config.keys.get("ctrl+t").map(String::as_str),
             Some("tab.new")
         );
+    }
+
+    #[test]
+    fn search_suggestions_are_off_unless_enabled() {
+        assert!(!Config::default().search.suggestions);
+        let config = parse_config("[search]\nsuggestions = true\n").unwrap();
+        assert!(config.search.suggestions);
     }
 
     #[test]

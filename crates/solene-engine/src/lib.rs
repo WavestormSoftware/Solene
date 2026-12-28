@@ -1,4 +1,6 @@
-use solene_core::{ClipboardReadId, FrameId, RequestId, ViewId};
+use solene_core::{
+    AuthId, ClipboardReadId, DownloadPathId, FilePickerId, FrameId, PermissionId, RequestId, ViewId,
+};
 use std::fmt;
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
@@ -315,6 +317,166 @@ pub enum DialogKind {
     Prompt,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextMenuKind {
+    Page,
+    Link,
+    Image,
+    Media,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContextMenuRequested {
+    pub view_id: ViewId,
+    pub kind: ContextMenuKind,
+    pub x: i32,
+    pub y: i32,
+    pub is_editable: bool,
+    pub link_url: Option<String>,
+    pub page_url: Option<String>,
+    pub selected_text: Option<String>,
+    pub image_can_be_copied: bool,
+    pub image_mime_type: Option<String>,
+    pub has_media: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextMenuAction {
+    CopyImage,
+    MediaTogglePlay,
+    MediaToggleMute,
+    MediaToggleControls,
+    MediaToggleLoop,
+    MediaToggleStatistics,
+    MediaTogglePictureInPicture,
+    MediaToggleFullscreen,
+    SelectAll,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionKind {
+    Camera,
+    Geolocation,
+    Microphone,
+    Notifications,
+}
+
+impl PermissionKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Camera => "camera",
+            Self::Geolocation => "location",
+            Self::Microphone => "microphone",
+            Self::Notifications => "notifications",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionPromptKind {
+    Question,
+    SystemDeniedNotice,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionOutcome {
+    AllowAlways,
+    AllowOnce,
+    Block,
+    Dismissed,
+    Ignored,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionRequest {
+    pub permission_id: PermissionId,
+    pub view_id: ViewId,
+    pub permission: PermissionKind,
+    pub kind: PermissionPromptKind,
+    pub is_file: bool,
+    pub show_os_hint: bool,
+    pub origin: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthenticationRequest {
+    pub auth_id: AuthId,
+    pub view_id: ViewId,
+    pub url: String,
+    pub navigates_top_level: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilePickerRequest {
+    pub picker_id: FilePickerId,
+    pub view_id: ViewId,
+    pub allow_multiple: bool,
+    pub accepted_types: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadStatus {
+    InProgress,
+    Paused,
+    Completed,
+    Canceled,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadChange {
+    Added,
+    Updated,
+    Removed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadAction {
+    Cancel,
+    Pause,
+    Resume,
+    Retry,
+    Remove,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadEntry {
+    pub id: u64,
+    pub url: String,
+    pub destination: String,
+    pub status: DownloadStatus,
+    pub is_private: bool,
+    pub downloaded_size: u64,
+    pub total_size: Option<u64>,
+    pub can_resume: bool,
+    pub can_retry: bool,
+    pub waiting_to_retry: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryEntry {
+    pub url: String,
+    pub title: String,
+    pub visit_count: i64,
+    pub last_visited_unix: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutocompleteSource {
+    History,
+    Search,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutocompleteEntry {
+    pub url: String,
+    pub title: String,
+    pub subtitle: String,
+    pub source: AutocompleteSource,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateViewOptions {
     pub url: String,
@@ -421,6 +583,107 @@ pub enum EngineCommand {
         read_id: ClipboardReadId,
         accept: bool,
     },
+    FindInPage {
+        request_id: RequestId,
+        view_id: ViewId,
+        query: String,
+    },
+    FindNext {
+        request_id: RequestId,
+        view_id: ViewId,
+    },
+    FindPrevious {
+        request_id: RequestId,
+        view_id: ViewId,
+    },
+    FindEnd {
+        request_id: RequestId,
+        view_id: ViewId,
+    },
+    ZoomIn {
+        request_id: RequestId,
+        view_id: ViewId,
+    },
+    ZoomOut {
+        request_id: RequestId,
+        view_id: ViewId,
+    },
+    ZoomReset {
+        request_id: RequestId,
+        view_id: ViewId,
+    },
+    ContextMenuAction {
+        request_id: RequestId,
+        view_id: ViewId,
+        action: ContextMenuAction,
+    },
+    DownloadUrl {
+        request_id: RequestId,
+        view_id: ViewId,
+        url: String,
+        prompt_for_path: bool,
+    },
+    AnswerPermission {
+        request_id: RequestId,
+        permission_id: PermissionId,
+        outcome: PermissionOutcome,
+    },
+    AnswerAuthentication {
+        request_id: RequestId,
+        auth_id: AuthId,
+        accept: bool,
+        username: String,
+        password: String,
+    },
+    AnswerFilePicker {
+        request_id: RequestId,
+        picker_id: FilePickerId,
+        paths: Vec<String>,
+    },
+    AnswerDownloadPath {
+        request_id: RequestId,
+        path_id: DownloadPathId,
+        path: Option<String>,
+    },
+    DownloadAction {
+        request_id: RequestId,
+        download_id: u64,
+        action: DownloadAction,
+    },
+    SyncDownloads {
+        request_id: RequestId,
+    },
+    HistoryList {
+        request_id: RequestId,
+        query: String,
+        offset: u32,
+        limit: u32,
+    },
+    HistoryRemove {
+        request_id: RequestId,
+        url: String,
+    },
+    ConfigureSearch {
+        request_id: RequestId,
+        engine: String,
+        suggestions: bool,
+    },
+    AutocompleteQuery {
+        request_id: RequestId,
+        query: String,
+        limit: u32,
+    },
+    ConfigurePresentationGpu {
+        request_id: RequestId,
+        render_node: Option<(u32, u32)>,
+        modifiers: Vec<u64>,
+        enable: bool,
+    },
+    SetViewCpuFrames {
+        request_id: RequestId,
+        view_id: ViewId,
+        use_cpu: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -506,6 +769,43 @@ pub enum EngineEvent {
     ClipboardReadRequested {
         read_id: ClipboardReadId,
         view_id: ViewId,
+    },
+    FindInPageResult {
+        view_id: ViewId,
+        current_match: u32,
+        total_matches: Option<u32>,
+    },
+    ZoomChanged {
+        view_id: ViewId,
+        zoom: f64,
+    },
+    ContextMenuRequested(ContextMenuRequested),
+    PermissionRequested(PermissionRequest),
+    PermissionCancelled {
+        permission_id: PermissionId,
+        view_id: ViewId,
+    },
+    AuthenticationRequested(AuthenticationRequest),
+    AuthenticationCancelled {
+        auth_id: AuthId,
+        view_id: ViewId,
+    },
+    FilePickerRequested(FilePickerRequest),
+    DownloadPathRequested {
+        path_id: DownloadPathId,
+        suggested_path: String,
+    },
+    DownloadChanged {
+        change: DownloadChange,
+        download: DownloadEntry,
+    },
+    HistoryListResult {
+        request_id: RequestId,
+        entries: Vec<HistoryEntry>,
+    },
+    AutocompleteResults {
+        request_id: RequestId,
+        entries: Vec<AutocompleteEntry>,
     },
     /// The engine host received a process termination signal (SIGINT/SIGTERM).
     /// The host should shut the application down through its normal quit path.

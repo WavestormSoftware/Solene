@@ -153,6 +153,69 @@ void BridgeEngine::handle_command(Command const& command)
     case CommandKind::AnswerClipboardRead:
         handle_answer_clipboard_read(command);
         break;
+    case CommandKind::FindInPage:
+        handle_find_in_page(command);
+        break;
+    case CommandKind::FindNext:
+        handle_find_next(command);
+        break;
+    case CommandKind::FindPrevious:
+        handle_find_previous(command);
+        break;
+    case CommandKind::FindEnd:
+        handle_find_end(command);
+        break;
+    case CommandKind::ZoomIn:
+        handle_zoom_in(command);
+        break;
+    case CommandKind::ZoomOut:
+        handle_zoom_out(command);
+        break;
+    case CommandKind::ZoomReset:
+        handle_zoom_reset(command);
+        break;
+    case CommandKind::ContextMenuAction:
+        handle_context_menu_action(command);
+        break;
+    case CommandKind::DownloadUrl:
+        handle_download_url(command);
+        break;
+    case CommandKind::AnswerPermission:
+        handle_answer_permission(command);
+        break;
+    case CommandKind::AnswerAuthentication:
+        handle_answer_authentication(command);
+        break;
+    case CommandKind::AnswerFilePicker:
+        handle_answer_file_picker(command);
+        break;
+    case CommandKind::AnswerDownloadPath:
+        handle_answer_download_path(command);
+        break;
+    case CommandKind::DownloadAction:
+        handle_download_action(command);
+        break;
+    case CommandKind::SyncDownloads:
+        handle_sync_downloads(command);
+        break;
+    case CommandKind::HistoryList:
+        handle_history_list(command);
+        break;
+    case CommandKind::HistoryRemove:
+        handle_history_remove(command);
+        break;
+    case CommandKind::ConfigureSearch:
+        handle_configure_search(command);
+        break;
+    case CommandKind::AutocompleteQuery:
+        handle_autocomplete_query(command);
+        break;
+    case CommandKind::ConfigurePresentationGpu:
+        handle_configure_presentation_gpu(command);
+        break;
+    case CommandKind::SetViewCpuFrames:
+        handle_set_view_cpu_frames(command);
+        break;
     case CommandKind::Shutdown:
         destroy_all_views(true);
         if (m_event_loop)
@@ -294,6 +357,15 @@ bool BridgeEngine::destroy_view(solene_view_id view_id, bool notify_closed, bool
     // reads, so an answer callback cannot register a fresh read on this view.
     view->detach_handlers();
     cancel_clipboard_reads_for_view(view_id);
+    remove_pending_prompts_for_view(view_id);
+    m_bitmap_frame_refs.erase(view_id);
+    m_deferred_bitmap_releases.erase(view_id);
+    for (auto it = m_frame_info.begin(); it != m_frame_info.end();) {
+        if (it->second.view_id == view_id)
+            it = m_frame_info.erase(it);
+        else
+            ++it;
+    }
     if (prepare_close && view->has_traversable()) {
         if (view->needs_beforeunload_check()) {
             auto close = view->prepare_for_close_without_prompting();

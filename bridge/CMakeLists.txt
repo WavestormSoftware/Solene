@@ -51,6 +51,11 @@ add_library(solene_bridge SHARED
     src/input.cpp
     src/basics.cpp
     src/prompts.cpp
+    src/history.cpp
+    src/downloads.cpp
+    src/permissions_auth_files.cpp
+    src/find_zoom_context.cpp
+    src/autocomplete.cpp
 )
 
 target_compile_features(solene_bridge PRIVATE cxx_std_23)

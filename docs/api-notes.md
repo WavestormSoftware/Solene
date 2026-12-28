@@ -549,3 +549,112 @@ Ladybird `2026.52.0` bridge facts for Part A:
   process stays the rule; private windows are separate `WindowState`s whose
   views use `CreateViewOptions.private = true`, so LibWebView keeps a separate
   private browsing session.
+
+### Part B notes: phase 3 features (28 Dec 2026)
+
+Ladybird `839165a3e293f736395ac4268ce3c5ea1f489e99`:
+
+- History: `WebView::HistoryStore` (`LibWebView/HistoryStore.h:58,66-67,85-86`)
+  is created from a `Database::Database` (`LibDatabase/Database.h:129-130`,
+  `HistoryStore::migrate_schema(CheckOnly/Apply)`). The Hub pattern
+  (`UI/Qt/Application.cpp:1478-1521`) opens `<data>/History`, checks both
+  migrations before applying, and falls back to a transient store on failure.
+  `BridgeView::did_visit_page` / `did_change_visited_page_title`
+  (`ViewImplementation.h:926-927`) call the store unless `is_private()`
+  (`ViewImplementation.h:168`). `list_entries(query, offset, limit)` and
+  `remove_entry_for_url(url, RemoveHistoryEntryEngagements::Yes)` back
+  `HistoryList`/`HistoryRemove`. `Profile::paths().data` and
+  `Profile::is_temporary()` (`LibWebView/Profile.h:54-56`) select persistent vs
+  memory-backed storage; temporary/test profiles use an in-memory database so
+  tests leave nothing on disk.
+- Downloads: `FileDownloader` (`LibWebView/FileDownloader.h:52-190`) owns
+  downloads; `Application::the().file_downloader()`, observer registration
+  `add_observer(Badge<FileDownloaderObserver>, ...)`, `downloads()`, and the
+  state transitions `cancel_download`, `pause_download`, `resume_download`,
+  `retry_download`, `remove_inactive_download` (`:98-116`). The path prompt is
+  the virtual `Application::ask_user_for_download_path` returning
+  `Core::Promise<ByteString>`; the bridge application forwards it to the engine
+  and resolves/rejects with `ECANCELED`.
+- Permissions/auth/file picker: `ViewImplementation` callbacks
+  `on_request_permission`, `on_cancel_permission_prompts`,
+  `on_request_authentication`, `on_cancel_authentication`,
+  `on_request_file_picker` are installed in `view.cpp`; `PermissionPromptRequest`
+  fields (`ViewImplementation.h:111-141`) include `name`, `top_level_origin`,
+  `is_file`, `show_os_hint`, `kind`, `devices`. Authentication answers go through
+  `ViewImplementation::authentication_closed(request_id, Optional<Credentials>)`;
+  file picker answers use `WebView::create_selected_file` and
+  `file_picker_closed(Vector<SelectedFile>)`.
+- Find/zoom/context: `ViewImplementation::find_in_page(Utf16String,
+  CaseSensitivity)`, `find_next`, `find_previous`, `find_end`, `zoom_in`,
+  `zoom_out`, `reset_zoom`, `zoom_level`; `on_find_in_page` callback reports
+  current/total matches. Context menu is the protected virtual
+  `did_request_context_menu(ContextMenuRequest)` with `widget_position`,
+  `link_navigation`, `navigation`, `image_can_be_copied`, `image_mime_type`,
+  `media`, `selected_text`; actions call `copy_context_menu_image`,
+  `do_context_menu_media_action(...)`, `select_all`. Zoom changes persist in
+  LibWebView `Settings` per host.
+- Search/autocomplete: LibWebView `SearchEngine` / `SearchEngineSettings`
+  (`WebView::builtin_search_engines()`, `Application::settings()`), and
+  `HistoryStore::autocomplete_entries(query, limit)`. Remote search suggestions
+  are fetched only when the host enabled `suggestions` through
+  `ConfigureSearch`; default is off. The request goes through
+  `Application::request_server_client(IsPrivate::No)` and the configured
+  engine's suggestion URL; local history/bookmark suggestions never make a
+  network request.
+- GPU presentation facts: `Gfx::DrmRenderNode` (`LibGfx/DrmRenderNode.h`) is
+  `major:minor`; `platform_presentation_*` virtuals are on
+  `WebView::Application` (`Application.h:283-287`). `HelperProcess.cpp:609-626`
+  passes `--gpu-device` / `--presentation-render-node` / `--drm-format-modifiers`
+  to the compositor. `Services/Compositor/BackingStoreFactory.cpp:65-90`
+  uses the preferred-device identity (Vulkan `deviceUUID` + `driverUUID`) to
+  choose the same GPU and otherwise falls back to linear layouts.
+  `Gfx::create_vulkan_context()` (`LibGfx/VulkanContext.h:51`) exposes the
+  identity without copying Ladybird internals; BridgeApplication probes it once
+  in normal mode so the compositor selects the same discrete GPU. The bridge
+  also forwards Rune's `import_target().render_node` and `import_formats()`
+  modifiers. `NativeSurface::push_dmabuf` / `GpuFrame::on_release`
+  (`rune-media-surface/src/native_surface/linux.rs:345-360`,
+  `gpu_frame.rs:430-470`) replace `Dmabuf::on_read` and guarantee one release
+  callback on retirement, drop, clear, or import error; failures surface via
+  `NativeSurface::last_error()` (`native_surface/mod.rs:282`), which Solene
+  polls to switch the affected view to CPU frames.
+- Rune `native_surface::linux::import_target/render_node/import_formats` and
+  `device_uuid()` live in `rune-media-surface/src/native_surface/linux.rs:390-441`;
+  `DmabufBuffer::from_planes` validates plane layout/modifiers (`:85-125`).
+  Rune `GpuFrame::from_dmabuf` + `NativeSurface::push_gpu_frame` are at
+  `gpu_frame.rs:283`, `gpu_frame/import.rs:207`; `on_release` also fires on
+  skipped/superseded frames, so Ladybird backing stores are only released after
+  the host acknowledges the frame.
+
+### Phase 3 bridge/UI integration notes (28 Dec 2026)
+
+- `WebView::Application::default_path_for_downloaded_file` is virtual
+  (`Application.h:497`) and `path_for_downloaded_file` bypasses
+  `ask_user_for_download_path` whenever `browser_options().headless_mode` is
+  set (`Application.cpp:4107-4124`). The bridge overrides
+  `default_path_for_downloaded_file` in smoke test mode to keep downloads in
+  `/tmp/solene-bridge-smoke-<pid>-downloads` and removes that directory at
+  shutdown; normal mode keeps the user Downloads directory and exercises the
+  path prompt through `ask_user_for_download_path`.
+- History DB shares its schema with FaviconStore: `HistoryStore::create(Database&)`
+  prepares statements joining a `Favicons` table (`HistoryStore.cpp:272-404`), so
+  the bridge must run `FaviconStore::migrate_schema` (both CheckOnly preflight
+  and Apply) before `HistoryStore::migrate_schema`; omitting it produces
+  `SQL logic error` when opening the History store. Temporary profiles use
+  `HistoryStore::create()` transient storage (memory only).
+- Rune runs a fast exit by default on normal quit (`fast_exit`,
+  `rune-host/src/quit/process.rs`), which skips destructors and code after
+  `App::run()`. `rune::orderly_exit()` (`rune/src/lib.rs:796-801`) opts into
+  returning from `run()`; Solene calls it for `--private` so the ephemeral data
+  directory and engine profile cleanup after `run()` execute. This was verified
+  live: before adding it, `/tmp/solene-private-*` directories remained after a
+  clean quit; afterwards none remained.
+- Rune frame-profile JSON (`RUNE_FRAME_LOG`) fields used for Phase 3
+  measurements: `t` (ns monotonic), `inputs`, `wakes`, `build`, `paint`,
+  `upload`, `encode`, `submit`, `present`, `total`, `cpu` (and `_cpu` variants).
+  With `--features real,rune/frame-profile`, 30 wheel events produced exactly
+  30 logged scroll frames; GPU run rows 7..36 and CPU run rows 271..300 were
+  selected by the uniform 30-frame scroll sequence.
+- Headless Rune (`--snap`/`--settle`) uses the mock engine and supports
+  `--scene`; new scenes in `state/scenes.rs` populate internal pages/prompts/
+  downloads/diagnostics directly without touching the network or home dir.

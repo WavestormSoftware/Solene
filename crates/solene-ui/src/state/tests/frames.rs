@@ -514,7 +514,7 @@ fn frames_only_push_for_the_visible_tab_and_release_once() {
 }
 
 #[test]
-fn viewport_scale_is_clamped_to_one_through_two_and_changes_resize() {
+fn viewport_scale_passes_through_high_dpi_and_changes_resize() {
     let (mut state, commands, _events) = state_with_active_view(ViewId::new(5), true);
     state.update_viewport([0.0, 40.0, 800.4, 600.6], 0.5);
     assert_eq!(state.viewport, ViewportSize::new(800, 601, 1.0));
@@ -525,15 +525,69 @@ fn viewport_scale_is_clamped_to_one_through_two_and_changes_resize() {
             if *view_id == ViewId::new(5) && *viewport == ViewportSize::new(800, 601, 1.0)
     ));
     state.update_viewport([0.0, 40.0, 800.4, 600.6], 3.0);
-    assert_eq!(state.viewport, ViewportSize::new(800, 601, 2.0));
+    assert_eq!(state.viewport, ViewportSize::new(800, 601, 3.0));
     let sent = take_commands(&commands);
     assert!(matches!(
         sent.as_slice(),
         [EngineCommand::Resize { view_id, viewport, .. }]
-            if *view_id == ViewId::new(5) && *viewport == ViewportSize::new(800, 601, 2.0)
+            if *view_id == ViewId::new(5) && *viewport == ViewportSize::new(800, 601, 3.0)
+    ));
+    // Very high scales clamp at 4.0.
+    state.update_viewport([0.0, 40.0, 800.4, 600.6], 4.5);
+    assert_eq!(state.viewport, ViewportSize::new(800, 601, 4.0));
+    let sent = take_commands(&commands);
+    assert!(matches!(
+        sent.as_slice(),
+        [EngineCommand::Resize { view_id, viewport, .. }]
+            if *view_id == ViewId::new(5) && *viewport == ViewportSize::new(800, 601, 4.0)
     ));
     // Same viewport and scale coalesce into no command.
-    state.update_viewport([0.0, 40.0, 800.4, 600.6], 2.5);
-    assert_eq!(state.viewport, ViewportSize::new(800, 601, 2.0));
+    state.update_viewport([0.0, 40.0, 800.4, 600.6], 4.0);
+    assert_eq!(state.viewport, ViewportSize::new(800, 601, 4.0));
     assert!(take_commands(&commands).is_empty());
+}
+
+#[test]
+fn invalid_dmabuf_frame_requests_cpu_fallback_and_releases() {
+    use solene_engine::{DmaBufFrame, DmaBufPlane};
+    use std::os::fd::OwnedFd;
+
+    let (mut state, commands, events) = state_with_active_view(ViewId::new(21), true);
+    let _ = take_commands(&commands);
+    let file = std::fs::File::open("/dev/null").expect("open /dev/null");
+    let fd: OwnedFd = file.into();
+    let frame = DmaBufFrame {
+        width: 64,
+        height: 64,
+        drm_format: 0x3432_5241,
+        modifier: 0,
+        objects: vec![fd],
+        planes: vec![DmaBufPlane {
+            object_index: 0,
+            offset: 0,
+            pitch: 256,
+        }],
+    };
+    queue(
+        &events,
+        EngineEvent::FrameReady {
+            view_id: ViewId::new(21),
+            frame_id: FrameId::new(77),
+            frame: FrameData::DmaBuf(frame),
+        },
+    );
+    assert!(state.drain_engine());
+    assert!(state.gpu.last_error.is_some());
+    assert!(state.gpu.fallback_views.contains(&ViewId::new(21)));
+    assert_eq!(state.gpu.frames_dmabuf, 1);
+    let sent = take_commands(&commands);
+    assert!(sent.iter().any(|command| matches!(
+        command,
+        EngineCommand::ReleaseFrame { frame_id, .. } if *frame_id == FrameId::new(77)
+    )));
+    assert!(sent.iter().any(|command| matches!(
+        command,
+        EngineCommand::SetViewCpuFrames { view_id, use_cpu: true, .. }
+            if *view_id == ViewId::new(21)
+    )));
 }

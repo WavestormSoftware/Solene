@@ -115,15 +115,25 @@ fn page_content(s: &State, t: &ThemeTokens, scale: f32) -> El {
                 .native_surface(surface, rune::SurfaceFit::Stretch)
                 .a11y_hidden()
         } else {
-            match &tab.navigation.load {
-                LoadState::NewTab => new_tab_page(t, pad),
-                LoadState::Loading { .. } => loading_page(t, tab, pad),
-                LoadState::Loaded => loaded_page(t, tab, pad),
-                LoadState::Failed { message } => {
-                    crate::view::basics::error_page(s, t, tab, message)
-                }
-                LoadState::Crashed { message } => {
-                    crate::view::basics::crash_page(s, t, tab, message)
+            if tab.url.starts_with("solene://history") {
+                crate::view::history::history_page(s, t, tab)
+            } else if tab.url.starts_with("solene://bookmarks") {
+                crate::view::history::bookmarks_page(s, t, tab)
+            } else if tab.url.starts_with("solene://downloads") {
+                crate::view::downloads::downloads_page(s, t, tab)
+            } else if tab.url.starts_with("solene://diagnostics") {
+                crate::view::diagnostics::diagnostics_page(s, t, tab)
+            } else {
+                match &tab.navigation.load {
+                    LoadState::NewTab => new_tab_page(t, pad),
+                    LoadState::Loading { .. } => loading_page(t, tab, pad),
+                    LoadState::Loaded => loaded_page(t, tab, pad),
+                    LoadState::Failed { message } => {
+                        crate::view::basics::error_page(s, t, tab, message)
+                    }
+                    LoadState::Crashed { message } => {
+                        crate::view::basics::crash_page(s, t, tab, message)
+                    }
                 }
             }
         }

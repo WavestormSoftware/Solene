@@ -87,6 +87,11 @@ pub const ACTIONS: &[ActionSpec] = &[
         default_chords: &[],
     },
     ActionSpec {
+        id: "page.open_in_other_browser",
+        label: "Open in another browser",
+        default_chords: &[],
+    },
+    ActionSpec {
         id: "sidebar.toggle",
         label: "Toggle sidebar",
         default_chords: &["ctrl+s"],
@@ -104,6 +109,11 @@ pub const ACTIONS: &[ActionSpec] = &[
     ActionSpec {
         id: "bookmarks.open",
         label: "Bookmarks",
+        default_chords: &[],
+    },
+    ActionSpec {
+        id: "bookmarks.import",
+        label: "Import bookmarks from HTML",
         default_chords: &[],
     },
     ActionSpec {

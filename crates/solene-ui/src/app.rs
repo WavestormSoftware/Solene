@@ -12,6 +12,7 @@ use crate::state::{
 use crate::view::view;
 
 fn on_close(state: &mut State, _tx: &mut Tx) {
+    state.save_session_on_exit();
     let _ = state.engine.shutdown();
 }
 
@@ -19,6 +20,7 @@ fn on_quit(state: &mut State, _tx: &mut Tx) {
     // Rune's programmatic quit (inspect `quit`, Ctrl+Q/Quit menu) runs `on_quit`
     // without `on_close`; shut the engine down here too so the profile database
     // flushes and helpers are reaped. `Engine::shutdown` is idempotent.
+    state.save_session_on_exit();
     let _ = state.engine.shutdown();
 }
 
@@ -30,6 +32,8 @@ pub struct RunOptions {
     pub theme: Option<String>,
     /// Optional URL to open at startup in the active tab.
     pub initial_url: Option<String>,
+    /// Open this window as a private window (no session/history writes).
+    pub private_window: bool,
 }
 
 /// Run the Solene UI against `engine`.
@@ -40,13 +44,56 @@ pub fn run(engine: Box<dyn Engine>, config_store: ConfigStore) {
     run_with_options(engine, config_store, RunOptions::default());
 }
 
+fn create_private_directory(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        // Atomic creation that fails if the path already exists, with mode 0700
+        // before any private data can be written into it.
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700);
+        builder.create(path)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir(path)
+    }
+}
+
+fn create_private_data_dir() -> std::io::Result<std::path::PathBuf> {
+    let base_nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    for attempt in 0u128..16 {
+        let path = std::env::temp_dir().join(format!(
+            "solene-private-data-{}-{}",
+            std::process::id(),
+            base_nanos.wrapping_add(attempt)
+        ));
+        match create_private_directory(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not create a unique private data directory",
+    ))
+}
+
 /// Run the Solene UI with launch overrides such as a theme name.
 fn build_app(state: State, initial_scheme: ColorScheme) -> App<State> {
-    let mut spec = AppSpec::without_init(
-        "Solene",
-        (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT),
-        view,
-    );
+    let title = if state.private_window {
+        "Solene — Private"
+    } else {
+        "Solene"
+    };
+    let mut spec =
+        AppSpec::without_init(title, (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT), view);
     spec.min_size = Some((720.0, 480.0));
     spec.scenes = SCENES;
     spec.setup = Some(setup_state);
@@ -68,7 +115,26 @@ fn build_app(state: State, initial_scheme: ColorScheme) -> App<State> {
 }
 
 pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, options: RunOptions) {
-    let mut state = State::new(engine, config_store);
+    // A private window keeps its session, bookmarks and downloads off the
+    // normal data folder. The ephemeral folder is removed when the window exits.
+    let ephemeral_data_dir = if options.private_window {
+        match create_private_data_dir() {
+            Ok(path) => Some(path),
+            Err(error) => {
+                eprintln!("solene: failed to create a temporary private data directory: {error}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let data_dir = if options.private_window {
+        // Never fall back to the persistent data directory for a private window.
+        ephemeral_data_dir.clone()
+    } else {
+        Some(solene_core::default_data_dir())
+    };
+    let mut state = State::new_with_data_dir(engine, config_store, data_dir);
     if let Some(theme) = options
         .theme
         .as_deref()
@@ -76,11 +142,22 @@ pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, opti
     {
         state.set_theme_override(theme);
     }
+    if options.private_window {
+        state.set_private_window(true);
+    }
     if let Some(url) = options.initial_url.as_deref() {
         state.navigate_active(url);
     }
     let initial_scheme = desired_color_scheme(&state.config);
+    if options.private_window {
+        // Rune's default fast exit skips code after `run()`. Private windows
+        // must run their cleanup, so ask for an orderly exit for this process.
+        rune::orderly_exit();
+    }
     build_app(state, initial_scheme).run();
+    if let Some(path) = ephemeral_data_dir {
+        let _ = std::fs::remove_dir_all(path);
+    }
 }
 
 #[cfg(test)]
@@ -121,6 +198,31 @@ mod tests {
             self.shutdowns.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
+    }
+
+    #[test]
+    fn private_window_uses_private_title_and_marks_tabs() {
+        let state = State::for_test(Box::new(ShutdownEngine {
+            shutdowns: Arc::new(AtomicUsize::new(0)),
+        }));
+        let mut state = state;
+        state.set_private_window(true);
+        {
+            let app = build_app(state, rune::ColorScheme::Light);
+            let mut rt = app.headless_runtime((1280.0, 800.0), rune::Env::new(true, 1.0));
+            rt.frame(0.0);
+            assert_eq!(rt.window_title(), Some("Solene — Private"));
+        }
+        let dir = create_private_data_dir().expect("private data dir");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "private data dir must be 0700");
+        }
+        std::fs::write(dir.join("items.toml"), "test").unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!dir.exists());
     }
 
     #[test]

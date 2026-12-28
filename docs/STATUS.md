@@ -554,3 +554,195 @@ page at startup.
   `WindowState` and `WindowSet` to `solene-core` (main window ID 1, private flag,
   active/focus/visibility) for phase 3 private windows and phase 4 window
   reports.
+
+### Part B: phase 3 everyday features
+
+State: implemented and verified on branch `phase-3-5` (uncommitted at the
+time of writing this section; committed together with this note).
+
+#### What works
+
+- **Session restore and closed tabs:** tabs (URL, title, pinned, active index)
+  persist to `<data>/session.toml` through `solene-core::SessionStore` using
+  atomic temp+rename writes. Restore creates only the saved active tab's engine
+  view; background tabs are lazy and load when selected. Session saves are
+  debounced (~1 s) on tab changes and flushed on close/quit. Closing a non-private
+  tab records it on a 20-entry reopen stack (`Ctrl+Shift+T` / action). Private
+  windows neither restore nor write a session file.
+- **History and bookmarks:** `solene://history` and `solene://bookmarks` are
+  native Rune pages (no engine view). History uses LibWebView `HistoryStore`
+  backed by `<profile-data>/History.db` (SQLite, with FaviconStore schema
+  migrations; temporary profiles and smoke tests use the transient in-memory
+  store). Loaded pages are recorded by `BridgeView::did_visit_page` /
+  `did_change_visited_page_title`; private views and internal schemes are
+  skipped. The page lists entries with title/URL/visits/last-visited time,
+  filters by query, opens entries, removes entries (`HistoryRemove`) and shows
+  loading/empty states. Bookmarks persist to `<data>/bookmarks.toml`, support
+  add/remove/open, and import Netscape HTML bookmark files from an in-page path
+  panel (`~/` expansion; private windows reject writes). Navigating directly to
+  `solene://history` or `solene://downloads` triggers the corresponding engine
+  sync request.
+- **Downloads:** `FileDownloaderObserver` streams added/updated/removed events
+  with status, progress, sizes, retry/resume flags and error. `solene://downloads`
+  lists rows with progress bars, status-specific Pause/Cancel/Resume/Retry/
+  Remove actions and Open/Show in folder for completed local files (only
+  absolute engine-supplied paths; `xdg-open`), filtered by private mode.
+  Downloads start from links/context menu or `DownloadUrl`; path confirmation
+  uses a modal prompt (`Save download as`, safe Cancel, validated absolute
+  path) when the host is not headless. Smoke/test mode saves downloads to a
+  per-process temporary directory instead of the user's Downloads folder.
+- **Find in page:** action/shortcut opens a focusable bar (`Ctrl+F`, F3 etc.);
+  typing sends `FindInPage`, Enter/Shift+Enter and prev/next buttons send
+  next/previous, count shows `n of total` or `No results`, Escape closes and
+  sends `FindEnd`. Results are active-view scoped via LibWebView's find
+  callback.
+- **Per-site zoom:** Zoom in/out/reset send engine commands; `ZoomChanged`
+  updates a toolbar zoom indicator (e.g. `110%`) and reset; LibWebView persists
+  zoom per host through its Settings store.
+- **Context menus:** Right-click emits `ContextMenuRequested` with kind/position
+  and page/link/image/media/selection fields; native overlay menus offer link
+  (open new tab, copy link, download/save link), image (copy, open, save), media
+  (play/pause, mute, controls, loop, statistics, PiP, fullscreen), edit
+  (cut/copy/paste/select all when editable), selection search/copy, page
+  back/forward/reload/open in another browser. Escape/scrim closes; keyboard
+  focus restores to the page.
+- **Permission prompts, HTTP auth, file picker and download path dialogs:**
+  `PermissionRequest` (camera, geolocation, microphone, notifications; question
+  and system-denied notice) shows a modal naming the site with safe `Block`,
+  `Allow once` and `Allow always` (system-denied has only safe Close);
+  `AnswerPermission` maps all outcomes and cancels stale prompts on navigation/
+  crash/close. HTTP 401 `AuthenticationRequest` shows host + username/password
+  modal (password secure input, safe Cancel focused, no logging); answers send
+  credentials or cancel. File picker modal lists directories/files (dirs first,
+  cap 200), supports single/multiple selection, accepted types text, Up and
+  Cancel/Open, and sends absolute selected paths. Download path modal is
+  app-level, prefilled with the suggested path, validates absolute non-NUL
+  paths and safe Cancel.
+- **Search engines, bangs, suggestions:** address bar supports configured
+  engines (duckduckgo, google, bing, brave, startpage, kagi, ecosia, mojeek,
+  qwant, yahoo, yandex), config bangs, and recent/bookmark/history/suggestions
+  merging with dedup/cap 8. `ConfigureSearch` sends the configured engine and
+  `suggestions` flag once at app setup and on config reload/typing;
+  `search.suggestions` defaults to **false**. With suggestions off, the bridge
+  never starts a remote request; autocomplete returns local history only.
+  When enabled, remote suggestions use LibWebView's configured search engine
+  suggestions URL via RequestServer and JSON parsing, merging with local
+  results.
+- **Open in another browser:** action launches the active non-internal URL via
+  `SOLENE_OTHER_BROWSER`/`BROWSER`, then common browsers, then `xdg-open`,
+  passing the URL as a literal argument (no shell).
+- **Private windows:** `--private` (and the `window.private` action, which
+  spawns the current executable with tooling/URL flags stripped and `--private`
+  added) starts a separate process with an ephemeral LibWebView profile under
+  `/tmp/solene-private-<pid>-<nanos>` and an ephemeral Solene data directory
+  (`session`, bookmarks, downloads). Engine views use LibWebView's private
+  browsing session. Bookmarks toggling/import and session saves are disabled;
+  page downloads stay private-session. Private mode calls Rune's
+  `orderly_exit()` so post-run cleanup executes before Rune's default fast exit;
+  a graceful close removes both temporary directories and leaves the configured
+  XDG data/config directories untouched (verified live with mock and real
+  engines).
+- **GPU frames (dma-buf):** Bridge API v5 adds `ConfigurePresentationGpu` and
+  `SetViewCpuFrames`; `BridgeApplication` probes LibGfx's default Vulkan device
+  identity so the Compositor picks the same discrete GPU, and forwards Rune's
+  render node (`/dev/dri/renderD*` major:minor) and `import_formats()` DRM
+  modifiers. `BridgeView` sets `presents_from_cpu_memory(false)` once enabled
+  and overrides `release_backing_store` to defer release until the host's frame
+  acknowledgement. The UI converts `SOLENE_FRAME_KIND_DMABUF` frames via
+  `DmabufBuffer::from_planes` + `GpuFrame::from_dmabuf`, keeps the frame alive
+  until Rune's `on_release` callback wakes the UI, and sends `ReleaseFrame`
+  then. Dma-buf events clamp to the painted viewport rect like CPU frames (so a
+  larger over-allocated backing store cannot crop/scale the page). Any
+  conversion/push error, or `NativeSurface::last_error()`, switches
+  the affected view to CPU frames (`SetViewCpuFrames use_cpu=true`) without a
+  restart; diagnostics offers Retry GPU frames and Use CPU frames for live
+  fallback/retry. Frame delivery accepts scale factors above 2× (clamp 1–4×).
+- **Diagnostics:** `solene://diagnostics` shows presentation mode (GPU dma-buf /
+  CPU / fallback), GPU configuration, render node, modifier count, dma-buf vs
+  CPU frame counts, last import error, fallback view list, engine capabilities,
+  viewport size/scale, active view and private flag.
+- **Mock scenes / screenshots:** added 13 scenes (`history`, `bookmarks`,
+  `bookmarks-import`, `downloads`, `find`, `context-menu`, `popup-blocked`,
+  `prompt-permission`, `prompt-auth`, `prompt-file-picker`,
+  `prompt-download-path`, `diagnostics-gpu`, `diagnostics-cpu`) rendered in
+  neutral light, neutral dark and wavestorm at 1280×800 @2×:
+  `target/ui-check/{neutral-light,neutral-dark,wavestorm}-<scene>.png` (39 new
+  images; reviewed via contact sheets).
+
+#### Tests and checks
+
+- `cargo xtask check` (fmt, clippy `-D warnings`, workspace tests, boundary
+  checks, layout/forbidden-name checks) — passed after Part B changes and after
+  the Part B review fixes.
+- UI tests: **127 passed** (`cargo test -p solene-ui`), including new session,
+  history/bookmark view, downloads, find/zoom, context-menu, dialogs/permission/
+  auth/file picker/download path, address suggestions/bangs, private window,
+  diagnostics and scene tests. Core tests: 29 passed (including bare-ampersand
+  bookmark import coverage).
+- `cargo test -p solene-engine --features real` — 6 passed, including updated
+  C ABI layout assertions for all API v4/v5 structs (event size 104).
+- `real-smoke` smoke and `--normal` pass with added end-to-end checks on the
+  local feature server: find in page (2 matches), zoom in/reset events,
+  history list/remove, autocomplete local results with suggestions off,
+  right-click context menu request, download completion (path prompt answered
+  in normal mode; safe temp dir in smoke mode), Basic auth prompt + credentials,
+  multiple file picker selection, and geolocation permission block.
+- `bridge-smoke` passed twice consecutively after the new API v5 wrappers
+  and download smoke-directory changes.
+- Live real-window verification (Wayland/X11, AMD RX 7900 XTX):
+  `solene://diagnostics` reported **GPU presentation (dma-buf frames)**,
+  render node `226:128`, 11 modifiers, 6,646 dma-buf frames / 1 CPU frame on a
+  loaded Wikipedia page. Using diagnostics' **Use CPU frames** button switched
+  view 2 to **CPU fallback for views** and subsequent frames incremented CPU
+  frames (1→4) while dma-buf stayed 6; **Retry GPU frames** returned to GPU
+  mode. No import errors were logged. `solene://history` listed the SQLite-
+  persisted visits and removed entries correctly; session restore reopened the
+  active internal page lazily. Private mock/real runs left no
+  `/tmp/solene-private-*` directories and no XDG files after graceful quit.
+- **CPU vs GPU frame measurement** (debug measurement build
+  `--features real,rune/frame-profile`, `RUNE_FRAME_LOG`, local 200-paragraph
+  `/scroll.html`, 30 wheel events = 30 scroll frames; CPU run switched via
+  diagnostics before scrolling):
+  - GPU dma-buf: total frame median **5.43 ms**, p95 6.37 ms, max 6.65 ms;
+    build 4.83 ms, paint 2.95 ms, upload 0.20 ms, encode 0.13 ms, submit 0.12 ms,
+    present 0.08 ms.
+  - CPU frames: total frame median **10.20 ms**, p95 11.33 ms, max 12.31 ms;
+    build 9.30 ms, paint 6.63 ms, upload 0.54 ms, encode 0.14 ms, submit 0.09 ms,
+    present 0.08 ms.
+
+#### Known problems / limitations
+
+- Clipboard/popup approval still attributes iframe requests to the top-level
+  site (LibWebView callbacks do not include the requesting frame origin); see
+  Part A note. This is a privacy-limitation caveat, not a functional blocker for
+  top-level prompts.
+- Remote search suggestions are implemented only when `search.suggestions=true`
+  and the configured engine has a suggestions URL; live network suggestions
+  were not required for the default (off) configuration and real-smoke verifies
+  local-only behavior plus the opt-in flag path. Provider-specific suggestion
+  JSON shapes outside the common `[query,[...]]` / `suggestions` / `ac` arrays
+  are ignored.
+- Downloads in LibWebView smoke/test mode bypass the path prompt by design
+  (`headless_mode` chooses `default_path_for_downloaded_file`); Solene keeps
+  those files in a temp directory and normal mode exercises the real prompt.
+  Pause/resume/retry buttons are rendered and wired; real-smoke exercises
+  completion/remove, not network interruption/resume.
+- Permission prompts cover camera/geolocation/microphone/notifications but do
+  not expose multi-device selection from `PermissionPromptRequest.devices`;
+  system-denied notice has only Close. Real-smoke covers geolocation Block.
+- File picker uses a native Rune directory browser capped at 200 entries and
+  absolute OS paths; there is no manual path entry or type-ahead filter yet.
+- Search engine choosing/management UI and settings editing UI arrive in phase
+  5; phase 3 uses `solene.toml` `[search]`.
+- GPU fallback is tested by unit test for invalid dma-buf frames and live via
+  the diagnostics CPU switch; a real GPU import failure was not induced on this
+  machine (AMD RADV imported successfully). If Vulkan probing or modifier/device
+  matching fails, views stay on CPU frames automatically.
+- Private cleanup runs on graceful quit/close (enforced with `orderly_exit`);
+  an unclean kill (`SIGKILL`/crash) can leave the populated private profile/data
+  under `/tmp/solene-private-*` until the OS temp cleaner runs. Both temporary
+  directories are created atomically with mode 0700, so other local users
+  cannot read them, and graceful quit removes them. Real engine SIGTERM path is
+  covered by normal-mode smoke plus the real private graceful quit check.
+- Session restore stores one window's tabs; multi-window session persistence is
+  deferred to phase 5. Closed-tab history keeps URLs/titles/pinned only.

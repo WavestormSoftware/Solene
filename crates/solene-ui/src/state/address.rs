@@ -133,11 +133,44 @@ pub(crate) fn engine_search(config: &Config) -> (&'static str, &'static str) {
     match config.search.default.trim().to_ascii_lowercase().as_str() {
         "google" => ("Google", "https://www.google.com/search?q="),
         "bing" => ("Bing", "https://www.bing.com/search?q="),
-        "brave" => ("Brave Search", "https://search.brave.com/search?q="),
-        "startpage" => ("Startpage", "https://www.startpage.com/sp/search?query="),
+        "brave" | "brave search" => ("Brave Search", "https://search.brave.com/search?q="),
+        "startpage" => ("Startpage", "https://startpage.com/search?q="),
         "kagi" => ("Kagi", "https://kagi.com/search?q="),
+        "ecosia" => ("Ecosia", "https://ecosia.org/search?q="),
+        "mojeek" => ("Mojeek", "https://www.mojeek.com/search?q="),
+        "qwant" => ("Qwant", "https://www.qwant.com/?q="),
+        "yahoo" => ("Yahoo", "https://search.yahoo.com/search?p="),
+        "yandex" => ("Yandex", "https://yandex.com/search/?text="),
+        "duckduckgo" | "ddg" | "" => ("DuckDuckGo", "https://duckduckgo.com/?q="),
         _ => ("DuckDuckGo", "https://duckduckgo.com/?q="),
     }
+}
+
+fn bang_url(bang: &str, term: &str) -> Option<String> {
+    let encoded = percent_encode(term);
+    let url = match bang {
+        "w" | "wiki" | "wikipedia" => {
+            format!("https://en.wikipedia.org/w/index.php?search={encoded}")
+        }
+        "gh" | "github" => format!("https://github.com/search?q={encoded}"),
+        "mdn" => format!("https://developer.mozilla.org/en-US/search?q={encoded}"),
+        "ddg" | "duckduckgo" => format!("https://duckduckgo.com/?q={encoded}"),
+        "g" | "google" => format!("https://www.google.com/search?q={encoded}"),
+        "bing" | "b" => format!("https://www.bing.com/search?q={encoded}"),
+        "yt" | "youtube" => {
+            format!("https://www.youtube.com/results?search_query={encoded}")
+        }
+        "maps" => format!("https://www.google.com/maps/search/{encoded}"),
+        "npm" => format!("https://www.npmjs.com/search?q={encoded}"),
+        "crates" | "cratesio" => format!("https://crates.io/search?q={encoded}"),
+        "docs" | "docsrs" => format!("https://docs.rs/releases/search?query={encoded}"),
+        "so" | "stackoverflow" => format!("https://stackoverflow.com/search?q={encoded}"),
+        "r" | "reddit" => format!("https://www.reddit.com/search/?q={encoded}"),
+        "arch" | "archwiki" => format!("https://wiki.archlinux.org/index.php?search={encoded}"),
+        "rust" => format!("https://doc.rust-lang.org/std/index.html?search={encoded}"),
+        _ => return None,
+    };
+    Some(url)
 }
 
 pub(crate) fn search_url(config: &Config, query: &str) -> String {
@@ -148,33 +181,10 @@ pub(crate) fn search_url(config: &Config, query: &str) -> String {
         let mut parts = rest.splitn(2, char::is_whitespace);
         let bang = parts.next().unwrap_or("").to_ascii_lowercase();
         let term = parts.next().unwrap_or("").trim();
-        if !term.is_empty() {
-            let mapped = match bang.as_str() {
-                "w" | "wiki" | "wikipedia" => Some(format!(
-                    "https://en.wikipedia.org/w/index.php?search={}",
-                    percent_encode(term)
-                )),
-                "gh" | "github" => Some(format!(
-                    "https://github.com/search?q={}",
-                    percent_encode(term)
-                )),
-                "mdn" => Some(format!(
-                    "https://developer.mozilla.org/en-US/search?q={}",
-                    percent_encode(term)
-                )),
-                "ddg" => Some(format!(
-                    "https://duckduckgo.com/?q={}",
-                    percent_encode(term)
-                )),
-                "g" | "google" => Some(format!(
-                    "https://www.google.com/search?q={}",
-                    percent_encode(term)
-                )),
-                _ => None,
-            };
-            if let Some(url) = mapped {
-                return url;
-            }
+        if !term.is_empty()
+            && let Some(url) = bang_url(&bang, term)
+        {
+            return url;
         }
     }
     let (_, base) = engine_search(config);
@@ -262,11 +272,148 @@ pub(crate) fn suggestions_for(config: &Config, query: &str) -> Vec<Suggestion> {
     out
 }
 
+fn suggestion_dedup_key(url: &str) -> String {
+    let trimmed = url.trim().to_ascii_lowercase();
+    trimmed.strip_suffix('/').unwrap_or(&trimmed).to_string()
+}
+
+fn bookmark_suggestion(bookmark: solene_core::Bookmark) -> Suggestion {
+    let subtitle = host_of_url(&bookmark.url);
+    let subtitle = if subtitle.is_empty() {
+        "Bookmark".to_string()
+    } else {
+        subtitle
+    };
+    let title = if bookmark.title.trim().is_empty() {
+        bookmark.url.clone()
+    } else {
+        bookmark.title
+    };
+    Suggestion {
+        url: bookmark.url,
+        title,
+        subtitle,
+        search: false,
+    }
+}
+
 impl State {
+    pub(crate) fn suggestions_combined(&self) -> Vec<Suggestion> {
+        const LIMIT: usize = 8;
+        let query = self.address_edit.text.trim();
+        let base = if self.suggestions_open {
+            self.suggestions()
+        } else {
+            suggestions_for(&self.config, query)
+        };
+        let mut out: Vec<Suggestion> = Vec::with_capacity(LIMIT);
+        let mut seen: std::collections::HashSet<String> =
+            std::collections::HashSet::with_capacity(LIMIT + 4);
+        let push = |out: &mut Vec<Suggestion>,
+                    seen: &mut std::collections::HashSet<String>,
+                    item: Suggestion| {
+            if out.len() >= LIMIT {
+                return;
+            }
+            let key = suggestion_dedup_key(&item.url);
+            if key.is_empty() || !seen.insert(key) {
+                return;
+            }
+            out.push(item);
+        };
+
+        if query.is_empty() {
+            for bookmark in self.bookmarks.search("", LIMIT) {
+                push(&mut out, &mut seen, bookmark_suggestion(bookmark));
+            }
+            for item in base {
+                push(&mut out, &mut seen, item);
+            }
+            return out;
+        }
+
+        let go_to = format!("Go to {query}");
+        let mut recents = Vec::new();
+        let mut searches = Vec::new();
+        for item in base {
+            if item.search {
+                searches.push(item);
+            } else if looks_like_url_input(query) && item.title == go_to {
+                push(&mut out, &mut seen, item);
+            } else {
+                recents.push(item);
+            }
+        }
+
+        // Bookmarks rank after an explicit "Go to" URL and before generic
+        // recents or engine suggestions.
+        for bookmark in self.bookmarks.search(query, 4) {
+            push(&mut out, &mut seen, bookmark_suggestion(bookmark));
+        }
+
+        // Local history and (when enabled) remote search suggestions from the
+        // engine. The engine only sends the query to a search engine when the
+        // user enabled `search.suggestions`.
+        if self.suggestions_open {
+            for entry in &self.find_zoom.autocomplete_entries {
+                let search = entry.source == solene_engine::AutocompleteSource::Search;
+                push(
+                    &mut out,
+                    &mut seen,
+                    Suggestion {
+                        url: entry.url.clone(),
+                        title: entry.title.clone(),
+                        subtitle: entry.subtitle.clone(),
+                        search,
+                    },
+                );
+            }
+        }
+
+        for item in recents {
+            push(&mut out, &mut seen, item);
+        }
+        for item in searches {
+            push(&mut out, &mut seen, item);
+        }
+        out
+    }
+
+    /// Send an engine autocomplete query for the current address text. The
+    /// engine handles local history itself; it only contacts the remote
+    /// search engine when ConfigureSearch enabled suggestions.
+    pub(crate) fn on_address_typed(&mut self) {
+        self.suggestions_open = true;
+        self.selected_suggestion = 0;
+        self.menu = None;
+        // Keep ConfigureSearch ahead of the query on the engine queue even if
+        // the poll hook has not run yet (or the config reloaded since).
+        let _ = self.sync_search_engine();
+        self.find_zoom.autocomplete_entries.clear();
+        self.find_zoom.autocomplete_request = None;
+        let query = self.address_edit.text.trim().to_string();
+        if query.is_empty() {
+            return;
+        }
+        let request_id = self.next_request();
+        self.find_zoom.autocomplete_request = Some(request_id);
+        self.send_untracked(EngineCommand::AutocompleteQuery {
+            request_id,
+            query,
+            limit: 8,
+        });
+    }
+
+    pub(crate) fn close_suggestions(&mut self) {
+        self.suggestions_open = false;
+        self.find_zoom.autocomplete_entries.clear();
+        self.find_zoom.autocomplete_request = None;
+    }
+
     pub(crate) fn sync_address_after_tab_switch(&mut self) {
         if self.address_focused || self.focused_key.as_deref() == Some("address-input") {
             self.address_focused = true;
-            self.suggestions_open = false;
+            self.close_suggestions();
             self.selected_suggestion = 0;
             self.address_edit.text = self.full_address_for_active();
             let len = self.address_edit.text.len();
@@ -286,7 +433,7 @@ impl State {
         };
         let url = selected_url.unwrap_or_else(|| normalize_address_input(&typed, &self.config));
         self.menu = None;
-        self.suggestions_open = false;
+        self.close_suggestions();
         self.address_focused = false;
         self.navigate_active(&url);
         tx.focus("page-surface", false);
@@ -294,27 +441,28 @@ impl State {
     }
 
     pub(crate) fn selected_suggestion_url(&self) -> Option<String> {
-        let list = suggestions_for(&self.config, &self.address_edit.text);
+        let list = self.suggestions_combined();
         let index = self.selected_suggestion.min(list.len().saturating_sub(1));
         list.get(index).map(|item| item.url.clone())
     }
 
     pub(crate) fn pick_suggestion(&mut self, index: usize, tx: &mut Tx) {
-        let url = suggestions_for(&self.config, &self.address_edit.text)
+        let url = self
+            .suggestions_combined()
             .get(index)
             .map(|item| item.url.clone());
         if let Some(url) = url {
             self.navigate_active(&url);
         }
         self.menu = None;
-        self.suggestions_open = false;
+        self.close_suggestions();
         self.address_focused = false;
         tx.focus("page-surface", false);
         self.sync_address_text_now();
     }
 
     pub(crate) fn move_suggestion(&mut self, delta: i32) -> bool {
-        let list = suggestions_for(&self.config, &self.address_edit.text);
+        let list = self.suggestions_combined();
         if list.is_empty() {
             return false;
         }
@@ -335,7 +483,7 @@ impl State {
             self.frameless_hide_at = None;
         }
         self.menu = None;
-        self.suggestions_open = false;
+        self.close_suggestions();
         self.selected_suggestion = 0;
         self.address_focused = true;
         self.address_edit.text = self.full_address_for_active();
@@ -398,5 +546,86 @@ impl State {
         self.address_edit.text = text;
         let len = self.address_edit.text.len();
         self.address_edit.set_caret(len);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_engines_cover_named_engines_and_aliases() {
+        let mut config = Config::default();
+        let cases = [
+            ("duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q="),
+            ("DuckDuckGo", "DuckDuckGo", "https://duckduckgo.com/?q="),
+            ("ddg", "DuckDuckGo", "https://duckduckgo.com/?q="),
+            ("google", "Google", "https://www.google.com/search?q="),
+            ("bing", "Bing", "https://www.bing.com/search?q="),
+            (
+                "brave",
+                "Brave Search",
+                "https://search.brave.com/search?q=",
+            ),
+            (
+                "Brave Search",
+                "Brave Search",
+                "https://search.brave.com/search?q=",
+            ),
+            ("startpage", "Startpage", "https://startpage.com/search?q="),
+            ("kagi", "Kagi", "https://kagi.com/search?q="),
+            ("ecosia", "Ecosia", "https://ecosia.org/search?q="),
+            ("mojeek", "Mojeek", "https://www.mojeek.com/search?q="),
+            ("qwant", "Qwant", "https://www.qwant.com/?q="),
+            ("yahoo", "Yahoo", "https://search.yahoo.com/search?p="),
+            ("yandex", "Yandex", "https://yandex.com/search/?text="),
+            ("unknown", "DuckDuckGo", "https://duckduckgo.com/?q="),
+        ];
+        for (name, label, base) in cases {
+            config.search.default = name.to_string();
+            let (got_label, got_base) = engine_search(&config);
+            assert_eq!(got_label, label, "name {name}");
+            assert_eq!(got_base, base, "name {name}");
+            assert_eq!(search_url(&config, "a b"), format!("{base}a%20b"));
+        }
+    }
+
+    #[test]
+    fn extra_bangs_and_default_search_still_work() {
+        let config = Config::default();
+        assert_eq!(
+            search_url(&config, "!yt rust"),
+            "https://www.youtube.com/results?search_query=rust"
+        );
+        assert_eq!(
+            search_url(&config, "!maps new york"),
+            "https://www.google.com/maps/search/new%20york"
+        );
+        assert_eq!(
+            search_url(&config, "!npm serde"),
+            "https://www.npmjs.com/search?q=serde"
+        );
+        assert_eq!(
+            search_url(&config, "!crates tokio"),
+            "https://crates.io/search?q=tokio"
+        );
+        assert_eq!(
+            search_url(&config, "!so lifetime"),
+            "https://stackoverflow.com/search?q=lifetime"
+        );
+        assert_eq!(
+            search_url(&config, "!w rust"),
+            "https://en.wikipedia.org/w/index.php?search=rust"
+        );
+        assert_eq!(
+            search_url(&config, "!zzz keep"),
+            "https://duckduckgo.com/?q=%21zzz%20keep"
+        );
+        let mut bangs_off = config.clone();
+        bangs_off.search.bangs = false;
+        assert_eq!(
+            search_url(&bangs_off, "!yt rust"),
+            "https://duckduckgo.com/?q=%21yt%20rust"
+        );
     }
 }

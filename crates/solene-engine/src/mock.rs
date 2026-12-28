@@ -39,8 +39,9 @@
 //! events for that view.
 
 use crate::{
-    CpuFrame, Engine, EngineCapabilities, EngineCommand, EngineError, EngineEvent, EngineReply,
-    FrameData, PixelFormat, ViewportSize, WakeCallback,
+    AutocompleteEntry, AutocompleteSource, CpuFrame, DownloadChange, DownloadEntry, DownloadStatus,
+    Engine, EngineCapabilities, EngineCommand, EngineError, EngineEvent, EngineReply, FrameData,
+    HistoryEntry, PixelFormat, ViewportSize, WakeCallback,
 };
 use solene_core::{FrameId, RequestId, ViewId};
 use std::collections::{BTreeMap, VecDeque};
@@ -110,7 +111,12 @@ struct MockState {
     next_view_id: u64,
     next_popup_id: u64,
     next_frame_id: u64,
+    next_download_id: u64,
     views: BTreeMap<ViewId, MockView>,
+    history: Vec<HistoryEntry>,
+    downloads: Vec<DownloadEntry>,
+    suggestions_enabled: bool,
+    search_engine: String,
     queue: VecDeque<QueuedEvent>,
     wake: Option<WakeFn>,
 }
@@ -118,12 +124,15 @@ struct MockState {
 struct MockView {
     url: String,
     viewport: ViewportSize,
-    #[allow(dead_code)]
     private: bool,
     #[allow(dead_code)]
     opener: Option<ViewId>,
     history: Vec<String>,
     history_index: usize,
+    zoom: f64,
+    find_query: String,
+    find_match: u32,
+    find_total: u32,
 }
 
 struct QueuedEvent {
@@ -146,7 +155,12 @@ impl MockEngine {
                 next_view_id: 1,
                 next_popup_id: 1,
                 next_frame_id: 1,
+                next_download_id: 1,
                 views: BTreeMap::new(),
+                history: Vec::new(),
+                downloads: Vec::new(),
+                suggestions_enabled: false,
+                search_engine: "duckduckgo".to_string(),
                 queue: VecDeque::new(),
                 wake: None,
             }),
@@ -547,6 +561,10 @@ fn dispatch(state: &mut MockState, command: EngineCommand) {
                 opener: options.opener,
                 history: vec![url.clone()],
                 history_index: 0,
+                zoom: 1.0,
+                find_query: String::new(),
+                find_match: 0,
+                find_total: 0,
             };
             state.views.insert(view_id, view);
             enqueue_reply(state, request_id, Ok(EngineReply::ViewCreated { view_id }));
@@ -724,6 +742,317 @@ fn dispatch(state: &mut MockState, command: EngineCommand) {
         EngineCommand::AnswerPopup { request_id, .. } => {
             enqueue_reply(state, request_id, Ok(EngineReply::Empty));
         }
+        EngineCommand::FindInPage {
+            request_id,
+            view_id,
+            query,
+        } => {
+            if let Some(view) = state.views.get_mut(&view_id) {
+                view.find_query = query.trim().to_string();
+                view.find_match = 0;
+                view.find_total = if view.find_query.is_empty() {
+                    0
+                } else {
+                    (view.find_query.chars().count() as u32 % 5) + 1
+                };
+                let current = view.find_match;
+                let total = (view.find_total > 0).then_some(view.find_total);
+                enqueue_reply(state, request_id, Ok(EngineReply::Empty));
+                enqueue(
+                    state,
+                    Instant::now(),
+                    Some(view_id),
+                    EngineEvent::FindInPageResult {
+                        view_id,
+                        current_match: current,
+                        total_matches: total,
+                    },
+                );
+            } else {
+                enqueue_reply(state, request_id, Err(EngineError::InvalidView(view_id)));
+            }
+        }
+        EngineCommand::FindNext {
+            request_id,
+            view_id,
+        }
+        | EngineCommand::FindPrevious {
+            request_id,
+            view_id,
+        } => {
+            let forward = matches!(command, EngineCommand::FindNext { .. });
+            if let Some(view) = state.views.get_mut(&view_id) {
+                if view.find_total > 0 {
+                    view.find_match = if forward {
+                        (view.find_match + 1) % view.find_total
+                    } else {
+                        (view.find_match + view.find_total - 1) % view.find_total
+                    };
+                }
+                let current = view.find_match;
+                let total = (view.find_total > 0).then_some(view.find_total);
+                enqueue_reply(state, request_id, Ok(EngineReply::Empty));
+                enqueue(
+                    state,
+                    Instant::now(),
+                    Some(view_id),
+                    EngineEvent::FindInPageResult {
+                        view_id,
+                        current_match: current,
+                        total_matches: total,
+                    },
+                );
+            } else {
+                enqueue_reply(state, request_id, Err(EngineError::InvalidView(view_id)));
+            }
+        }
+        EngineCommand::FindEnd {
+            request_id,
+            view_id,
+        } => {
+            if let Some(view) = state.views.get_mut(&view_id) {
+                view.find_query.clear();
+                view.find_match = 0;
+                view.find_total = 0;
+                enqueue_reply(state, request_id, Ok(EngineReply::Empty));
+                enqueue(
+                    state,
+                    Instant::now(),
+                    Some(view_id),
+                    EngineEvent::FindInPageResult {
+                        view_id,
+                        current_match: 0,
+                        total_matches: None,
+                    },
+                );
+            } else {
+                enqueue_reply(state, request_id, Err(EngineError::InvalidView(view_id)));
+            }
+        }
+        EngineCommand::ZoomIn {
+            request_id,
+            view_id,
+        }
+        | EngineCommand::ZoomOut {
+            request_id,
+            view_id,
+        }
+        | EngineCommand::ZoomReset {
+            request_id,
+            view_id,
+        } => {
+            if let Some(view) = state.views.get_mut(&view_id) {
+                match command {
+                    EngineCommand::ZoomIn { .. } => view.zoom = (view.zoom + 0.1).min(5.0),
+                    EngineCommand::ZoomOut { .. } => view.zoom = (view.zoom - 0.1).max(0.25),
+                    _ => view.zoom = 1.0,
+                }
+                let zoom = (view.zoom * 100.0).round() / 100.0;
+                enqueue_reply(state, request_id, Ok(EngineReply::Empty));
+                enqueue(
+                    state,
+                    Instant::now(),
+                    Some(view_id),
+                    EngineEvent::ZoomChanged { view_id, zoom },
+                );
+            } else {
+                enqueue_reply(state, request_id, Err(EngineError::InvalidView(view_id)));
+            }
+        }
+        EngineCommand::ContextMenuAction {
+            request_id,
+            view_id,
+            ..
+        } => {
+            if state.views.contains_key(&view_id) {
+                enqueue_reply(state, request_id, Ok(EngineReply::Empty));
+            } else {
+                enqueue_reply(state, request_id, Err(EngineError::InvalidView(view_id)));
+            }
+        }
+        EngineCommand::DownloadUrl {
+            request_id,
+            view_id,
+            url,
+            ..
+        } => {
+            if !state.views.contains_key(&view_id) {
+                enqueue_reply(state, request_id, Err(EngineError::InvalidView(view_id)));
+            } else {
+                let download_id = state.next_download_id;
+                state.next_download_id += 1;
+                let private = state.views.get(&view_id).is_some_and(|view| view.private);
+                let entry = DownloadEntry {
+                    id: download_id,
+                    url,
+                    destination: format!("/tmp/solene-download-{download_id}"),
+                    status: DownloadStatus::Completed,
+                    is_private: private,
+                    downloaded_size: 1024,
+                    total_size: Some(1024),
+                    can_resume: false,
+                    can_retry: false,
+                    waiting_to_retry: false,
+                    error: None,
+                };
+                state.downloads.push(entry.clone());
+                enqueue_reply(state, request_id, Ok(EngineReply::Empty));
+                enqueue(
+                    state,
+                    Instant::now(),
+                    None,
+                    EngineEvent::DownloadChanged {
+                        change: DownloadChange::Added,
+                        download: entry,
+                    },
+                );
+            }
+        }
+        EngineCommand::DownloadAction {
+            request_id,
+            download_id,
+            action,
+        } => {
+            use crate::DownloadAction;
+            if let Some(download) = state.downloads.iter_mut().find(|d| d.id == download_id) {
+                let mut removed = false;
+                match action {
+                    DownloadAction::Cancel => {
+                        download.status = DownloadStatus::Canceled;
+                    }
+                    DownloadAction::Pause => download.status = DownloadStatus::Paused,
+                    DownloadAction::Resume => download.status = DownloadStatus::InProgress,
+                    DownloadAction::Retry => download.status = DownloadStatus::InProgress,
+                    DownloadAction::Remove => {
+                        removed = true;
+                    }
+                }
+                let entry = download.clone();
+                if removed {
+                    state.downloads.retain(|d| d.id != download_id);
+                }
+                enqueue_reply(state, request_id, Ok(EngineReply::Empty));
+                enqueue(
+                    state,
+                    Instant::now(),
+                    None,
+                    EngineEvent::DownloadChanged {
+                        change: if removed {
+                            DownloadChange::Removed
+                        } else {
+                            DownloadChange::Updated
+                        },
+                        download: entry,
+                    },
+                );
+            } else {
+                enqueue_reply(state, request_id, Ok(EngineReply::Empty));
+            }
+        }
+        EngineCommand::SyncDownloads { request_id } => {
+            enqueue_reply(state, request_id, Ok(EngineReply::Empty));
+            for download in state.downloads.clone() {
+                enqueue(
+                    state,
+                    Instant::now(),
+                    None,
+                    EngineEvent::DownloadChanged {
+                        change: DownloadChange::Updated,
+                        download,
+                    },
+                );
+            }
+        }
+        EngineCommand::AnswerPermission { request_id, .. }
+        | EngineCommand::AnswerAuthentication { request_id, .. }
+        | EngineCommand::AnswerFilePicker { request_id, .. }
+        | EngineCommand::AnswerDownloadPath { request_id, .. } => {
+            enqueue_reply(state, request_id, Ok(EngineReply::Empty));
+        }
+        EngineCommand::HistoryList {
+            request_id,
+            query,
+            offset,
+            limit,
+        } => {
+            let query = query.trim().to_ascii_lowercase();
+            let entries: Vec<HistoryEntry> = state
+                .history
+                .iter()
+                .filter(|entry| {
+                    query.is_empty()
+                        || entry.url.to_ascii_lowercase().contains(&query)
+                        || entry.title.to_ascii_lowercase().contains(&query)
+                })
+                .skip(offset as usize)
+                .take(limit.min(1000) as usize)
+                .cloned()
+                .collect();
+            enqueue_reply(state, request_id, Ok(EngineReply::Empty));
+            enqueue(
+                state,
+                Instant::now(),
+                None,
+                EngineEvent::HistoryListResult {
+                    request_id,
+                    entries,
+                },
+            );
+        }
+        EngineCommand::HistoryRemove { request_id, url } => {
+            state.history.retain(|entry| entry.url != url);
+            enqueue_reply(state, request_id, Ok(EngineReply::Empty));
+        }
+        EngineCommand::ConfigureSearch {
+            request_id,
+            engine,
+            suggestions,
+        } => {
+            state.search_engine = engine;
+            state.suggestions_enabled = suggestions;
+            enqueue_reply(state, request_id, Ok(EngineReply::Empty));
+        }
+        EngineCommand::AutocompleteQuery {
+            request_id,
+            query,
+            limit,
+        } => {
+            let q = query.trim().to_ascii_lowercase();
+            let mut entries: Vec<AutocompleteEntry> = state
+                .history
+                .iter()
+                .filter(|entry| {
+                    q.is_empty()
+                        || entry.url.to_ascii_lowercase().contains(&q)
+                        || entry.title.to_ascii_lowercase().contains(&q)
+                })
+                .take(limit.min(20) as usize)
+                .map(|entry| AutocompleteEntry {
+                    url: entry.url.clone(),
+                    title: entry.title.clone(),
+                    subtitle: host_of_url(&entry.url).unwrap_or("History").to_string(),
+                    source: AutocompleteSource::History,
+                })
+                .collect();
+            if state.suggestions_enabled && !q.is_empty() {
+                entries.push(AutocompleteEntry {
+                    url: format!("https://www.duckduckgo.com/?q={}", q.replace(' ', "%20")),
+                    title: format!("Search {} for “{q}”", state.search_engine),
+                    subtitle: "Search suggestion".to_string(),
+                    source: AutocompleteSource::Search,
+                });
+            }
+            enqueue_reply(state, request_id, Ok(EngineReply::Empty));
+            enqueue(
+                state,
+                Instant::now(),
+                None,
+                EngineEvent::AutocompleteResults {
+                    request_id,
+                    entries,
+                },
+            );
+        }
         EngineCommand::MouseInput { request_id, .. }
         | EngineCommand::KeyInput { request_id, .. }
         | EngineCommand::TextInput { request_id, .. }
@@ -734,7 +1063,9 @@ fn dispatch(state: &mut MockState, command: EngineCommand) {
         | EngineCommand::CutSelection { request_id, .. }
         | EngineCommand::PasteFromClipboard { request_id, .. }
         | EngineCommand::AnswerDialog { request_id, .. }
-        | EngineCommand::AnswerClipboardRead { request_id, .. } => {
+        | EngineCommand::AnswerClipboardRead { request_id, .. }
+        | EngineCommand::ConfigurePresentationGpu { request_id, .. }
+        | EngineCommand::SetViewCpuFrames { request_id, .. } => {
             enqueue_reply(state, request_id, Ok(EngineReply::Empty));
         }
     }
@@ -752,8 +1083,32 @@ fn start_load(state: &mut MockState, view_id: ViewId, url: String, push_history:
     }
     view.url = url.clone();
     let viewport = view.viewport;
+    let private = view.private;
     let can_go_back = view.history_index > 0;
     let can_go_forward = view.history_index + 1 < view.history.len();
+    if !private && !url.starts_with("solene://") {
+        let title = title_for_url(&url);
+        if let Some(entry) = state.history.iter_mut().find(|entry| entry.url == url) {
+            entry.visit_count += 1;
+            if !title.is_empty() {
+                entry.title = title;
+            }
+            entry.last_visited_unix = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+        } else {
+            state.history.push(HistoryEntry {
+                url: url.clone(),
+                title,
+                visit_count: 1,
+                last_visited_unix: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0),
+            });
+        }
+    }
 
     state.queue.retain(|queued| queued.view != Some(view_id));
     let kind = classify_url(&url);

@@ -43,13 +43,12 @@
  *    frees the handle. The callback/userdata pair must stay valid until
  *    solene_bridge_destroy() returns.
  *
- * API version 3 delivers CPU frames only (SOLENE_FRAME_KIND_CPU); the dma-buf
- * frame payload is declared for a later version and is not emitted. Version 3
- * adds the clipboard read confirmation request/answer pair so the host must
- * explicitly allow or deny every page clipboard read; no page can read the
- * clipboard without an answer. (Version 2 added the normal
- * persistent-profile host mode, input/IME commands, cursor/focus/visibility
- * events, clipboard/dialog events, shutdown requests and silent frame release.)
+ * API version 5 adds GPU presentation configuration and dma-buf frames
+ * (SOLENE_FRAME_KIND_DMABUF) with per-view CPU fallback, on top of version 4's
+ * find, zoom, context menu, permission, authentication, file picker, download,
+ * history and opt-in search suggestion interfaces. Version 3 added the
+ * clipboard read confirmation; version 2 added the normal persistent profile
+ * host mode, input/IME, clipboard/dialog events and silent frame release.
  */
 
 #ifndef SOLENE_BRIDGE_H
@@ -62,7 +61,7 @@
 extern "C" {
 #endif
 
-#define SOLENE_BRIDGE_API_VERSION 3u
+#define SOLENE_BRIDGE_API_VERSION 5u
 
 /* Opaque engine handle. */
 typedef struct solene_bridge solene_bridge;
@@ -74,6 +73,10 @@ typedef uint64_t solene_frame_id;
 typedef uint64_t solene_popup_id;
 typedef uint64_t solene_dialog_id;
 typedef uint64_t solene_clipboard_read_id;
+typedef uint64_t solene_permission_id;
+typedef uint64_t solene_auth_id;
+typedef uint64_t solene_file_picker_id;
+typedef uint64_t solene_download_path_id;
 
 /* Fixed-width status values (maps to solene_engine::EngineError in Rust). */
 typedef int32_t solene_status;
@@ -158,6 +161,88 @@ enum {
      * solene_bridge_answer_clipboard_read(); until then the read waits and
      * must not be treated as allowed. */
     SOLENE_EVENT_CLIPBOARD_READ_REQUESTED = 18,
+    SOLENE_EVENT_FIND_IN_PAGE = 19,
+    SOLENE_EVENT_ZOOM_CHANGED = 20,
+    SOLENE_EVENT_CONTEXT_MENU_REQUESTED = 21,
+    SOLENE_EVENT_PERMISSION_REQUESTED = 22,
+    SOLENE_EVENT_PERMISSION_CANCELLED = 23,
+    SOLENE_EVENT_AUTH_REQUESTED = 24,
+    SOLENE_EVENT_AUTH_CANCELLED = 25,
+    SOLENE_EVENT_FILE_PICKER_REQUESTED = 26,
+    SOLENE_EVENT_DOWNLOAD_PATH_REQUESTED = 27,
+    SOLENE_EVENT_DOWNLOAD_CHANGED = 28,
+    SOLENE_EVENT_HISTORY_LIST = 29,
+    SOLENE_EVENT_AUTOCOMPLETE_RESULTS = 30,
+};
+
+enum {
+    SOLENE_CONTEXT_MENU_PAGE = 0,
+    SOLENE_CONTEXT_MENU_LINK = 1,
+    SOLENE_CONTEXT_MENU_IMAGE = 2,
+    SOLENE_CONTEXT_MENU_MEDIA = 3,
+};
+
+enum {
+    SOLENE_CONTEXT_ACTION_COPY_IMAGE = 1,
+    SOLENE_CONTEXT_ACTION_MEDIA_TOGGLE_PLAY = 2,
+    SOLENE_CONTEXT_ACTION_MEDIA_TOGGLE_MUTE = 3,
+    SOLENE_CONTEXT_ACTION_MEDIA_TOGGLE_CONTROLS = 4,
+    SOLENE_CONTEXT_ACTION_MEDIA_TOGGLE_LOOP = 5,
+    SOLENE_CONTEXT_ACTION_MEDIA_TOGGLE_STATISTICS = 6,
+    SOLENE_CONTEXT_ACTION_MEDIA_TOGGLE_PICTURE_IN_PICTURE = 7,
+    SOLENE_CONTEXT_ACTION_MEDIA_TOGGLE_FULLSCREEN = 8,
+    SOLENE_CONTEXT_ACTION_SELECT_ALL = 9,
+};
+
+/* Permission names match Web::Permissions::PermissionName. */
+enum {
+    SOLENE_PERMISSION_CAMERA = 0,
+    SOLENE_PERMISSION_GEOLOCATION = 1,
+    SOLENE_PERMISSION_MICROPHONE = 2,
+    SOLENE_PERMISSION_NOTIFICATIONS = 3,
+};
+
+enum {
+    SOLENE_PERMISSION_PROMPT_QUESTION = 0,
+    SOLENE_PERMISSION_PROMPT_SYSTEM_DENIED = 1,
+};
+
+/* Outcomes match Web::Permissions::PromptOutcome. */
+enum {
+    SOLENE_PERMISSION_OUTCOME_ALLOW_ALWAYS = 0,
+    SOLENE_PERMISSION_OUTCOME_ALLOW_ONCE = 1,
+    SOLENE_PERMISSION_OUTCOME_BLOCK = 2,
+    SOLENE_PERMISSION_OUTCOME_DISMISSED = 3,
+    SOLENE_PERMISSION_OUTCOME_IGNORED = 4,
+    SOLENE_PERMISSION_OUTCOME_CANCELLED = 5,
+};
+
+/* Download status and change/action tags. */
+enum {
+    SOLENE_DOWNLOAD_STATUS_IN_PROGRESS = 0,
+    SOLENE_DOWNLOAD_STATUS_PAUSED = 1,
+    SOLENE_DOWNLOAD_STATUS_COMPLETED = 2,
+    SOLENE_DOWNLOAD_STATUS_CANCELED = 3,
+    SOLENE_DOWNLOAD_STATUS_FAILED = 4,
+};
+
+enum {
+    SOLENE_DOWNLOAD_CHANGE_ADDED = 1,
+    SOLENE_DOWNLOAD_CHANGE_UPDATED = 2,
+    SOLENE_DOWNLOAD_CHANGE_REMOVED = 3,
+};
+
+enum {
+    SOLENE_DOWNLOAD_ACTION_CANCEL = 1,
+    SOLENE_DOWNLOAD_ACTION_PAUSE = 2,
+    SOLENE_DOWNLOAD_ACTION_RESUME = 3,
+    SOLENE_DOWNLOAD_ACTION_RETRY = 4,
+    SOLENE_DOWNLOAD_ACTION_REMOVE = 5,
+};
+
+enum {
+    SOLENE_AUTOCOMPLETE_SOURCE_HISTORY = 0,
+    SOLENE_AUTOCOMPLETE_SOURCE_SEARCH = 1,
 };
 
 /* Frame payload tags for solene_frame_ready_event.frame_kind. */
@@ -398,7 +483,7 @@ typedef struct solene_cpu_frame {
     size_t pixels_len;
 } solene_cpu_frame;
 
-/* Declared for a later bridge version; not emitted by API version 2. */
+/* One plane of a dma-buf frame. object_fds[plane.object_index] is its fd. */
 typedef struct solene_dmabuf_plane {
     uint32_t object_index;
     uint32_t offset;
@@ -406,8 +491,9 @@ typedef struct solene_dmabuf_plane {
 } solene_dmabuf_plane;
 
 /*
- * Declared for a later bridge version; not emitted by API version 2.
- * object_fds and planes are borrowed and valid only during the callback.
+ * Dma-buf frame payload. object_fds and planes are borrowed and valid only
+ * during the callback; the host must duplicate any fd it keeps. modifier is
+ * never DRM_FORMAT_MOD_INVALID.
  */
 typedef struct solene_dmabuf_frame {
     uint32_t width;
@@ -493,6 +579,118 @@ typedef struct solene_clipboard_read_requested_event {
     solene_view_id view_id;
 } solene_clipboard_read_requested_event;
 
+typedef struct solene_find_in_page_event {
+    solene_view_id view_id;
+    uint32_t current_match;
+    int32_t has_total;
+    uint32_t total_matches;
+    int32_t reserved;
+} solene_find_in_page_event;
+
+typedef struct solene_zoom_changed_event {
+    solene_view_id view_id;
+    double zoom;
+} solene_zoom_changed_event;
+
+typedef struct solene_context_menu_requested_event {
+    solene_view_id view_id;
+    int32_t kind;
+    int32_t is_editable;
+    int32_t x;
+    int32_t y;
+    int32_t image_can_be_copied;
+    int32_t has_media;
+    solene_str link_url;
+    solene_str page_url;
+    solene_str selected_text;
+    solene_str image_mime_type;
+} solene_context_menu_requested_event;
+
+typedef struct solene_permission_requested_event {
+    solene_permission_id permission_id;
+    solene_view_id view_id;
+    int32_t permission;
+    int32_t kind;
+    int32_t is_file;
+    int32_t show_os_hint;
+    solene_str origin;
+} solene_permission_requested_event;
+
+typedef struct solene_permission_cancelled_event {
+    solene_permission_id permission_id;
+    solene_view_id view_id;
+} solene_permission_cancelled_event;
+
+typedef struct solene_auth_requested_event {
+    solene_auth_id auth_id;
+    solene_view_id view_id;
+    int32_t navigates_top_level;
+    int32_t reserved;
+    solene_str url;
+} solene_auth_requested_event;
+
+typedef struct solene_auth_cancelled_event {
+    solene_auth_id auth_id;
+    solene_view_id view_id;
+} solene_auth_cancelled_event;
+
+typedef struct solene_file_picker_requested_event {
+    solene_file_picker_id picker_id;
+    solene_view_id view_id;
+    int32_t allow_multiple;
+    int32_t reserved;
+    solene_str accepted_types;
+} solene_file_picker_requested_event;
+
+typedef struct solene_download_path_requested_event {
+    solene_download_path_id path_id;
+    solene_str suggested_path;
+} solene_download_path_requested_event;
+
+typedef struct solene_download_event {
+    uint64_t download_id;
+    int32_t change;
+    int32_t status;
+    int32_t is_private;
+    int32_t can_resume;
+    int32_t can_retry;
+    int32_t waiting_to_retry;
+    uint64_t downloaded_size;
+    uint64_t total_size;
+    solene_str url;
+    solene_str destination;
+    solene_str error;
+} solene_download_event;
+
+typedef struct solene_history_entry {
+    solene_str url;
+    solene_str title;
+    int64_t visit_count;
+    int64_t last_visited_unix;
+} solene_history_entry;
+
+typedef struct solene_history_list_event {
+    solene_request_id request_id;
+    uint32_t entry_count;
+    uint32_t reserved;
+    const solene_history_entry* entries;
+} solene_history_list_event;
+
+typedef struct solene_autocomplete_entry {
+    solene_str url;
+    solene_str title;
+    solene_str subtitle;
+    int32_t source;
+    int32_t reserved;
+} solene_autocomplete_entry;
+
+typedef struct solene_autocomplete_results_event {
+    solene_request_id request_id;
+    uint32_t entry_count;
+    uint32_t reserved;
+    const solene_autocomplete_entry* entries;
+} solene_autocomplete_results_event;
+
 typedef struct solene_popup_requested_event {
     solene_popup_id popup_id;
     solene_view_id opener;
@@ -524,6 +722,18 @@ typedef struct solene_event {
         solene_clipboard_changed_event clipboard_changed;
         solene_dialog_requested_event dialog_requested;
         solene_clipboard_read_requested_event clipboard_read_requested;
+        solene_find_in_page_event find_in_page;
+        solene_zoom_changed_event zoom_changed;
+        solene_context_menu_requested_event context_menu_requested;
+        solene_permission_requested_event permission_requested;
+        solene_permission_cancelled_event permission_cancelled;
+        solene_auth_requested_event auth_requested;
+        solene_auth_cancelled_event auth_cancelled;
+        solene_file_picker_requested_event file_picker_requested;
+        solene_download_path_requested_event download_path_requested;
+        solene_download_event download_changed;
+        solene_history_list_event history_list;
+        solene_autocomplete_results_event autocomplete_results;
     } u;
 } solene_event;
 
@@ -671,6 +881,90 @@ solene_status solene_bridge_answer_dialog(solene_bridge* bridge,
 solene_status solene_bridge_answer_clipboard_read(solene_bridge* bridge,
     solene_request_id request_id, solene_clipboard_read_id read_id,
     int32_t accept);
+
+
+/* Find in page. Results arrive as SOLENE_EVENT_FIND_IN_PAGE. */
+solene_status solene_bridge_find_in_page(solene_bridge* bridge,
+    solene_request_id request_id, solene_view_id view_id, solene_str query);
+solene_status solene_bridge_find_next_match(solene_bridge* bridge,
+    solene_request_id request_id, solene_view_id view_id);
+solene_status solene_bridge_find_previous_match(solene_bridge* bridge,
+    solene_request_id request_id, solene_view_id view_id);
+solene_status solene_bridge_find_end(solene_bridge* bridge,
+    solene_request_id request_id, solene_view_id view_id);
+
+/* Per-site zoom (stored in LibWebView Settings). Emits ZOOM_CHANGED. */
+solene_status solene_bridge_zoom_in(solene_bridge* bridge,
+    solene_request_id request_id, solene_view_id view_id);
+solene_status solene_bridge_zoom_out(solene_bridge* bridge,
+    solene_request_id request_id, solene_view_id view_id);
+solene_status solene_bridge_zoom_reset(solene_bridge* bridge,
+    solene_request_id request_id, solene_view_id view_id);
+
+/* Perform an action chosen from the last context menu of a view. */
+solene_status solene_bridge_context_menu_action(solene_bridge* bridge,
+    solene_request_id request_id, solene_view_id view_id, int32_t action);
+
+/* Ask the engine to download a URL, optionally asking the host for a path. */
+solene_status solene_bridge_download_url(solene_bridge* bridge,
+    solene_request_id request_id, solene_view_id view_id, solene_str url,
+    int32_t prompt_for_path);
+
+/* Answer SOLENE_EVENT_PERMISSION_REQUESTED. */
+solene_status solene_bridge_answer_permission(solene_bridge* bridge,
+    solene_request_id request_id, solene_permission_id permission_id,
+    int32_t outcome);
+
+/* Answer SOLENE_EVENT_AUTH_REQUESTED. `accept == 0` cancels the request.
+ * `username` and `password` are UTF-8 and must not contain NUL bytes. */
+solene_status solene_bridge_answer_authentication(solene_bridge* bridge,
+    solene_request_id request_id, solene_auth_id auth_id, int32_t accept,
+    solene_str username, solene_str password);
+
+/* Answer SOLENE_EVENT_FILE_PICKER_REQUESTED with zero or more selected file
+ * paths (UTF-8). A zero count cancels the picker. */
+solene_status solene_bridge_answer_file_picker(solene_bridge* bridge,
+    solene_request_id request_id, solene_file_picker_id picker_id,
+    const solene_str* paths, uint32_t path_count);
+
+/* Answer SOLENE_EVENT_DOWNLOAD_PATH_REQUESTED. `accept == 0` cancels; an
+ * accepted path must be an absolute UTF-8 path without NUL bytes. */
+solene_status solene_bridge_answer_download_path(solene_bridge* bridge,
+    solene_request_id request_id, solene_download_path_id path_id,
+    int32_t accept, solene_str path);
+
+/* Downloads: cancel/pause/resume/retry/remove and synchronise the list. */
+solene_status solene_bridge_download_action(solene_bridge* bridge,
+    solene_request_id request_id, uint64_t download_id, int32_t action);
+solene_status solene_bridge_sync_downloads(solene_bridge* bridge,
+    solene_request_id request_id);
+
+/* History (LibWebView HistoryStore) and opt-in search suggestions. */
+solene_status solene_bridge_history_list(solene_bridge* bridge,
+    solene_request_id request_id, solene_str query, uint32_t offset,
+    uint32_t limit);
+solene_status solene_bridge_history_remove(solene_bridge* bridge,
+    solene_request_id request_id, solene_str url);
+solene_status solene_bridge_configure_search(solene_bridge* bridge,
+    solene_request_id request_id, solene_str engine_name,
+    int32_t suggestions_enabled);
+solene_status solene_bridge_autocomplete_query(solene_bridge* bridge,
+    solene_request_id request_id, solene_str query, uint32_t limit);
+
+
+/* Configure the GPU that presentation dma-bufs are allocated on, and the DRM
+ * format modifiers both sides can import. `render_node_major`/`minor` are 0
+ * when unknown. `enable` turns dma-buf frames on (when modifiers is non-empty)
+ * or falls back to CPU frames for every view without a restart. */
+solene_status solene_bridge_configure_presentation_gpu(solene_bridge* bridge,
+    solene_request_id request_id, uint32_t render_node_major,
+    uint32_t render_node_minor, const uint64_t* modifiers,
+    uint32_t modifier_count, int32_t enable);
+
+/* Switch one view back to CPU frames (or retry GPU frames) at runtime. */
+solene_status solene_bridge_set_view_cpu_frames(solene_bridge* bridge,
+    solene_request_id request_id, solene_view_id view_id, int32_t use_cpu);
+
 
 #ifdef __cplusplus
 }

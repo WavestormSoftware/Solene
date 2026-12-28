@@ -110,6 +110,61 @@ fn mock_requested() -> bool {
     std::env::args().skip(1).any(|arg| arg == "--mock")
 }
 
+fn private_requested_from_args(mut args: impl Iterator<Item = String>) -> bool {
+    args.any(|arg| arg == "--private")
+}
+
+fn private_requested() -> bool {
+    private_requested_from_args(std::env::args().skip(1))
+}
+
+fn private_profile_path_in(base: &std::path::Path, pid: u32, nanos: u128) -> PathBuf {
+    base.join(format!("solene-private-{pid}-{nanos}"))
+}
+
+fn create_private_directory(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700);
+        builder.create(path)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir(path)
+    }
+}
+
+fn create_private_profile_dir() -> std::io::Result<PathBuf> {
+    let base_nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    for attempt in 0u128..16 {
+        let path = private_profile_path_in(
+            &std::env::temp_dir(),
+            std::process::id(),
+            base_nanos.wrapping_add(attempt),
+        );
+        match create_private_directory(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not create a unique private profile directory",
+    ))
+}
+
+fn cleanup_private_profile_dir(path: &std::path::Path) {
+    let _ = std::fs::remove_dir_all(path);
+}
+
 #[cfg(any(feature = "real", test))]
 fn profile_dir_from_args(mut args: impl Iterator<Item = String>) -> Option<PathBuf> {
     while let Some(arg) = args.next() {
@@ -152,45 +207,71 @@ fn profile_dir() -> PathBuf {
     )
 }
 
-fn build_engine(use_mock: bool) -> Box<dyn Engine> {
+fn build_engine(
+    use_mock: bool,
+    profile_override: &Option<PathBuf>,
+) -> Result<Box<dyn Engine>, String> {
+    let _ = profile_override;
     if !use_mock {
         #[cfg(feature = "real")]
         {
+            let profile = profile_override.clone().unwrap_or_else(profile_dir);
             let options = RealEngineOptions {
                 sdk_directory: None,
-                profile_directory: Some(profile_dir()),
+                profile_directory: Some(profile),
                 mode: RealEngineMode::Normal,
             };
             match RealEngine::with_options(options) {
-                Ok(engine) => return Box::new(engine),
-                Err(error) => {
-                    eprintln!("solene: failed to start the real engine: {error}");
-                    std::process::exit(1);
-                }
+                Ok(engine) => return Ok(Box::new(engine)),
+                Err(error) => return Err(format!("failed to start the real engine: {error}")),
             }
         }
     }
     #[cfg(feature = "mock")]
     {
-        Box::new(MockEngine::new())
+        Ok(Box::new(MockEngine::new()))
     }
     #[cfg(not(feature = "mock"))]
     {
-        eprintln!("solene: this build has no mock engine; rebuild with --features mock");
-        std::process::exit(1);
+        Err("this build has no mock engine; rebuild with --features mock".to_string())
     }
 }
 
 fn main() {
     // Rune owns its own tooling flags (`--snap`, `--tree`, `--scene`, ...);
     // app arguments stay in extra_args().
-    let engine = build_engine(mock_requested());
+    let private_window = private_requested();
+    let private_profile = if private_window {
+        match create_private_profile_dir() {
+            Ok(path) => Some(path),
+            Err(error) => {
+                eprintln!("solene: failed to create a temporary private profile: {error}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
+    let engine = match build_engine(mock_requested(), &private_profile) {
+        Ok(engine) => engine,
+        Err(error) => {
+            if let Some(path) = &private_profile {
+                cleanup_private_profile_dir(path);
+            }
+            eprintln!("solene: {error}");
+            std::process::exit(1);
+        }
+    };
     let store = ConfigStore::new(config_path());
     let options = solene_ui::RunOptions {
         theme: theme_name(),
         initial_url: initial_url(),
+        private_window,
     };
     solene_ui::run_with_options(engine, store, options);
+    if let Some(path) = private_profile {
+        cleanup_private_profile_dir(&path);
+    }
 }
 
 #[cfg(test)]
@@ -280,5 +361,56 @@ mod tests {
         );
         assert_eq!(theme_name_from_args(args(&["--theme-name", "  "])), None);
         assert_eq!(theme_name_from_args(args(&["--mock"])), None);
+    }
+
+    #[test]
+    fn private_flag_is_recognized() {
+        assert!(private_requested_from_args(args(&["--mock", "--private"])));
+        assert!(!private_requested_from_args(args(&["--mock"])));
+        assert!(!private_requested_from_args(args(&["--private-dir"])));
+    }
+
+    #[test]
+    fn private_profile_dir_is_created_and_removed_with_contents() {
+        let base = std::env::temp_dir().join(format!(
+            "solene-private-profile-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let path = private_profile_path_in(&base, 4242, 99);
+        assert_eq!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some("solene-private-4242-99")
+        );
+        std::fs::create_dir_all(path.join("data")).unwrap();
+        std::fs::write(path.join("data/Ladybird.db"), b"test").unwrap();
+        assert!(path.exists());
+        cleanup_private_profile_dir(&path);
+        assert!(!path.exists());
+        assert!(base.exists());
+        cleanup_private_profile_dir(&base);
+
+        let created = create_private_profile_dir().expect("private profile dir");
+        assert!(created.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&created).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "private profile dir must be 0700");
+        }
+        assert_eq!(
+            created
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(|name| name.starts_with("solene-private-")),
+            Some(true)
+        );
+        std::fs::write(created.join("Cookies"), b"private").unwrap();
+        cleanup_private_profile_dir(&created);
+        assert!(!created.exists());
     }
 }

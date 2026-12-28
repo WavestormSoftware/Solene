@@ -5,10 +5,20 @@
 use super::*;
 
 use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 
 use rune::{ClipboardContent, TextEdit, Tx};
-use solene_core::{ClipboardReadId, RequestId, TabId, ViewId};
-use solene_engine::{DialogKind, EngineCommand, EngineError, EngineReply};
+use solene_core::{
+    AuthId, ClipboardReadId, DownloadPathId, FilePickerId, PermissionId, RequestId, TabId, ViewId,
+};
+use solene_engine::{
+    DialogKind, EngineCommand, EngineError, EngineReply, PermissionKind, PermissionOutcome,
+    PermissionPromptKind,
+};
+
+const MAX_PICKER_ENTRIES: usize = 200;
+const MAX_PICKER_PATH_LEN: usize = 4096;
+const MAX_PICKER_SELECTION: usize = 256;
 
 #[derive(Debug, Clone)]
 pub(crate) struct PopupRequest {
@@ -61,6 +71,27 @@ pub(crate) enum PromptKind {
         activate: bool,
         private: bool,
     },
+    Permission {
+        permission_id: PermissionId,
+        permission: PermissionKind,
+        prompt_kind: PermissionPromptKind,
+        is_file: bool,
+        show_os_hint: bool,
+        origin: String,
+    },
+    Authentication {
+        auth_id: AuthId,
+        url: String,
+        navigates_top_level: bool,
+    },
+    FilePicker {
+        picker_id: FilePickerId,
+        allow_multiple: bool,
+        accepted_types: String,
+    },
+    DownloadPath {
+        path_id: DownloadPathId,
+    },
 }
 
 /// A prompt raised by the browser chrome for a page. Modal prompts are shown
@@ -77,9 +108,48 @@ pub(crate) struct Prompt {
     pub(crate) message: String,
     pub(crate) safe_label: String,
     pub(crate) allow_label: String,
+    /// Optional third choice (for example "Allow always" for permissions).
+    pub(crate) extra_label: Option<String>,
     /// Origin-scoped key recorded when the user allows popups for this site.
     pub(crate) allow_key: String,
     pub(crate) modal: bool,
+}
+
+/// Which control the user chose on a prompt. `Safe` is the focused default,
+/// `Allow`/`Extra` are the affirmative choices, and `Dismissed` is Escape or a
+/// scrim click. `Cancelled` is used when the owning tab or view goes away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PromptChoice {
+    Safe,
+    Allow,
+    Extra,
+    Dismissed,
+    Cancelled,
+}
+
+struct AuthenticationInputs {
+    username: TextEdit,
+    password: TextEdit,
+}
+
+struct DownloadPathInput {
+    path: TextEdit,
+    error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct FilePickerEntry {
+    pub(crate) name: String,
+    pub(crate) path: PathBuf,
+    pub(crate) is_dir: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct FilePickerState {
+    pub(crate) dir: PathBuf,
+    pub(crate) entries: Vec<FilePickerEntry>,
+    pub(crate) selected: Vec<String>,
+    pub(crate) error: Option<String>,
 }
 
 #[derive(Default)]
@@ -102,6 +172,10 @@ pub(crate) struct DialogsState {
     prompts: Vec<Prompt>,
     next_prompt_id: u64,
     focus_before_prompt: Option<String>,
+    /// Per-prompt input state, keyed by `Prompt::id`. Cleared with the prompt.
+    auth_inputs: HashMap<u64, AuthenticationInputs>,
+    path_inputs: HashMap<u64, DownloadPathInput>,
+    picker_states: HashMap<u64, FilePickerState>,
 }
 
 impl DialogsState {
@@ -255,12 +329,15 @@ impl State {
                 private,
             };
             existing.site = site.clone();
+            existing.title = "Popup blocked".to_string();
             existing.message = format!("{site} tried to open a popup. It was blocked.");
+            existing.safe_label = "Keep blocked".to_string();
+            existing.allow_label = "Allow for this site".to_string();
+            existing.extra_label = None;
             existing.allow_key = popup_allow_key(&origin_key_for_url(&opener_url), private);
             return true;
         }
-        let id = self.dialogs.next_prompt_id.max(1);
-        self.dialogs.next_prompt_id = id + 1;
+        let id = self.allocate_prompt_id();
         self.dialogs.prompts.push(Prompt {
             id,
             kind: PromptKind::BlockedPopup {
@@ -275,6 +352,7 @@ impl State {
             message: format!("{site} tried to open a popup. It was blocked."),
             safe_label: "Keep blocked".to_string(),
             allow_label: "Allow for this site".to_string(),
+            extra_label: None,
             allow_key: popup_allow_key(&origin_key_for_url(&opener_url), private),
             modal: false,
         });
@@ -286,6 +364,31 @@ impl State {
             self.user_action_at
                 .insert(tab_id, std::time::Instant::now());
         }
+    }
+
+    fn allocate_prompt_id(&mut self) -> u64 {
+        let id = self.dialogs.next_prompt_id.max(1);
+        self.dialogs.next_prompt_id = id.saturating_add(1).max(1);
+        id
+    }
+
+    fn push_modal_prompt(&mut self, prompt: Prompt) {
+        let had_modal = self.dialogs.prompts.iter().any(|prompt| prompt.modal);
+        self.dialogs.prompts.push(prompt);
+        if !had_modal {
+            let previous = self
+                .focused_key
+                .clone()
+                .or_else(|| self.address_focused.then(|| "address-input".to_string()));
+            self.dialogs.focus_before_prompt = previous;
+            self.pending_focus = Some("prompt-safe".to_string());
+        }
+    }
+
+    fn forget_prompt_inputs(&mut self, prompt_id: u64) {
+        self.dialogs.auth_inputs.remove(&prompt_id);
+        self.dialogs.path_inputs.remove(&prompt_id);
+        self.dialogs.picker_states.remove(&prompt_id);
     }
 
     pub(crate) fn on_clipboard_read_requested(
@@ -308,7 +411,7 @@ impl State {
             .map(|tab| prompt_site_for(&tab.url))
             .unwrap_or_else(|| "Unknown site".to_string());
         let prompt = Prompt {
-            id: self.dialogs.next_prompt_id.max(1),
+            id: self.allocate_prompt_id(),
             kind: PromptKind::ClipboardRead { read_id },
             view_id,
             tab_id,
@@ -317,20 +420,11 @@ impl State {
             message: format!("{site} wants to see the text on your clipboard."),
             safe_label: "Block".to_string(),
             allow_label: "Allow once".to_string(),
+            extra_label: None,
             allow_key: String::new(),
             modal: true,
         };
-        self.dialogs.next_prompt_id = prompt.id + 1;
-        let had_modal = self.dialogs.prompts.iter().any(|prompt| prompt.modal);
-        self.dialogs.prompts.push(prompt);
-        if !had_modal {
-            let previous = self
-                .focused_key
-                .clone()
-                .or_else(|| self.address_focused.then(|| "address-input".to_string()));
-            self.dialogs.focus_before_prompt = previous;
-            self.pending_focus = Some("prompt-safe".to_string());
-        }
+        self.push_modal_prompt(prompt);
         true
     }
 
@@ -343,21 +437,89 @@ impl State {
         self.dialogs.notice_for_tab(tab_id)
     }
 
+    /// Dismiss the current modal prompt with its safe choice. For permission
+    /// questions this is "Block"; for authentication, file pickers and download
+    /// paths it cancels.
     pub(crate) fn dismiss_current_prompt(&mut self, tx: &mut Tx) {
-        self.resolve_current_prompt(false, tx);
+        let _ = self.resolve_current_prompt_with(PromptChoice::Safe, tx);
     }
 
     pub(crate) fn allow_current_prompt(&mut self, tx: &mut Tx) {
-        self.resolve_current_prompt(true, tx);
+        let _ = self.resolve_current_prompt_with(PromptChoice::Allow, tx);
     }
 
-    fn resolve_current_prompt(&mut self, allow: bool, tx: &mut Tx) {
+    pub(crate) fn allow_always_current_prompt(&mut self, tx: &mut Tx) {
+        let _ = self.resolve_current_prompt_with(PromptChoice::Extra, tx);
+    }
+
+    /// Escape or a scrim press: leave the decision undecided where the engine
+    /// distinguishes that from the safe explicit answer.
+    pub(crate) fn cancel_current_prompt(&mut self, tx: &mut Tx) {
+        let _ = self.resolve_current_prompt_with(PromptChoice::Dismissed, tx);
+    }
+
+    fn resolve_current_prompt_with(&mut self, choice: PromptChoice, tx: &mut Tx) -> bool {
         let Some(index) = self.dialogs.prompts.iter().position(|prompt| prompt.modal) else {
-            return;
+            return false;
         };
+        let prompt = self.dialogs.prompts[index].clone();
+        if matches!(choice, PromptChoice::Allow | PromptChoice::Extra)
+            && !self.validate_prompt_allow(&prompt)
+        {
+            return false;
+        }
         let prompt = self.dialogs.prompts.remove(index);
-        self.apply_prompt_decision(&prompt, allow);
+        self.apply_prompt_decision(&prompt, choice);
         self.restore_focus_after_prompt(Some(tx));
+        true
+    }
+
+    fn validate_prompt_allow(&mut self, prompt: &Prompt) -> bool {
+        match &prompt.kind {
+            PromptKind::FilePicker { .. } => {
+                let has_selection = self
+                    .dialogs
+                    .picker_states
+                    .get(&prompt.id)
+                    .is_some_and(|picker| !picker.selected.is_empty());
+                if !has_selection
+                    && let Some(picker) = self.dialogs.picker_states.get_mut(&prompt.id)
+                {
+                    picker.error = Some("Choose a file first.".to_string());
+                }
+                has_selection
+            }
+            PromptKind::DownloadPath { .. } => {
+                let Some(input) = self.dialogs.path_inputs.get_mut(&prompt.id) else {
+                    return false;
+                };
+                let path = input.path.text.as_str();
+                let error = if path.trim().is_empty() {
+                    Some("Enter a path to save the download.".to_string())
+                } else if path.contains('\0') {
+                    Some("The path cannot contain NUL bytes.".to_string())
+                } else if !path.starts_with('/') {
+                    Some("Enter an absolute path.".to_string())
+                } else if path.len() > MAX_PICKER_PATH_LEN {
+                    Some("The path is too long.".to_string())
+                } else {
+                    None
+                };
+                input.error = error;
+                input.path.text.starts_with('/')
+                    && !input.path.text.contains('\0')
+                    && !input.path.text.trim().is_empty()
+                    && input.path.text.len() <= MAX_PICKER_PATH_LEN
+            }
+            PromptKind::Permission {
+                prompt_kind: PermissionPromptKind::SystemDeniedNotice,
+                ..
+            } => false,
+            PromptKind::ClipboardRead { .. }
+            | PromptKind::BlockedPopup { .. }
+            | PromptKind::Permission { .. }
+            | PromptKind::Authentication { .. } => true,
+        }
     }
 
     pub(crate) fn dismiss_blocked_popup(&mut self, tab_id: TabId) -> bool {
@@ -370,7 +532,8 @@ impl State {
             return false;
         };
         let prompt = self.dialogs.prompts.remove(index);
-        self.apply_prompt_decision(&prompt, false);
+        self.apply_prompt_decision(&prompt, PromptChoice::Safe);
+        self.restore_focus_after_popup_notice(&prompt);
         true
     }
 
@@ -384,26 +547,37 @@ impl State {
             return false;
         };
         let prompt = self.dialogs.prompts.remove(index);
-        self.apply_prompt_decision(&prompt, true);
-        let active = self.browser.active_tab_id();
-        if active != Some(tab_id) {
-            self.pending_focus = Some("page-surface".to_string());
-        }
+        self.apply_prompt_decision(&prompt, PromptChoice::Allow);
+        self.restore_focus_after_popup_notice(&prompt);
         let _ = tx;
         true
     }
 
-    fn apply_prompt_decision(&mut self, prompt: &Prompt, allow: bool) {
+    fn restore_focus_after_popup_notice(&mut self, prompt: &Prompt) {
+        let focus_was_in_notice = self
+            .focused_key
+            .as_deref()
+            .is_some_and(|key| key.starts_with("popup-"));
+        if focus_was_in_notice || self.browser.active_tab_id() == Some(prompt.tab_id) {
+            self.pending_focus = Some("page-surface".to_string());
+        }
+    }
+
+    fn apply_prompt_decision(&mut self, prompt: &Prompt, choice: PromptChoice) {
+        let auth_inputs = self.dialogs.auth_inputs.remove(&prompt.id);
+        let path_input = self.dialogs.path_inputs.remove(&prompt.id);
+        let picker_state = self.dialogs.picker_states.remove(&prompt.id);
         match &prompt.kind {
             PromptKind::ClipboardRead { read_id } => {
-                self.answer_clipboard_read(*read_id, allow);
+                let accept = matches!(choice, PromptChoice::Allow | PromptChoice::Extra);
+                self.answer_clipboard_read(*read_id, accept);
             }
             PromptKind::BlockedPopup {
                 url,
                 activate,
                 private,
             } => {
-                if !allow {
+                if choice != PromptChoice::Allow {
                     return;
                 }
                 self.popup_allowlist.insert(prompt.allow_key.clone());
@@ -425,7 +599,90 @@ impl State {
                 }
                 self.navigate_tab(tab_id, url.clone());
             }
+            PromptKind::Permission {
+                permission_id,
+                prompt_kind,
+                ..
+            } => {
+                let outcome = if *prompt_kind == PermissionPromptKind::SystemDeniedNotice {
+                    if choice == PromptChoice::Cancelled {
+                        PermissionOutcome::Cancelled
+                    } else {
+                        PermissionOutcome::Dismissed
+                    }
+                } else {
+                    match choice {
+                        PromptChoice::Allow => PermissionOutcome::AllowOnce,
+                        PromptChoice::Extra => PermissionOutcome::AllowAlways,
+                        PromptChoice::Safe => PermissionOutcome::Block,
+                        PromptChoice::Dismissed => PermissionOutcome::Dismissed,
+                        PromptChoice::Cancelled => PermissionOutcome::Cancelled,
+                    }
+                };
+                self.answer_permission(*permission_id, outcome);
+            }
+            PromptKind::Authentication { auth_id, .. } => {
+                let accept = matches!(choice, PromptChoice::Allow | PromptChoice::Extra);
+                let (username, password) = if accept {
+                    match auth_inputs {
+                        Some(mut form) => (
+                            strip_nul(std::mem::take(&mut form.username.text)),
+                            strip_nul(std::mem::take(&mut form.password.text)),
+                        ),
+                        None => (String::new(), String::new()),
+                    }
+                } else {
+                    (String::new(), String::new())
+                };
+                let request_id = self.next_request();
+                self.send_untracked(EngineCommand::AnswerAuthentication {
+                    request_id,
+                    auth_id: *auth_id,
+                    accept,
+                    username,
+                    password,
+                });
+            }
+            PromptKind::FilePicker { picker_id, .. } => {
+                let paths = if matches!(choice, PromptChoice::Allow | PromptChoice::Extra) {
+                    picker_state
+                        .map(|picker| picker.selected)
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let request_id = self.next_request();
+                self.send_untracked(EngineCommand::AnswerFilePicker {
+                    request_id,
+                    picker_id: *picker_id,
+                    paths,
+                });
+            }
+            PromptKind::DownloadPath { path_id } => {
+                let path = if matches!(choice, PromptChoice::Allow | PromptChoice::Extra) {
+                    path_input
+                        .map(|mut input| std::mem::take(&mut input.path.text))
+                        .filter(|path| valid_download_path(path))
+                } else {
+                    None
+                };
+                let request_id = self.next_request();
+                self.send_untracked(EngineCommand::AnswerDownloadPath {
+                    request_id,
+                    path_id: *path_id,
+                    path,
+                });
+            }
         }
+    }
+
+    fn answer_permission(&mut self, permission_id: PermissionId, outcome: PermissionOutcome) {
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::AnswerPermission {
+            request_id,
+            permission_id,
+            outcome,
+        });
     }
 
     fn answer_clipboard_read(&mut self, read_id: ClipboardReadId, accept: bool) {
@@ -456,8 +713,18 @@ impl State {
         }
     }
 
+    fn remove_prompt_without_answer(&mut self, index: usize) -> bool {
+        let current_id = self.dialogs.current_prompt().map(|prompt| prompt.id);
+        let prompt = self.dialogs.prompts.remove(index);
+        self.forget_prompt_inputs(prompt.id);
+        if current_id == Some(prompt.id) {
+            self.restore_focus_after_prompt(None);
+        }
+        true
+    }
+
     /// Close prompts and notices that belong to a view whose page navigated
-    /// away, crashed or closed. Clipboard reads are denied (the safe choice).
+    /// away, crashed or closed. Pending engine questions are cancelled safely.
     pub(crate) fn prune_view_prompts(&mut self, view_id: ViewId) -> bool {
         if !self
             .dialogs
@@ -482,7 +749,7 @@ impl State {
         }
         self.dialogs.prompts = kept;
         for prompt in removed {
-            self.apply_prompt_decision(&prompt, false);
+            self.apply_prompt_decision(&prompt, PromptChoice::Cancelled);
         }
         if current_removed {
             self.restore_focus_after_prompt(None);
@@ -493,8 +760,11 @@ impl State {
     pub(crate) fn prune_all_prompts(&mut self) {
         let prompts: Vec<Prompt> = std::mem::take(&mut self.dialogs.prompts);
         for prompt in prompts {
-            self.apply_prompt_decision(&prompt, false);
+            self.apply_prompt_decision(&prompt, PromptChoice::Cancelled);
         }
+        self.dialogs.auth_inputs.clear();
+        self.dialogs.path_inputs.clear();
+        self.dialogs.picker_states.clear();
         self.dialogs.focus_before_prompt = None;
     }
 
@@ -522,10 +792,501 @@ impl State {
         }
         self.dialogs.prompts = kept;
         for prompt in removed {
-            self.apply_prompt_decision(&prompt, false);
+            self.apply_prompt_decision(&prompt, PromptChoice::Cancelled);
         }
         if current_removed {
             self.restore_focus_after_prompt(None);
+        }
+        true
+    }
+
+    pub(crate) fn on_permission_requested(
+        &mut self,
+        request: solene_engine::PermissionRequest,
+    ) -> bool {
+        let Some(tab_id) = self.tab_for_view(request.view_id) else {
+            self.answer_permission(request.permission_id, PermissionOutcome::Cancelled);
+            return false;
+        };
+        if self.dialogs.prompts.iter().any(|prompt| {
+            matches!(
+                &prompt.kind,
+                PromptKind::Permission { permission_id, .. } if *permission_id == request.permission_id
+            )
+        }) {
+            return false;
+        }
+        let tab_url = self
+            .browser
+            .tab(tab_id)
+            .map(|tab| tab.url.clone())
+            .unwrap_or_default();
+        let site = permission_site_for(&request, &tab_url);
+        let (title, message, safe_label, allow_label, extra_label) =
+            if request.kind == PermissionPromptKind::SystemDeniedNotice {
+                (
+                    "Permission blocked by your system".to_string(),
+                    format!(
+                        "Your system blocks {site} from using your {}.",
+                        request.permission.label()
+                    ),
+                    "Close".to_string(),
+                    String::new(),
+                    None,
+                )
+            } else {
+                let (title, mut message) = match request.permission {
+                    PermissionKind::Notifications => (
+                        "Allow notifications?".to_string(),
+                        format!("{site} wants to send you notifications."),
+                    ),
+                    other => (
+                        format!("Allow {} access?", other.label()),
+                        format!("{site} wants to use your {}.", other.label()),
+                    ),
+                };
+                if request.show_os_hint {
+                    message.push_str(" Your system may ask for permission.");
+                }
+                (
+                    title,
+                    message,
+                    "Block".to_string(),
+                    "Allow once".to_string(),
+                    Some("Allow always".to_string()),
+                )
+            };
+        let id = self.allocate_prompt_id();
+        let prompt = Prompt {
+            id,
+            kind: PromptKind::Permission {
+                permission_id: request.permission_id,
+                permission: request.permission,
+                prompt_kind: request.kind,
+                is_file: request.is_file,
+                show_os_hint: request.show_os_hint,
+                origin: request.origin,
+            },
+            view_id: request.view_id,
+            tab_id,
+            site,
+            title,
+            message,
+            safe_label,
+            allow_label,
+            extra_label,
+            allow_key: String::new(),
+            modal: true,
+        };
+        self.push_modal_prompt(prompt);
+        true
+    }
+
+    pub(crate) fn on_permission_cancelled(
+        &mut self,
+        permission_id: PermissionId,
+        view_id: ViewId,
+    ) -> bool {
+        let Some(index) = self.dialogs.prompts.iter().position(|prompt| {
+            prompt.view_id == view_id
+                && matches!(
+                    &prompt.kind,
+                    PromptKind::Permission {
+                        permission_id: existing,
+                        ..
+                    } if *existing == permission_id
+                )
+        }) else {
+            return false;
+        };
+        self.remove_prompt_without_answer(index)
+    }
+
+    pub(crate) fn on_authentication_requested(
+        &mut self,
+        request: solene_engine::AuthenticationRequest,
+    ) -> bool {
+        let Some(tab_id) = self.tab_for_view(request.view_id) else {
+            self.answer_authentication_cancel(request.auth_id);
+            return false;
+        };
+        if self.dialogs.prompts.iter().any(|prompt| {
+            matches!(
+                &prompt.kind,
+                PromptKind::Authentication { auth_id, .. } if *auth_id == request.auth_id
+            )
+        }) {
+            return false;
+        }
+        let tab_url = self
+            .browser
+            .tab(tab_id)
+            .map(|tab| tab.url.clone())
+            .unwrap_or_default();
+        let host = authentication_host_for(&request.url, &tab_url);
+        let id = self.allocate_prompt_id();
+        self.dialogs.auth_inputs.insert(
+            id,
+            AuthenticationInputs {
+                username: TextEdit::default(),
+                password: TextEdit::default(),
+            },
+        );
+        let prompt = Prompt {
+            id,
+            kind: PromptKind::Authentication {
+                auth_id: request.auth_id,
+                url: request.url,
+                navigates_top_level: request.navigates_top_level,
+            },
+            view_id: request.view_id,
+            tab_id,
+            site: host.clone(),
+            title: format!("Sign in to {host}"),
+            message: format!("The server at {host} requires a username and password."),
+            safe_label: "Cancel".to_string(),
+            allow_label: "Sign in".to_string(),
+            extra_label: None,
+            allow_key: String::new(),
+            modal: true,
+        };
+        self.push_modal_prompt(prompt);
+        true
+    }
+
+    pub(crate) fn on_authentication_cancelled(&mut self, auth_id: AuthId, view_id: ViewId) -> bool {
+        let Some(index) = self.dialogs.prompts.iter().position(|prompt| {
+            prompt.view_id == view_id
+                && matches!(
+                    &prompt.kind,
+                    PromptKind::Authentication { auth_id: existing, .. } if *existing == auth_id
+                )
+        }) else {
+            return false;
+        };
+        self.remove_prompt_without_answer(index)
+    }
+
+    pub(crate) fn on_file_picker_requested(
+        &mut self,
+        request: solene_engine::FilePickerRequest,
+    ) -> bool {
+        let Some(tab_id) = self.tab_for_view(request.view_id) else {
+            self.answer_file_picker_cancel(request.picker_id);
+            return false;
+        };
+        if self.dialogs.prompts.iter().any(|prompt| {
+            matches!(
+                &prompt.kind,
+                PromptKind::FilePicker { picker_id, .. } if *picker_id == request.picker_id
+            )
+        }) {
+            return false;
+        }
+        let site = self
+            .browser
+            .tab(tab_id)
+            .map(|tab| prompt_site_for(&tab.url))
+            .unwrap_or_else(|| "Unknown site".to_string());
+        let dir = default_picker_dir();
+        let (entries, error) = match list_picker_directory(&dir) {
+            Ok(entries) => (entries, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+        let id = self.allocate_prompt_id();
+        self.dialogs.picker_states.insert(
+            id,
+            FilePickerState {
+                dir,
+                entries,
+                selected: Vec::new(),
+                error,
+            },
+        );
+        let (title, message) = if request.allow_multiple {
+            (
+                "Choose files".to_string(),
+                format!("{site} wants to upload files."),
+            )
+        } else {
+            (
+                "Choose a file".to_string(),
+                format!("{site} wants to upload a file."),
+            )
+        };
+        let prompt = Prompt {
+            id,
+            kind: PromptKind::FilePicker {
+                picker_id: request.picker_id,
+                allow_multiple: request.allow_multiple,
+                accepted_types: request.accepted_types,
+            },
+            view_id: request.view_id,
+            tab_id,
+            site,
+            title,
+            message,
+            safe_label: "Cancel".to_string(),
+            allow_label: "Open".to_string(),
+            extra_label: None,
+            allow_key: String::new(),
+            modal: true,
+        };
+        self.push_modal_prompt(prompt);
+        true
+    }
+
+    pub(crate) fn show_download_path_prompt(
+        &mut self,
+        path_id: DownloadPathId,
+        suggested_path: String,
+    ) -> bool {
+        if self.dialogs.prompts.iter().any(|prompt| {
+            matches!(
+                &prompt.kind,
+                PromptKind::DownloadPath { path_id: existing } if *existing == path_id
+            )
+        }) {
+            return false;
+        }
+        let id = self.allocate_prompt_id();
+        self.dialogs.path_inputs.insert(
+            id,
+            DownloadPathInput {
+                path: TextEdit::new(suggested_path.clone()),
+                error: None,
+            },
+        );
+        let suggested_name = Path::new(&suggested_path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        let message = if suggested_name.is_empty() {
+            "Choose where to save this download.".to_string()
+        } else {
+            format!("Choose where to save “{suggested_name}”.")
+        };
+        let prompt = Prompt {
+            id,
+            kind: PromptKind::DownloadPath { path_id },
+            view_id: ViewId::new(0),
+            tab_id: TabId::new(0),
+            site: "Solene".to_string(),
+            title: "Save download as".to_string(),
+            message,
+            safe_label: "Cancel".to_string(),
+            allow_label: "Save".to_string(),
+            extra_label: None,
+            allow_key: String::new(),
+            modal: true,
+        };
+        self.push_modal_prompt(prompt);
+        true
+    }
+
+    fn answer_authentication_cancel(&mut self, auth_id: AuthId) {
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::AnswerAuthentication {
+            request_id,
+            auth_id,
+            accept: false,
+            username: String::new(),
+            password: String::new(),
+        });
+    }
+
+    fn answer_file_picker_cancel(&mut self, picker_id: FilePickerId) {
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::AnswerFilePicker {
+            request_id,
+            picker_id,
+            paths: Vec::new(),
+        });
+    }
+
+    pub(crate) fn current_auth_username(&self) -> Option<&TextEdit> {
+        let prompt = self.dialogs.current_prompt()?;
+        if !matches!(prompt.kind, PromptKind::Authentication { .. }) {
+            return None;
+        }
+        self.dialogs
+            .auth_inputs
+            .get(&prompt.id)
+            .map(|inputs| &inputs.username)
+    }
+
+    pub(crate) fn current_auth_username_mut(&mut self) -> Option<&mut TextEdit> {
+        let id = {
+            let prompt = self.dialogs.current_prompt()?;
+            if !matches!(prompt.kind, PromptKind::Authentication { .. }) {
+                return None;
+            }
+            prompt.id
+        };
+        self.dialogs
+            .auth_inputs
+            .get_mut(&id)
+            .map(|inputs| &mut inputs.username)
+    }
+
+    pub(crate) fn current_auth_password(&self) -> Option<&TextEdit> {
+        let prompt = self.dialogs.current_prompt()?;
+        if !matches!(prompt.kind, PromptKind::Authentication { .. }) {
+            return None;
+        }
+        self.dialogs
+            .auth_inputs
+            .get(&prompt.id)
+            .map(|inputs| &inputs.password)
+    }
+
+    pub(crate) fn current_auth_password_mut(&mut self) -> Option<&mut TextEdit> {
+        let id = {
+            let prompt = self.dialogs.current_prompt()?;
+            if !matches!(prompt.kind, PromptKind::Authentication { .. }) {
+                return None;
+            }
+            prompt.id
+        };
+        self.dialogs
+            .auth_inputs
+            .get_mut(&id)
+            .map(|inputs| &mut inputs.password)
+    }
+
+    pub(crate) fn submit_authentication_prompt(&mut self, tx: &mut Tx) {
+        self.allow_current_prompt(tx);
+    }
+
+    pub(crate) fn current_download_path_input(&self) -> Option<&TextEdit> {
+        let prompt = self.dialogs.current_prompt()?;
+        if !matches!(prompt.kind, PromptKind::DownloadPath { .. }) {
+            return None;
+        }
+        self.dialogs
+            .path_inputs
+            .get(&prompt.id)
+            .map(|input| &input.path)
+    }
+
+    pub(crate) fn current_download_path_input_mut(&mut self) -> Option<&mut TextEdit> {
+        let id = {
+            let prompt = self.dialogs.current_prompt()?;
+            if !matches!(prompt.kind, PromptKind::DownloadPath { .. }) {
+                return None;
+            }
+            prompt.id
+        };
+        self.dialogs
+            .path_inputs
+            .get_mut(&id)
+            .map(|input| &mut input.path)
+    }
+
+    pub(crate) fn current_download_path_error(&self) -> Option<&str> {
+        let prompt = self.dialogs.current_prompt()?;
+        if !matches!(prompt.kind, PromptKind::DownloadPath { .. }) {
+            return None;
+        }
+        self.dialogs
+            .path_inputs
+            .get(&prompt.id)
+            .and_then(|input| input.error.as_deref())
+    }
+
+    pub(crate) fn clear_current_download_path_error(&mut self) {
+        let id = {
+            let Some(prompt) = self.dialogs.current_prompt() else {
+                return;
+            };
+            if !matches!(prompt.kind, PromptKind::DownloadPath { .. }) {
+                return;
+            }
+            prompt.id
+        };
+        if let Some(input) = self.dialogs.path_inputs.get_mut(&id) {
+            input.error = None;
+        }
+    }
+
+    fn current_picker_prompt(&self) -> Option<(u64, bool)> {
+        let prompt = self.dialogs.current_prompt()?;
+        match &prompt.kind {
+            PromptKind::FilePicker { allow_multiple, .. } => Some((prompt.id, *allow_multiple)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn current_file_picker(&self) -> Option<&FilePickerState> {
+        let (id, _) = self.current_picker_prompt()?;
+        self.dialogs.picker_states.get(&id)
+    }
+
+    pub(crate) fn file_picker_navigate_to(&mut self, path: &Path) -> bool {
+        let Some((id, _)) = self.current_picker_prompt() else {
+            return false;
+        };
+        let Some(state) = self.dialogs.picker_states.get_mut(&id) else {
+            return false;
+        };
+        navigate_picker_to(state, path)
+    }
+
+    pub(crate) fn file_picker_go_up(&mut self) -> bool {
+        let Some((id, _)) = self.current_picker_prompt() else {
+            return false;
+        };
+        let parent = self
+            .dialogs
+            .picker_states
+            .get(&id)
+            .and_then(|state| state.dir.parent().map(Path::to_path_buf));
+        let Some(parent) = parent else {
+            return false;
+        };
+        if self
+            .dialogs
+            .picker_states
+            .get(&id)
+            .is_some_and(|state| state.dir == parent)
+        {
+            return false;
+        }
+        self.file_picker_navigate_to(&parent)
+    }
+
+    pub(crate) fn file_picker_select(&mut self, path: &Path) -> bool {
+        let Some((id, allow_multiple)) = self.current_picker_prompt() else {
+            return false;
+        };
+        let Some(path_str) = path.to_str() else {
+            return false;
+        };
+        if path_str.is_empty() || path_str.len() > MAX_PICKER_PATH_LEN || path_str.contains('\0') {
+            return false;
+        }
+        let Some(state) = self.dialogs.picker_states.get_mut(&id) else {
+            return false;
+        };
+        let Some(entry) = state
+            .entries
+            .iter()
+            .find(|entry| entry.path.as_path() == path && !entry.is_dir)
+        else {
+            return false;
+        };
+        let Some(path_string) = entry.path.to_str().map(str::to_string) else {
+            return false;
+        };
+        if allow_multiple {
+            if let Some(index) = state.selected.iter().position(|item| item == &path_string) {
+                state.selected.remove(index);
+            } else if state.selected.len() < MAX_PICKER_SELECTION {
+                state.selected.push(path_string);
+            }
+        } else {
+            state.selected.clear();
+            state.selected.push(path_string);
         }
         true
     }
@@ -798,6 +1559,148 @@ fn popup_allow_key(origin: &str, private: bool) -> String {
         format!("private:{origin}")
     } else {
         origin.to_string()
+    }
+}
+
+fn strip_nul(value: String) -> String {
+    if value.contains('\0') {
+        value.chars().filter(|ch| *ch != '\0').collect()
+    } else {
+        value
+    }
+}
+
+fn valid_download_path(path: &str) -> bool {
+    !path.trim().is_empty()
+        && path.starts_with('/')
+        && !path.contains('\0')
+        && path.len() <= MAX_PICKER_PATH_LEN
+}
+
+fn permission_site_for(request: &solene_engine::PermissionRequest, fallback_url: &str) -> String {
+    if request.is_file {
+        return "Local file".to_string();
+    }
+    let origin = request.origin.trim();
+    if origin.is_empty() || origin.eq_ignore_ascii_case("null") {
+        return prompt_site_for(fallback_url);
+    }
+    if origin.eq_ignore_ascii_case("file") {
+        return "Local file".to_string();
+    }
+    let host = host_of_url(origin);
+    if !host.is_empty() {
+        return host;
+    }
+    origin.to_string()
+}
+
+fn authentication_host_for(url: &str, fallback_url: &str) -> String {
+    let host = host_of_url(url);
+    if !host.is_empty() {
+        return host;
+    }
+    let trimmed = url.trim();
+    if !trimmed.is_empty() {
+        let rest = trimmed
+            .split_once("://")
+            .map(|(_, rest)| rest)
+            .unwrap_or(trimmed);
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let authority = authority.rsplit('@').next().unwrap_or(authority);
+        if !authority.is_empty() {
+            return authority.to_string();
+        }
+    }
+    prompt_site_for(fallback_url)
+}
+
+fn default_picker_dir() -> PathBuf {
+    if let Some(home) = std::env::var_os("HOME") {
+        let path = PathBuf::from(home);
+        if path.is_absolute() && path.is_dir() {
+            return path;
+        }
+    }
+    PathBuf::from("/")
+}
+
+fn list_picker_directory(dir: &Path) -> Result<Vec<FilePickerEntry>, String> {
+    let read_dir =
+        std::fs::read_dir(dir).map_err(|_| "This folder can't be opened.".to_string())?;
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    for entry in read_dir.flatten() {
+        if dirs.len() >= MAX_PICKER_ENTRIES && files.len() >= MAX_PICKER_ENTRIES {
+            break;
+        }
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let path = entry.path();
+        let Some(path_str) = path.to_str() else {
+            continue;
+        };
+        if path_str.is_empty() || path_str.len() > MAX_PICKER_PATH_LEN || path_str.contains('\0') {
+            continue;
+        }
+        let Ok(metadata) = std::fs::metadata(&path) else {
+            continue;
+        };
+        let is_dir = metadata.is_dir();
+        if is_dir {
+            if dirs.len() < MAX_PICKER_ENTRIES {
+                dirs.push(FilePickerEntry { name, path, is_dir });
+            }
+        } else if metadata.is_file() && files.len() < MAX_PICKER_ENTRIES {
+            files.push(FilePickerEntry { name, path, is_dir });
+        }
+    }
+    let by_name = |a: &FilePickerEntry, b: &FilePickerEntry| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.name.cmp(&b.name))
+    };
+    dirs.sort_by(by_name);
+    files.sort_by(by_name);
+    let remaining = MAX_PICKER_ENTRIES.saturating_sub(dirs.len());
+    dirs.truncate(MAX_PICKER_ENTRIES);
+    files.truncate(remaining);
+    dirs.extend(files);
+    Ok(dirs)
+}
+
+fn navigate_picker_to(state: &mut FilePickerState, path: &Path) -> bool {
+    let Some(path_str) = path.to_str() else {
+        state.error = Some("That folder name is not valid UTF-8.".to_string());
+        return false;
+    };
+    if path_str.is_empty() || path_str.len() > MAX_PICKER_PATH_LEN || path_str.contains('\0') {
+        state.error = Some("That folder path is not valid.".to_string());
+        return false;
+    }
+    let Ok(metadata) = std::fs::metadata(path) else {
+        state.error = Some("That folder cannot be opened.".to_string());
+        return false;
+    };
+    if !metadata.is_dir() {
+        state.error = Some("That is not a folder.".to_string());
+        return false;
+    }
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    match list_picker_directory(&resolved) {
+        Ok(entries) => {
+            state.dir = resolved;
+            state.entries = entries;
+            state.selected.clear();
+            state.error = None;
+            true
+        }
+        Err(error) => {
+            state.error = Some(error);
+            false
+        }
     }
 }
 
@@ -1362,5 +2265,623 @@ mod tests {
         // An edit event queued before the rebuild must not panic now that the dialog is gone.
         state.current_dialog_input_mut().text = "discarded".to_string();
         assert_eq!(state.dialogs.dialog_count(), 0);
+    }
+
+    fn prompt_state(view_id: ViewId) -> (State, CommandLog, EventQueue) {
+        let (mut state, commands, events) = fake_state();
+        let tab = state.browser.active_tab_id().unwrap();
+        if let Some(tab) = state.browser.tab_mut(tab) {
+            tab.url = "https://example.com/".to_string();
+            tab.navigation.load = LoadState::Loaded;
+        }
+        state.browser.set_view(tab, Some(view_id));
+        state.sync_view_state();
+        let _ = take_commands(&commands);
+        (state, commands, events)
+    }
+
+    fn focused_key(rt: &Runtime<State>) -> Option<String> {
+        rt.elements()
+            .into_iter()
+            .find(|element| element.focused)
+            .and_then(|element| element.key)
+    }
+
+    fn camera_permission(
+        permission_id: solene_core::PermissionId,
+        view_id: ViewId,
+    ) -> solene_engine::PermissionRequest {
+        solene_engine::PermissionRequest {
+            permission_id,
+            view_id,
+            permission: PermissionKind::Camera,
+            kind: PermissionPromptKind::Question,
+            is_file: false,
+            show_os_hint: false,
+            origin: "https://example.com".to_string(),
+        }
+    }
+
+    #[test]
+    fn permission_prompt_names_site_and_answers_safe_allow_once_and_allow_always() {
+        for (choice, expected) in [
+            ("safe", PermissionOutcome::Block),
+            ("allow", PermissionOutcome::AllowOnce),
+            ("extra", PermissionOutcome::AllowAlways),
+        ] {
+            let (mut state, commands, events) = prompt_state(ViewId::new(3));
+            queue(
+                &events,
+                EngineEvent::PermissionRequested(camera_permission(
+                    solene_core::PermissionId::new(5),
+                    ViewId::new(3),
+                )),
+            );
+            assert!(state.drain_engine());
+            let prompt = state.current_prompt().expect("permission prompt");
+            assert_eq!(prompt.site, "example.com");
+            assert_eq!(prompt.title, "Allow camera access?");
+            assert_eq!(prompt.message, "example.com wants to use your camera.");
+            assert_eq!(prompt.safe_label, "Block");
+            assert_eq!(prompt.allow_label, "Allow once");
+            assert_eq!(prompt.extra_label.as_deref(), Some("Allow always"));
+            assert!(prompt.modal);
+            assert!(take_commands(&commands).is_empty());
+
+            let mut rt = runtime(state);
+            rt.poll = Some(crate::state::poll_state);
+            rt.frame(0.0);
+            rt.frame(0.0);
+            assert!(rt.find("prompt-card").is_some());
+            assert!(rt.find("prompt-safe").is_some());
+            assert!(rt.find("prompt-allow").is_some());
+            assert!(rt.find("prompt-extra").is_some());
+            let tree = rt.accessibility_tree();
+            let card = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.author_id() == Some("prompt-card"))
+                .map(|(_, node)| node)
+                .expect("permission prompt card");
+            assert!(
+                card.label()
+                    .is_some_and(|label| label.contains("example.com") && label.contains("camera"))
+            );
+            assert_eq!(focused_key(&rt).as_deref(), Some("prompt-safe"));
+
+            match choice {
+                "safe" => rt.key(KeyEvent {
+                    key: Key::Enter,
+                    mods: Mods::default(),
+                }),
+                "allow" => rt.update(|s, tx| s.allow_current_prompt(tx)),
+                _ => rt.update(|s, tx| s.allow_always_current_prompt(tx)),
+            }
+            rt.frame(0.0);
+            let sent = take_commands(&commands);
+            assert!(
+                sent.iter().any(|command| matches!(
+                    command,
+                    EngineCommand::AnswerPermission {
+                        permission_id,
+                        outcome,
+                        ..
+                    } if *permission_id == solene_core::PermissionId::new(5) && *outcome == expected
+                )),
+                "expected permission outcome {expected:?}, got {sent:?}"
+            );
+            assert!(rt.state.current_prompt().is_none());
+            // A stale second answer cannot be sent after the prompt was erased.
+            rt.update(|s, tx| s.allow_current_prompt(tx));
+            assert!(
+                !take_commands(&commands)
+                    .iter()
+                    .any(|command| matches!(command, EngineCommand::AnswerPermission { .. }))
+            );
+        }
+    }
+
+    #[test]
+    fn system_denied_permission_notice_only_has_a_safe_close_choice() {
+        let (mut state, commands, events) = prompt_state(ViewId::new(3));
+        queue(
+            &events,
+            EngineEvent::PermissionRequested(solene_engine::PermissionRequest {
+                permission_id: solene_core::PermissionId::new(6),
+                view_id: ViewId::new(3),
+                permission: PermissionKind::Microphone,
+                kind: PermissionPromptKind::SystemDeniedNotice,
+                is_file: false,
+                show_os_hint: false,
+                origin: "https://example.com".to_string(),
+            }),
+        );
+        assert!(state.drain_engine());
+        let prompt = state.current_prompt().expect("permission notice");
+        assert_eq!(prompt.site, "example.com");
+        assert!(
+            prompt
+                .message
+                .contains("Your system blocks example.com from using your microphone.")
+        );
+        assert_eq!(prompt.safe_label, "Close");
+        assert!(prompt.allow_label.is_empty());
+        assert!(prompt.extra_label.is_none());
+        let mut rt = runtime(state);
+        rt.poll = Some(crate::state::poll_state);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert!(rt.find("prompt-safe").is_some());
+        assert!(rt.find("prompt-allow").is_none());
+        assert!(rt.find("prompt-extra").is_none());
+        assert_eq!(focused_key(&rt).as_deref(), Some("prompt-safe"));
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        rt.frame(0.0);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::AnswerPermission {
+                permission_id,
+                outcome: PermissionOutcome::Dismissed,
+                ..
+            } if *permission_id == solene_core::PermissionId::new(6)
+        )));
+        assert!(rt.state.current_prompt().is_none());
+    }
+
+    #[test]
+    fn permission_cancel_event_and_view_navigation_close_the_prompt_safely() {
+        let (mut state, commands, events) = prompt_state(ViewId::new(3));
+        queue(
+            &events,
+            EngineEvent::PermissionRequested(camera_permission(
+                solene_core::PermissionId::new(7),
+                ViewId::new(3),
+            )),
+        );
+        assert!(state.drain_engine());
+        assert!(state.current_prompt().is_some());
+        let _ = take_commands(&commands);
+        queue(
+            &events,
+            EngineEvent::PermissionCancelled {
+                permission_id: solene_core::PermissionId::new(7),
+                view_id: ViewId::new(3),
+            },
+        );
+        assert!(state.drain_engine());
+        assert!(state.current_prompt().is_none());
+        assert!(
+            take_commands(&commands).is_empty(),
+            "a cancelled permission prompt must not be answered again"
+        );
+        let mut tx = Tx::default();
+        state.allow_current_prompt(&mut tx);
+        assert!(take_commands(&commands).is_empty());
+
+        let (mut state, commands, events) = prompt_state(ViewId::new(3));
+        queue(
+            &events,
+            EngineEvent::PermissionRequested(camera_permission(
+                solene_core::PermissionId::new(8),
+                ViewId::new(3),
+            )),
+        );
+        assert!(state.drain_engine());
+        let _ = take_commands(&commands);
+        queue(
+            &events,
+            EngineEvent::LoadStarted {
+                view_id: ViewId::new(3),
+                url: "https://other.example/".to_string(),
+            },
+        );
+        assert!(state.drain_engine());
+        assert!(state.current_prompt().is_none());
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::AnswerPermission {
+                permission_id,
+                outcome: PermissionOutcome::Cancelled,
+                ..
+            } if *permission_id == solene_core::PermissionId::new(8)
+        )));
+    }
+
+    #[test]
+    fn authentication_prompt_names_host_focuses_cancel_and_sends_credentials() {
+        let (mut state, commands, events) = prompt_state(ViewId::new(3));
+        queue(
+            &events,
+            EngineEvent::AuthenticationRequested(solene_engine::AuthenticationRequest {
+                auth_id: solene_core::AuthId::new(4),
+                view_id: ViewId::new(3),
+                url: "https://accounts.example/login".to_string(),
+                navigates_top_level: true,
+            }),
+        );
+        assert!(state.drain_engine());
+        let prompt = state.current_prompt().expect("authentication prompt");
+        assert_eq!(prompt.site, "accounts.example");
+        assert_eq!(prompt.title, "Sign in to accounts.example");
+        assert_eq!(prompt.safe_label, "Cancel");
+        assert_eq!(prompt.allow_label, "Sign in");
+        assert!(prompt.message.contains("accounts.example"));
+        assert!(take_commands(&commands).is_empty());
+
+        let mut rt = runtime(state);
+        rt.poll = Some(crate::state::poll_state);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        for key in [
+            "prompt-username",
+            "prompt-password",
+            "prompt-safe",
+            "prompt-allow",
+        ] {
+            assert!(rt.find(key).is_some(), "missing {key}");
+        }
+        assert_eq!(focused_key(&rt).as_deref(), Some("prompt-safe"));
+        rt.update(|s, _| {
+            s.current_auth_username_mut().unwrap().text = "ada".to_string();
+            s.current_auth_password_mut().unwrap().text = "s3cret".to_string();
+        });
+        let debug_prompt = format!("{:?}", rt.state.current_prompt().unwrap());
+        assert!(!debug_prompt.contains("s3cret"));
+        rt.update(|s, tx| s.allow_current_prompt(tx));
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::AnswerAuthentication {
+                auth_id,
+                accept: true,
+                username,
+                password,
+                ..
+            } if *auth_id == solene_core::AuthId::new(4)
+                && username == "ada"
+                && password == "s3cret"
+        )));
+        assert!(rt.state.current_prompt().is_none());
+        assert!(rt.state.dialogs.auth_inputs.is_empty());
+        // Do not keep credentials around after the answer.
+        assert!(rt.state.current_auth_username().is_none());
+    }
+
+    #[test]
+    fn authentication_cancel_and_cancel_event_clear_inputs_without_answer() {
+        let (mut state, commands, events) = prompt_state(ViewId::new(3));
+        queue(
+            &events,
+            EngineEvent::AuthenticationRequested(solene_engine::AuthenticationRequest {
+                auth_id: solene_core::AuthId::new(5),
+                view_id: ViewId::new(3),
+                url: "https://accounts.example/login".to_string(),
+                navigates_top_level: false,
+            }),
+        );
+        assert!(state.drain_engine());
+        state.current_auth_username_mut().unwrap().text = "ada".to_string();
+        state.current_auth_password_mut().unwrap().text = "secret".to_string();
+        let mut tx = Tx::default();
+        state.dismiss_current_prompt(&mut tx);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::AnswerAuthentication {
+                auth_id,
+                accept: false,
+                username,
+                password,
+                ..
+            } if *auth_id == solene_core::AuthId::new(5)
+                && username.is_empty()
+                && password.is_empty()
+        )));
+        assert!(state.current_prompt().is_none());
+        assert!(state.dialogs.auth_inputs.is_empty());
+
+        let (mut state, commands, events) = prompt_state(ViewId::new(3));
+        queue(
+            &events,
+            EngineEvent::AuthenticationRequested(solene_engine::AuthenticationRequest {
+                auth_id: solene_core::AuthId::new(6),
+                view_id: ViewId::new(3),
+                url: "https://accounts.example/login".to_string(),
+                navigates_top_level: false,
+            }),
+        );
+        assert!(state.drain_engine());
+        let _ = take_commands(&commands);
+        queue(
+            &events,
+            EngineEvent::AuthenticationCancelled {
+                auth_id: solene_core::AuthId::new(6),
+                view_id: ViewId::new(3),
+            },
+        );
+        assert!(state.drain_engine());
+        assert!(state.current_prompt().is_none());
+        assert!(state.dialogs.auth_inputs.is_empty());
+        assert!(take_commands(&commands).is_empty());
+    }
+
+    #[test]
+    fn file_picker_lists_directory_selects_a_file_and_answers_the_chosen_path() {
+        let temp = std::env::temp_dir().join(format!(
+            "solene-picker-test-{}-{}",
+            std::process::id(),
+            crate::state::next_test_id()
+        ));
+        std::fs::create_dir_all(temp.join("adir")).unwrap();
+        std::fs::write(temp.join("b.txt"), "hello").unwrap();
+        std::fs::write(temp.join("a.png"), "png").unwrap();
+
+        let (mut state, commands, events) = prompt_state(ViewId::new(3));
+        queue(
+            &events,
+            EngineEvent::FilePickerRequested(solene_engine::FilePickerRequest {
+                picker_id: solene_core::FilePickerId::new(7),
+                view_id: ViewId::new(3),
+                allow_multiple: false,
+                accepted_types: "image/*,.png".to_string(),
+            }),
+        );
+        assert!(state.drain_engine());
+        let prompt = state.current_prompt().expect("file picker prompt");
+        assert_eq!(prompt.site, "example.com");
+        assert_eq!(prompt.title, "Choose a file");
+        assert_eq!(prompt.safe_label, "Cancel");
+        assert_eq!(prompt.allow_label, "Open");
+        assert!(state.file_picker_navigate_to(&temp));
+        let resolved_dir = state.current_file_picker().unwrap().dir.clone();
+        assert_eq!(resolved_dir, std::fs::canonicalize(&temp).unwrap());
+        {
+            let picker = state.current_file_picker().unwrap();
+            assert_eq!(picker.entries.len(), 3);
+            assert!(picker.entries[0].is_dir);
+            let names: Vec<&str> = picker
+                .entries
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect();
+            assert_eq!(names, ["adir", "a.png", "b.txt"]);
+        }
+        let chosen = resolved_dir.join("b.txt");
+        assert!(state.file_picker_select(&chosen));
+        assert_eq!(
+            state.current_file_picker().unwrap().selected,
+            vec![chosen.to_string_lossy().to_string()]
+        );
+
+        let mut rt = runtime(state);
+        rt.poll = Some(crate::state::poll_state);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        for key in [
+            "picker-accepted",
+            "picker-dir",
+            "picker-up",
+            "picker-list",
+            "picker-entry-0",
+            "prompt-safe",
+            "prompt-allow",
+        ] {
+            assert!(rt.find(key).is_some(), "missing {key}");
+        }
+        assert_eq!(focused_key(&rt).as_deref(), Some("prompt-safe"));
+        let tree = rt.accessibility_tree();
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.label()
+                .is_some_and(|label| label.contains("image/*") && label.contains(".png"))
+        }));
+        rt.update(|s, tx| s.allow_current_prompt(tx));
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::AnswerFilePicker {
+                picker_id,
+                paths,
+                ..
+            } if *picker_id == solene_core::FilePickerId::new(7)
+                && paths.as_slice() == [chosen.to_string_lossy().to_string()]
+        )));
+        assert!(rt.state.current_prompt().is_none());
+        assert!(rt.state.dialogs.picker_states.is_empty());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn file_picker_multiple_toggles_selection_and_cancel_sends_no_paths() {
+        let temp = std::env::temp_dir().join(format!(
+            "solene-picker-multi-{}-{}",
+            std::process::id(),
+            crate::state::next_test_id()
+        ));
+        std::fs::create_dir_all(&temp).unwrap();
+        std::fs::write(temp.join("one.txt"), "1").unwrap();
+        std::fs::write(temp.join("two.txt"), "2").unwrap();
+
+        let (mut state, commands, events) = prompt_state(ViewId::new(3));
+        queue(
+            &events,
+            EngineEvent::FilePickerRequested(solene_engine::FilePickerRequest {
+                picker_id: solene_core::FilePickerId::new(8),
+                view_id: ViewId::new(3),
+                allow_multiple: true,
+                accepted_types: String::new(),
+            }),
+        );
+        assert!(state.drain_engine());
+        assert_eq!(state.current_prompt().unwrap().title, "Choose files");
+        assert!(state.file_picker_navigate_to(&temp));
+        let resolved = state.current_file_picker().unwrap().dir.clone();
+        let one = resolved.join("one.txt");
+        let two = resolved.join("two.txt");
+        assert!(state.file_picker_select(&one));
+        assert!(state.file_picker_select(&two));
+        assert_eq!(state.current_file_picker().unwrap().selected.len(), 2);
+        assert!(state.file_picker_select(&one));
+        assert_eq!(
+            state.current_file_picker().unwrap().selected,
+            vec![two.to_string_lossy().to_string()]
+        );
+
+        let mut rt = runtime(state);
+        rt.poll = Some(crate::state::poll_state);
+        rt.frame(0.0);
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(0.0);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::AnswerFilePicker { picker_id, paths, .. }
+                if *picker_id == solene_core::FilePickerId::new(8) && paths.is_empty()
+        )));
+        assert!(rt.state.current_prompt().is_none());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn download_path_prompt_prefills_validates_and_answers() {
+        let (mut state, commands, events) = prompt_state(ViewId::new(3));
+        queue(
+            &events,
+            EngineEvent::DownloadPathRequested {
+                path_id: solene_core::DownloadPathId::new(9),
+                suggested_path: "/home/user/Downloads/report.pdf".to_string(),
+            },
+        );
+        assert!(state.drain_engine());
+        let prompt = state.current_prompt().expect("download path prompt");
+        assert_eq!(prompt.site, "Solene");
+        assert_eq!(prompt.title, "Save download as");
+        assert_eq!(prompt.safe_label, "Cancel");
+        assert_eq!(prompt.allow_label, "Save");
+        assert_eq!(
+            state.current_download_path_input().unwrap().text,
+            "/home/user/Downloads/report.pdf"
+        );
+        assert!(take_commands(&commands).is_empty());
+
+        let mut rt = runtime(state);
+        rt.poll = Some(crate::state::poll_state);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert!(rt.find("prompt-path-input").is_some());
+        assert!(rt.find("prompt-safe").is_some());
+        assert_eq!(focused_key(&rt).as_deref(), Some("prompt-safe"));
+
+        // A relative path keeps the prompt open and shows an error.
+        rt.update(|s, _| {
+            s.current_download_path_input_mut().unwrap().text = "relative/file.bin".to_string();
+        });
+        rt.update(|s, tx| s.allow_current_prompt(tx));
+        assert!(rt.state.current_prompt().is_some());
+        assert!(
+            rt.state
+                .current_download_path_error()
+                .is_some_and(|error| error.contains("absolute"))
+        );
+        let leftover = take_commands(&commands);
+        assert!(
+            !leftover
+                .iter()
+                .any(|command| matches!(command, EngineCommand::AnswerDownloadPath { .. })),
+            "invalid path must not be answered: {leftover:?}"
+        );
+        rt.frame(0.0);
+        assert!(rt.find("prompt-path-error").is_some());
+
+        // NUL bytes are rejected too.
+        rt.update(|s, _| {
+            s.current_download_path_input_mut().unwrap().text = "/tmp/bad\0name".to_string();
+        });
+        rt.update(|s, tx| s.allow_current_prompt(tx));
+        assert!(rt.state.current_prompt().is_some());
+        assert!(
+            rt.state
+                .current_download_path_error()
+                .is_some_and(|error| error.contains("NUL"))
+        );
+
+        rt.update(|s, _| {
+            s.current_download_path_input_mut().unwrap().text = "/tmp/solene-save.bin".to_string();
+        });
+        rt.update(|s, tx| s.allow_current_prompt(tx));
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::AnswerDownloadPath {
+                path_id,
+                path: Some(path),
+                ..
+            } if *path_id == solene_core::DownloadPathId::new(9) && path == "/tmp/solene-save.bin"
+        )));
+        assert!(rt.state.current_prompt().is_none());
+        assert!(rt.state.dialogs.path_inputs.is_empty());
+
+        // Cancel answers with None.
+        let (mut state, commands, events) = prompt_state(ViewId::new(3));
+        queue(
+            &events,
+            EngineEvent::DownloadPathRequested {
+                path_id: solene_core::DownloadPathId::new(10),
+                suggested_path: "/tmp/other.bin".to_string(),
+            },
+        );
+        assert!(state.drain_engine());
+        let mut tx = Tx::default();
+        state.dismiss_current_prompt(&mut tx);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::AnswerDownloadPath {
+                path_id,
+                path: None,
+                ..
+            } if *path_id == solene_core::DownloadPathId::new(10)
+        )));
+        assert!(state.current_prompt().is_none());
+    }
+
+    #[test]
+    fn download_path_prompt_is_app_level_and_duplicate_requests_are_ignored() {
+        let (mut state, _commands, events) = prompt_state(ViewId::new(3));
+        queue(
+            &events,
+            EngineEvent::DownloadPathRequested {
+                path_id: solene_core::DownloadPathId::new(11),
+                suggested_path: "/tmp/one.bin".to_string(),
+            },
+        );
+        assert!(state.drain_engine());
+        assert!(!state.on_download_path_requested(
+            solene_core::DownloadPathId::new(11),
+            "/tmp/duplicate.bin".to_string()
+        ));
+        assert_eq!(
+            state.current_download_path_input().unwrap().text,
+            "/tmp/one.bin"
+        );
+        // Navigating or closing a tab does not prune the app-level path prompt.
+        queue(
+            &events,
+            EngineEvent::LoadStarted {
+                view_id: ViewId::new(3),
+                url: "https://other.example/".to_string(),
+            },
+        );
+        assert!(state.drain_engine());
+        assert!(state.current_prompt().is_some());
+        state.close_tab(state.browser.active_tab_id().unwrap());
+        assert!(state.current_prompt().is_some());
     }
 }

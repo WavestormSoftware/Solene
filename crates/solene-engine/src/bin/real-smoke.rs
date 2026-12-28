@@ -1,11 +1,13 @@
 //! Headless smoke test for the real LibWebView engine trait path.
 
-use solene_core::{ClipboardReadId, FrameId, RequestId, ViewId};
+use solene_core::{ClipboardReadId, DownloadPathId, FrameId, RequestId, ViewId};
 use solene_engine::real::{RealEngine, RealEngineMode, RealEngineOptions};
 use solene_engine::{
-    CreateViewOptions, DialogKind, Engine, EngineCommand, EngineError, EngineEvent, EngineReply,
-    FrameData, KeyEventType, KeyInput, KeyModifiers, MouseButton, MouseButtons, MouseEventType,
-    MouseInput, PointerType, ScrollGesturePhase, TextInputEvent, ViewportSize, WheelPrecision,
+    AuthenticationRequest, AutocompleteEntry, ContextMenuRequested, CreateViewOptions, DialogKind,
+    DownloadChange, DownloadEntry, Engine, EngineCommand, EngineError, EngineEvent, EngineReply,
+    FilePickerRequest, FrameData, HistoryEntry, KeyEventType, KeyInput, KeyModifiers, MouseButton,
+    MouseButtons, MouseEventType, MouseInput, PermissionOutcome, PermissionRequest, PointerType,
+    ScrollGesturePhase, TextInputEvent, ViewportSize, WheelPrecision,
 };
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -172,7 +174,53 @@ impl FeatureServer {
                             let _ = stream.flush();
                             continue;
                         }
+                        if path == "/download" {
+                            let body = b"smoke download payload\n";
+                            let header = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=\"solene-smoke-download.txt\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                body.len()
+                            );
+                            let _ = stream.write_all(header.as_bytes());
+                            let _ = stream.write_all(body);
+                            let _ = stream.flush();
+                            continue;
+                        }
+                        if path == "/auth" {
+                            let request_head =
+                                String::from_utf8_lossy(&request).to_ascii_lowercase();
+                            let authorized =
+                                request_head.contains("authorization: basic qwrholnly3jlda==");
+                            if authorized {
+                                let body =
+                                    "<!doctype html><title>Feature Auth</title><p>authorized</p>";
+                                let header = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    body.len()
+                                );
+                                let _ = stream.write_all(header.as_bytes());
+                                let _ = stream.write_all(body.as_bytes());
+                            } else {
+                                let body = "<!doctype html><title>Auth Required</title>";
+                                let header = format!(
+                                    "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"Solene Smoke\"\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    body.len()
+                                );
+                                let _ = stream.write_all(header.as_bytes());
+                                let _ = stream.write_all(body.as_bytes());
+                            }
+                            let _ = stream.flush();
+                            continue;
+                        }
                         let body = match path {
+                            "/text" => {
+                                "<!doctype html><title>Feature Text</title><body style=\"margin:0\"><p>alpha needle omega needle</p></body>"
+                            }
+                            "/picker" => {
+                                "<!doctype html><title>Feature Picker</title><body style=\"margin:0\"><button id=\"b\" style=\"position:fixed;left:0;top:0;width:220px;height:80px\" onclick=\"document.getElementById('f').click()\">Choose files</button><input id=\"f\" type=\"file\" multiple style=\"display:none\" onchange=\"document.title='picker:'+this.files.length+':'+Array.from(this.files).map(x=>x.name).join(',')\"></body>"
+                            }
+                            "/permission" => {
+                                "<!doctype html><title>Feature Permission</title><script>navigator.geolocation.getCurrentPosition(()=>{document.title='geo:ok';},e=>{document.title='geo:'+e.code;});</script>"
+                            }
                             "/input" => {
                                 "<!doctype html><title>Feature Input</title><style>html,body{margin:0;padding:0}#f{position:fixed;left:0;top:0;width:240px;height:40px;box-sizing:border-box;border:0;margin:0;padding:2px;font:16px monospace}</style><input id=\"f\"><script>const f=document.getElementById('f');f.addEventListener('input',()=>{document.title='value:'+f.value;});document.addEventListener('visibilitychange',()=>{document.title='value:'+f.value+':vis:'+document.visibilityState;});</script>"
                             }
@@ -287,6 +335,19 @@ struct SmokeContext {
     dialogs: Vec<DialogInfo>,
     clipboard_changes: Vec<(ViewId, String)>,
     clipboard_read_requests: Vec<(ClipboardReadId, ViewId)>,
+    find_results: Vec<(ViewId, u32, Option<u32>)>,
+    zoom_changes: Vec<(ViewId, f64)>,
+    context_requests: Vec<ContextMenuRequested>,
+    permission_requests: Vec<PermissionRequest>,
+    permission_cancellations: Vec<(solene_core::PermissionId, ViewId)>,
+    authentication_requests: Vec<AuthenticationRequest>,
+    authentication_cancellations: Vec<(solene_core::AuthId, ViewId)>,
+    file_picker_requests: Vec<FilePickerRequest>,
+    download_path_requests: Vec<(DownloadPathId, String)>,
+    downloads: HashMap<u64, DownloadEntry>,
+    download_changes: Vec<(DownloadChange, u64)>,
+    history_results: Vec<(RequestId, Vec<HistoryEntry>)>,
+    autocomplete_results: Vec<(RequestId, Vec<AutocompleteEntry>)>,
     shutdown_requested: bool,
     pending_frame_releases: HashMap<RequestId, (ViewId, FrameId)>,
     released_frames: usize,
@@ -306,6 +367,19 @@ impl SmokeContext {
             dialogs: Vec::new(),
             clipboard_changes: Vec::new(),
             clipboard_read_requests: Vec::new(),
+            find_results: Vec::new(),
+            zoom_changes: Vec::new(),
+            context_requests: Vec::new(),
+            permission_requests: Vec::new(),
+            permission_cancellations: Vec::new(),
+            authentication_requests: Vec::new(),
+            authentication_cancellations: Vec::new(),
+            file_picker_requests: Vec::new(),
+            download_path_requests: Vec::new(),
+            downloads: HashMap::new(),
+            download_changes: Vec::new(),
+            history_results: Vec::new(),
+            autocomplete_results: Vec::new(),
             shutdown_requested: false,
             pending_frame_releases: HashMap::new(),
             released_frames: 0,
@@ -445,6 +519,68 @@ impl SmokeContext {
             }
             EngineEvent::ShutdownRequested => {
                 self.shutdown_requested = true;
+            }
+            EngineEvent::FindInPageResult {
+                view_id,
+                current_match,
+                total_matches,
+            } => {
+                self.find_results
+                    .push((view_id, current_match, total_matches));
+            }
+            EngineEvent::ZoomChanged { view_id, zoom } => {
+                self.zoom_changes.push((view_id, zoom));
+            }
+            EngineEvent::ContextMenuRequested(request) => {
+                self.context_requests.push(request);
+            }
+            EngineEvent::PermissionRequested(request) => {
+                self.permission_requests.push(request);
+            }
+            EngineEvent::PermissionCancelled {
+                permission_id,
+                view_id,
+            } => {
+                self.permission_cancellations.push((permission_id, view_id));
+            }
+            EngineEvent::AuthenticationRequested(request) => {
+                self.authentication_requests.push(request);
+            }
+            EngineEvent::AuthenticationCancelled { auth_id, view_id } => {
+                self.authentication_cancellations.push((auth_id, view_id));
+            }
+            EngineEvent::FilePickerRequested(request) => {
+                self.file_picker_requests.push(request);
+            }
+            EngineEvent::DownloadPathRequested {
+                path_id,
+                suggested_path,
+            } => {
+                self.download_path_requests.push((path_id, suggested_path));
+            }
+            EngineEvent::DownloadChanged { change, download } => {
+                let id = download.id;
+                match change {
+                    DownloadChange::Removed => {
+                        self.downloads.remove(&id);
+                    }
+                    _ => {
+                        self.downloads.insert(id, download);
+                    }
+                }
+                self.download_changes.push((change, id));
+            }
+            EngineEvent::HistoryListResult {
+                request_id,
+                entries,
+            } => {
+                self.history_results.push((request_id, entries));
+            }
+            EngineEvent::AutocompleteResults {
+                request_id,
+                entries,
+            } => {
+                self.autocomplete_results.push((request_id, entries));
             }
             EngineEvent::DialogRequested {
                 dialog_id,
@@ -874,7 +1010,7 @@ fn run(options: RealEngineOptions) -> Result<(), String> {
         );
 
         let capabilities = engine.capabilities();
-        if !capabilities.cpu_frames || capabilities.dmabuf_frames {
+        if !capabilities.cpu_frames || !capabilities.dmabuf_frames {
             return Err(format!("unexpected capabilities: {capabilities:?}"));
         }
 
@@ -1627,6 +1763,712 @@ fn run(options: RealEngineOptions) -> Result<(), String> {
             |request_id| EngineCommand::CloseView {
                 request_id,
                 view_id: clipboard_view,
+            },
+        )?;
+
+        // ---- Phase 3: find, zoom, history, search, context menu, downloads ----
+        let text_url = features.url("/text");
+        let text_view = create_view(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            text_url.clone(),
+            ViewportSize::new(600, 400, 1.0),
+        )?;
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(20),
+            "text feature load",
+            |context| {
+                context
+                    .views
+                    .get(&text_view)
+                    .is_some_and(|view| view.loaded || view.load_failed)
+            },
+        )?;
+        if context
+            .views
+            .get(&text_view)
+            .is_some_and(|view| view.load_failed)
+        {
+            return Err("text feature page failed to load".to_string());
+        }
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "find in page",
+            |request_id| EngineCommand::FindInPage {
+                request_id,
+                view_id: text_view,
+                query: "needle".to_string(),
+            },
+        )?;
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(15),
+            "find in page result",
+            |context| {
+                context
+                    .find_results
+                    .iter()
+                    .any(|(view_id, _, total)| *view_id == text_view && *total == Some(2))
+            },
+        )?;
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "find next match",
+            |request_id| EngineCommand::FindNext {
+                request_id,
+                view_id: text_view,
+            },
+        )?;
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "find end",
+            |request_id| EngineCommand::FindEnd {
+                request_id,
+                view_id: text_view,
+            },
+        )?;
+
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "zoom in",
+            |request_id| EngineCommand::ZoomIn {
+                request_id,
+                view_id: text_view,
+            },
+        )?;
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(10),
+            "zoom in event",
+            |context| {
+                context
+                    .zoom_changes
+                    .iter()
+                    .any(|(view_id, zoom)| *view_id == text_view && *zoom > 1.0)
+            },
+        )?;
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "zoom reset",
+            |request_id| EngineCommand::ZoomReset {
+                request_id,
+                view_id: text_view,
+            },
+        )?;
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(10),
+            "zoom reset event",
+            |context| {
+                context
+                    .zoom_changes
+                    .iter()
+                    .rev()
+                    .any(|(view_id, zoom)| *view_id == text_view && (*zoom - 1.0).abs() < 1e-6)
+            },
+        )?;
+
+        // History: the loaded local page is recorded, can be listed, and removed.
+        let history_request = context.request_id();
+        context.expected_ok_replies.insert(history_request);
+        engine
+            .send(EngineCommand::HistoryList {
+                request_id: history_request,
+                query: "Feature Text".to_string(),
+                offset: 0,
+                limit: 50,
+            })
+            .map_err(|error| format!("HistoryList send failed: {error}"))?;
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(15),
+            "history list result",
+            |context| {
+                context.history_results.iter().any(|(request_id, entries)| {
+                    *request_id == history_request
+                        && entries.iter().any(|entry| {
+                            entry.url == text_url && entry.title.contains("Feature Text")
+                        })
+                })
+            },
+        )?;
+        let recorded_history = context
+            .history_results
+            .iter()
+            .find(|(request_id, _)| *request_id == history_request)
+            .and_then(|(_, entries)| entries.iter().find(|entry| entry.url == text_url))
+            .cloned()
+            .ok_or_else(|| "history entry for /text was not listed".to_string())?;
+        if recorded_history.visit_count < 1 || recorded_history.last_visited_unix <= 0 {
+            return Err(format!(
+                "unexpected history entry counters: {:?}",
+                recorded_history
+            ));
+        }
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "remove history entry",
+            |request_id| EngineCommand::HistoryRemove {
+                request_id,
+                url: text_url.clone(),
+            },
+        )?;
+        let history_request_after_remove = context.request_id();
+        context
+            .expected_ok_replies
+            .insert(history_request_after_remove);
+        engine
+            .send(EngineCommand::HistoryList {
+                request_id: history_request_after_remove,
+                query: "Feature Text".to_string(),
+                offset: 0,
+                limit: 50,
+            })
+            .map_err(|error| format!("HistoryList after remove send failed: {error}"))?;
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(15),
+            "history entry removed",
+            |context| {
+                context.history_results.iter().any(|(request_id, entries)| {
+                    *request_id == history_request_after_remove
+                        && entries.iter().all(|entry| entry.url != text_url)
+                })
+            },
+        )?;
+
+        // Search configuration and local autocomplete. Remote suggestions stay off.
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "configure search",
+            |request_id| EngineCommand::ConfigureSearch {
+                request_id,
+                engine: "duckduckgo".to_string(),
+                suggestions: false,
+            },
+        )?;
+        let autocomplete_request = context.request_id();
+        context.expected_ok_replies.insert(autocomplete_request);
+        engine
+            .send(EngineCommand::AutocompleteQuery {
+                request_id: autocomplete_request,
+                query: "127.0.0.1".to_string(),
+                limit: 8,
+            })
+            .map_err(|error| format!("AutocompleteQuery send failed: {error}"))?;
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(15),
+            "autocomplete history results",
+            |context| {
+                context
+                    .autocomplete_results
+                    .iter()
+                    .any(|(request_id, entries)| {
+                        *request_id == autocomplete_request
+                            && entries.iter().any(|entry| {
+                                entry.url.contains("127.0.0.1")
+                                    && entry.source == solene_engine::AutocompleteSource::History
+                            })
+                    })
+            },
+        )?;
+        if let Some((_, entries)) = context
+            .autocomplete_results
+            .iter()
+            .find(|(request_id, _)| *request_id == autocomplete_request)
+            && entries
+                .iter()
+                .any(|entry| entry.source == solene_engine::AutocompleteSource::Search)
+        {
+            return Err(
+                "search suggestions were returned while the settings disabled them".to_string(),
+            );
+        }
+
+        // Context menu request on the local page.
+        for (event_type, buttons) in [
+            (
+                MouseEventType::Down,
+                MouseButtons {
+                    secondary: true,
+                    ..Default::default()
+                },
+            ),
+            (MouseEventType::Up, MouseButtons::default()),
+        ] {
+            send_ok(
+                &engine,
+                &wake,
+                &mut context,
+                &mut seen_wake,
+                "right click page",
+                |request_id| EngineCommand::MouseInput {
+                    request_id,
+                    view_id: text_view,
+                    event: MouseInput {
+                        event_type,
+                        x: 60.0,
+                        y: 80.0,
+                        button: MouseButton::Secondary,
+                        buttons,
+                        modifiers: default_modifiers(),
+                        click_count: 1,
+                        wheel_delta_x: 0.0,
+                        wheel_delta_y: 0.0,
+                        wheel_precision: WheelPrecision::Discrete,
+                        scroll_phase: ScrollGesturePhase::None,
+                        pointer_type: PointerType::Mouse,
+                    },
+                },
+            )?;
+        }
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(10),
+            "context menu request",
+            |context| {
+                context
+                    .context_requests
+                    .iter()
+                    .any(|request| request.view_id == text_view)
+            },
+        )?;
+
+        // Download with path prompt answered by the host.
+        let download_target =
+            std::env::temp_dir().join(format!("solene-smoke-download-{}.txt", std::process::id()));
+        let _ = fs::remove_file(&download_target);
+        let download_url = features.url("/download");
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "download url with path prompt",
+            |request_id| EngineCommand::DownloadUrl {
+                request_id,
+                view_id: text_view,
+                url: download_url.clone(),
+                prompt_for_path: true,
+            },
+        )?;
+        if normal_mode {
+            pump_until(
+                &engine,
+                &wake,
+                &mut context,
+                &mut seen_wake,
+                Instant::now() + Duration::from_secs(15),
+                "download path prompt",
+                |context| !context.download_path_requests.is_empty(),
+            )?;
+            let path_id = context
+                .download_path_requests
+                .last()
+                .map(|(id, _)| *id)
+                .ok_or_else(|| "missing download path id".to_string())?;
+            send_ok(
+                &engine,
+                &wake,
+                &mut context,
+                &mut seen_wake,
+                "answer download path",
+                |request_id| EngineCommand::AnswerDownloadPath {
+                    request_id,
+                    path_id,
+                    path: Some(download_target.to_string_lossy().into_owned()),
+                },
+            )?;
+        }
+        if let Err(error) = pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(20),
+            "download completed",
+            |context| {
+                context.downloads.values().any(|download| {
+                    download.status == solene_engine::DownloadStatus::Completed
+                        && download.url == download_url
+                })
+            },
+        ) {
+            return Err(format!(
+                "{error} (downloads: {:?}, changes: {:?})",
+                context.downloads, context.download_changes
+            ));
+        }
+        let completed = context
+            .downloads
+            .values()
+            .find(|download| download.url == download_url)
+            .cloned()
+            .ok_or_else(|| "missing completed download entry".to_string())?;
+        if normal_mode && completed.destination != download_target.to_string_lossy() {
+            return Err(format!(
+                "download went to unexpected destination {}",
+                completed.destination
+            ));
+        }
+        let contents = fs::read_to_string(&completed.destination)
+            .map_err(|error| format!("downloaded file missing: {error}"))?;
+        if contents != "smoke download payload\n" {
+            return Err(format!("unexpected downloaded contents: {contents:?}"));
+        }
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "remove download entry",
+            |request_id| EngineCommand::DownloadAction {
+                request_id,
+                download_id: completed.id,
+                action: solene_engine::DownloadAction::Remove,
+            },
+        )?;
+        let _ = fs::remove_file(&completed.destination);
+        let _ = fs::remove_file(&download_target);
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "close text feature view",
+            |request_id| EngineCommand::CloseView {
+                request_id,
+                view_id: text_view,
+            },
+        )?;
+
+        // HTTP basic authentication prompt and credentials answer.
+        let auth_url = features.url("/auth");
+        let auth_view = create_view(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            auth_url,
+            ViewportSize::new(400, 300, 1.0),
+        )?;
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(20),
+            "authentication request",
+            |context| {
+                context
+                    .authentication_requests
+                    .iter()
+                    .any(|request| request.view_id == auth_view)
+            },
+        )?;
+        let auth_id = context
+            .authentication_requests
+            .iter()
+            .find(|request| request.view_id == auth_view)
+            .map(|request| request.auth_id)
+            .ok_or_else(|| "missing auth id".to_string())?;
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "answer authentication",
+            |request_id| EngineCommand::AnswerAuthentication {
+                request_id,
+                auth_id,
+                accept: true,
+                username: "Ada".to_string(),
+                password: "Secret".to_string(),
+            },
+        )?;
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(20),
+            "authenticated page title",
+            |context| {
+                context
+                    .views
+                    .get(&auth_view)
+                    .is_some_and(|view| view.title == "Feature Auth")
+            },
+        )?;
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "close auth measure view",
+            |request_id| EngineCommand::CloseView {
+                request_id,
+                view_id: auth_view,
+            },
+        )?;
+
+        // File picker prompt: click a button that opens a multiple-file input.
+        let picker_a =
+            std::env::temp_dir().join(format!("solene-smoke-pick-a-{}.txt", std::process::id()));
+        let picker_b =
+            std::env::temp_dir().join(format!("solene-smoke-pick-b-{}.txt", std::process::id()));
+        fs::write(&picker_a, b"a").map_err(|error| format!("picker file: {error}"))?;
+        fs::write(&picker_b, b"b").map_err(|error| format!("picker file: {error}"))?;
+        let picker_url = features.url("/picker");
+        let picker_view = create_view(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            picker_url,
+            ViewportSize::new(500, 400, 1.0),
+        )?;
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(20),
+            "picker page load",
+            |context| {
+                context
+                    .views
+                    .get(&picker_view)
+                    .is_some_and(|view| view.loaded || view.load_failed)
+            },
+        )?;
+        for (event_type, buttons) in [
+            (
+                MouseEventType::Down,
+                MouseButtons {
+                    primary: true,
+                    ..Default::default()
+                },
+            ),
+            (MouseEventType::Up, MouseButtons::default()),
+        ] {
+            send_ok(
+                &engine,
+                &wake,
+                &mut context,
+                &mut seen_wake,
+                "click file picker button",
+                |request_id| EngineCommand::MouseInput {
+                    request_id,
+                    view_id: picker_view,
+                    event: MouseInput {
+                        event_type,
+                        x: 60.0,
+                        y: 40.0,
+                        button: MouseButton::Primary,
+                        buttons,
+                        modifiers: default_modifiers(),
+                        click_count: 1,
+                        wheel_delta_x: 0.0,
+                        wheel_delta_y: 0.0,
+                        wheel_precision: WheelPrecision::Discrete,
+                        scroll_phase: ScrollGesturePhase::None,
+                        pointer_type: PointerType::Mouse,
+                    },
+                },
+            )?;
+        }
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(15),
+            "file picker request",
+            |context| {
+                context
+                    .file_picker_requests
+                    .iter()
+                    .any(|request| request.view_id == picker_view)
+            },
+        )?;
+        let picker_request = context
+            .file_picker_requests
+            .iter()
+            .find(|request| request.view_id == picker_view)
+            .cloned()
+            .ok_or_else(|| "missing file picker request".to_string())?;
+        if !picker_request.allow_multiple || !picker_request.accepted_types.is_empty() {
+            return Err(format!(
+                "unexpected file picker request: {:?}",
+                picker_request
+            ));
+        }
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "answer file picker",
+            |request_id| EngineCommand::AnswerFilePicker {
+                request_id,
+                picker_id: picker_request.picker_id,
+                paths: vec![
+                    picker_a.to_string_lossy().into_owned(),
+                    picker_b.to_string_lossy().into_owned(),
+                ],
+            },
+        )?;
+        let picker_a_name = picker_a.file_name().unwrap().to_string_lossy().into_owned();
+        let picker_b_name = picker_b.file_name().unwrap().to_string_lossy().into_owned();
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(15),
+            "file picker selection applied",
+            |context| {
+                context.views.get(&picker_view).is_some_and(|view| {
+                    view.title.starts_with("picker:2:")
+                        && view.title.contains(&picker_a_name)
+                        && view.title.contains(&picker_b_name)
+                })
+            },
+        )?;
+        let _ = fs::remove_file(&picker_a);
+        let _ = fs::remove_file(&picker_b);
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "close picker view",
+            |request_id| EngineCommand::CloseView {
+                request_id,
+                view_id: picker_view,
+            },
+        )?;
+
+        // Geolocation permission prompt: block the request and observe the error.
+        let permission_url = features.url("/permission");
+        let permission_view = create_view(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            permission_url,
+            ViewportSize::new(500, 400, 1.0),
+        )?;
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(15),
+            "permission prompt or denial",
+            |context| {
+                context
+                    .permission_requests
+                    .iter()
+                    .any(|request| request.view_id == permission_view)
+                    || context
+                        .views
+                        .get(&permission_view)
+                        .is_some_and(|view| view.title.starts_with("geo:"))
+            },
+        )?;
+        if let Some(request) = context
+            .permission_requests
+            .iter()
+            .find(|request| request.view_id == permission_view)
+            .cloned()
+        {
+            send_ok(
+                &engine,
+                &wake,
+                &mut context,
+                &mut seen_wake,
+                "block geolocation permission",
+                |request_id| EngineCommand::AnswerPermission {
+                    request_id,
+                    permission_id: request.permission_id,
+                    outcome: PermissionOutcome::Block,
+                },
+            )?;
+            pump_until(
+                &engine,
+                &wake,
+                &mut context,
+                &mut seen_wake,
+                Instant::now() + Duration::from_secs(15),
+                "geolocation blocked",
+                |context| {
+                    context
+                        .views
+                        .get(&permission_view)
+                        .is_some_and(|view| view.title == "geo:1")
+                },
+            )?;
+        }
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "close permission view",
+            |request_id| EngineCommand::CloseView {
+                request_id,
+                view_id: permission_view,
             },
         )?;
 

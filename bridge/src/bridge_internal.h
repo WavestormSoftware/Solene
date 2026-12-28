@@ -14,12 +14,21 @@
 #include <LibCore/EventLoop.h>
 #include <LibCore/Notifier.h>
 #include <LibGfx/Bitmap.h>
+#include <LibCore/Promise.h>
+#include <LibDatabase/Database.h>
+#include <LibGfx/DrmRenderNode.h>
 #include <LibGfx/SharedImageBuffer.h>
+#include <LibRequests/Request.h>
 #include <LibURL/URL.h>
 #include <LibWebCommon/Clipboard/SystemClipboard.h>
+#include <LibWebCommon/HTML/FileFilter.h>
 #include <LibWebCommon/PixelUnits.h>
 #include <LibWebView/Application.h>
+#include <LibWebView/AutocompleteService.h>
 #include <LibWebView/CanonicalTraversable.h>
+#include <LibWebView/FileDownloader.h>
+#include <LibWebView/HistoryStore.h>
+#include <LibWebView/SearchEngine.h>
 #include <LibWebView/ViewImplementation.h>
 
 #include <atomic>
@@ -34,6 +43,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace solene {
 
@@ -115,6 +125,27 @@ enum class CommandKind {
     PasteFromClipboard,
     AnswerDialog,
     AnswerClipboardRead,
+    FindInPage,
+    FindNext,
+    FindPrevious,
+    FindEnd,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    ContextMenuAction,
+    DownloadUrl,
+    AnswerPermission,
+    AnswerAuthentication,
+    AnswerFilePicker,
+    AnswerDownloadPath,
+    DownloadAction,
+    SyncDownloads,
+    HistoryList,
+    HistoryRemove,
+    ConfigureSearch,
+    AutocompleteQuery,
+    ConfigurePresentationGpu,
+    SetViewCpuFrames,
     Shutdown,
 };
 
@@ -126,8 +157,20 @@ struct Command {
     solene_popup_id popup_id { 0 };
     solene_dialog_id dialog_id { 0 };
     solene_clipboard_read_id clipboard_read_id { 0 };
+    solene_permission_id permission_id { 0 };
+    solene_auth_id auth_id { 0 };
+    solene_file_picker_id file_picker_id { 0 };
+    solene_download_path_id download_path_id { 0 };
+    uint64_t download_id { 0 };
+    uint32_t offset { 0 };
+    uint32_t limit { 0 };
+    uint32_t render_node_major { 0 };
+    uint32_t render_node_minor { 0 };
+    std::vector<uint64_t> presentation_modifiers;
     solene_view_id opener { 0 };
     std::string text;
+    std::string text2;
+    std::vector<std::string> paths;
     uint32_t viewport_width { 0 };
     uint32_t viewport_height { 0 };
     float scale { 1.0f };
@@ -177,10 +220,16 @@ public:
     void activate_after_popup_accept();
     void detach_handlers();
     void emit_current_frame();
+    void release_backing_store_now(i32 bitmap_id);
 
     // Input hooks implemented in input.cpp.
     void install_input_callbacks();
     void detach_input_callbacks();
+
+    // Phase 3 feature callbacks implemented in the feature files.
+    void did_request_context_menu(WebView::ContextMenuRequest request) override;
+    void did_visit_page(URL::URL const& url, Optional<String> const& title, WebView::HistoryVisitTransition transition) override;
+    void did_change_visited_page_title(URL::URL const& url, String const& title) override;
 
     // Everyday-basics hooks implemented in basics.cpp.
     void request_alert(Utf16String const& message);
@@ -262,6 +311,40 @@ private:
     Optional<std::string> m_suppressed_clipboard_text;
 };
 
+struct PendingPermissionPrompt {
+    solene_view_id view_id { 0 };
+    WebView::PermissionPromptRequest request;
+    WebView::PermissionPromptCallback callback;
+};
+
+struct PendingAuthentication {
+    solene_view_id view_id { 0 };
+    WebView::ViewImplementation::AuthenticationRequestId request_id { 0 };
+};
+
+struct GpuFrameInfo {
+    solene_view_id view_id { 0 };
+    Optional<i32> bitmap_id;
+};
+
+struct PendingFilePicker {
+    solene_view_id view_id { 0 };
+    bool allow_multiple { false };
+};
+
+class BridgeDownloadObserver final : public WebView::FileDownloaderObserver {
+public:
+    explicit BridgeDownloadObserver(BridgeEngine& engine);
+    virtual ~BridgeDownloadObserver() override;
+    void download_added(WebView::FileDownloader::Download const& download) override;
+    void download_updated(WebView::FileDownloader::Download const& download) override;
+    void download_removed(u64 id, WebView::IsPrivate is_private) override;
+    Badge<WebView::FileDownloaderObserver> badge();
+
+private:
+    BridgeEngine& m_engine;
+};
+
 class BridgeEngine {
 public:
     BridgeEngine(solene_bridge_options const& options, solene_event_callback callback, void* user_data);
@@ -316,6 +399,59 @@ public:
     void handle_answer_dialog(Command const& command);
     std::string const& clipboard_text() const { return m_clipboard_text; }
     void set_clipboard_text(std::string text);
+
+    // History and autocomplete (history.cpp / autocomplete.cpp).
+    void initialize_history();
+    void shutdown_history();
+    void record_history_visit(URL::URL const& url, Optional<String> const& title, WebView::HistoryVisitTransition transition);
+    void record_history_title(URL::URL const& url, String const& title);
+    void handle_history_list(Command const& command);
+    void handle_history_remove(Command const& command);
+    void handle_configure_search(Command const& command);
+    void handle_autocomplete_query(Command const& command);
+    void shutdown_autocomplete();
+    WebView::HistoryStore* history_store() { return m_history_store.ptr(); }
+
+    // Downloads, permissions, HTTP login and file pickers (downloads.cpp / permissions_auth_files.cpp).
+    NonnullRefPtr<Core::Promise<ByteString>> ask_user_for_download_path(ByteString const& file);
+    void initialize_downloads();
+    void shutdown_downloads();
+    void handle_download_url(Command const& command);
+    void handle_answer_download_path(Command const& command);
+    void handle_download_action(Command const& command);
+    void handle_sync_downloads(Command const& command);
+    void notify_download_added(WebView::FileDownloader::Download const& download);
+    void notify_download_updated(WebView::FileDownloader::Download const& download);
+    void notify_download_removed(u64 id, WebView::IsPrivate is_private);
+    void handle_request_permission(solene_view_id view_id, WebView::PermissionPromptRequest const& request, WebView::PermissionPromptCallback callback);
+    void handle_cancel_permission_prompts(solene_view_id view_id, ReadonlySpan<WebView::PermissionPromptRequest> requests);
+    void handle_answer_permission(Command const& command);
+    void handle_request_authentication(solene_view_id view_id, WebView::ViewImplementation::AuthenticationRequestId request_id, URL::URL const& url, WebView::ViewImplementation::NavigatesTopLevelTraversable navigates_top_level);
+    void handle_cancel_authentication(solene_view_id view_id, WebView::ViewImplementation::AuthenticationRequestId request_id);
+    void handle_answer_authentication(Command const& command);
+    void handle_request_file_picker(solene_view_id view_id, Web::HTML::FileFilter const& filters, Web::HTML::AllowMultipleFiles allow_multiple);
+    void handle_answer_file_picker(Command const& command);
+    void remove_pending_prompts_for_view(solene_view_id view_id);
+
+    // Find, zoom, context menus (find_zoom_context.cpp).
+    void emit_find_in_page_result(solene_view_id view_id, size_t current_match_index, Optional<size_t> const& total_match_count);
+    void handle_find_in_page(Command const& command);
+    void handle_find_next(Command const& command);
+    void handle_find_previous(Command const& command);
+    void handle_find_end(Command const& command);
+    void handle_zoom_in(Command const& command);
+    void handle_zoom_out(Command const& command);
+    void handle_zoom_reset(Command const& command);
+    void handle_context_menu_action(Command const& command);
+    void emit_context_menu_requested(solene_view_id view_id, WebView::ContextMenuRequest const& request);
+    // GPU presentation and dma-buf frames (frames.cpp).
+    bool gpu_frames_enabled() const { return m_gpu_enabled; }
+    Optional<Gfx::DrmRenderNode> presentation_render_node() const;
+    Vector<u64> presentation_drm_format_modifiers() const;
+    void handle_configure_presentation_gpu(Command const& command);
+    void handle_set_view_cpu_frames(Command const& command);
+    void emit_frame_ready_dmabuf(solene_view_id view_id, Gfx::LinuxDmaBufHandle const& dmabuf, Gfx::IntSize frame_size, Optional<i32> bitmap_id);
+    void defer_or_release_backing_store(BridgeView& view, i32 bitmap_id);
 
     String create_popup_view(BridgeView& opener, WebView::CanonicalTraversable& traversable,
         bool activate_tab, bool is_popup);
@@ -382,6 +518,38 @@ private:
     solene_frame_id m_next_frame_id { 1 };
     solene_dialog_id m_next_dialog_id { 1 };
     solene_clipboard_read_id m_next_clipboard_read_id { 1 };
+
+    // History and search suggestions.
+    RefPtr<Database::Database> m_history_database;
+    OwnPtr<WebView::HistoryStore> m_history_store;
+    bool m_history_initialized { false };
+    OwnPtr<WebView::AutocompleteService> m_autocomplete_service;
+    bool m_search_suggestions_enabled { false };
+    String m_search_engine_name;
+    RefPtr<Requests::Request> m_suggestions_request;
+    solene_request_id m_suggestions_request_id { 0 };
+
+    // Downloads.
+    std::unordered_map<solene_download_path_id, NonnullRefPtr<Core::Promise<ByteString>>> m_pending_download_paths;
+    solene_download_path_id m_next_download_path_id { 1 };
+    std::unique_ptr<BridgeDownloadObserver> m_download_observer;
+
+    // Permission, authentication and file picker prompts.
+    std::unordered_map<solene_permission_id, PendingPermissionPrompt> m_pending_permissions;
+    solene_permission_id m_next_permission_id { 1 };
+    std::unordered_map<solene_auth_id, PendingAuthentication> m_pending_auths;
+    solene_auth_id m_next_auth_id { 1 };
+    std::unordered_map<solene_file_picker_id, PendingFilePicker> m_pending_file_pickers;
+    solene_file_picker_id m_next_file_picker_id { 1 };
+
+    // GPU presentation and deferred backing store releases.
+    bool m_gpu_enabled { false };
+    bool m_has_render_node { false };
+    Gfx::DrmRenderNode m_render_node;
+    Vector<u64> m_presentation_modifiers;
+    std::unordered_map<solene_frame_id, GpuFrameInfo> m_frame_info;
+    std::unordered_map<solene_view_id, std::unordered_map<i32, int>> m_bitmap_frame_refs;
+    std::unordered_map<solene_view_id, std::unordered_set<i32>> m_deferred_bitmap_releases;
 };
 
 

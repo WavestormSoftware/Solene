@@ -12,8 +12,8 @@ use rune::{
     PointerEvent, TextEdit, Tx, Waker, WheelEvent,
 };
 use solene_core::{
-    AddressShows, AppearanceMode, BrowserState, Config, ConfigError, ConfigStore, LoadState,
-    ReloadResult, RequestId, SidebarSide, TabId, TabState, ViewId,
+    AddressShows, AppearanceMode, BookmarkStore, BrowserState, Config, ConfigError, ConfigStore,
+    LoadState, ReloadResult, RequestId, SessionStore, SidebarSide, TabId, TabState, ViewId,
 };
 use solene_engine::{
     BufferRecycler, CpuFrame, CreateViewOptions, Engine, EngineCommand, EngineError, EngineEvent,
@@ -39,9 +39,12 @@ mod actions;
 mod address;
 mod config;
 mod dialogs;
+mod downloads;
+mod find_zoom;
 mod frames;
 mod input;
 mod scenes;
+mod session;
 mod tabs;
 
 #[cfg(test)]
@@ -51,9 +54,12 @@ pub(crate) use actions::*;
 pub(crate) use address::*;
 pub(crate) use config::*;
 pub(crate) use dialogs::*;
+pub(crate) use downloads::*;
+pub(crate) use find_zoom::*;
 pub(crate) use frames::*;
 pub(crate) use input::*;
 pub(crate) use scenes::*;
+pub(crate) use session::*;
 pub(crate) use tabs::*;
 
 #[cfg(test)]
@@ -147,7 +153,7 @@ pub(crate) struct State {
     pub address_focused: bool,
     pub suggestions_open: bool,
     pub selected_suggestion: usize,
-    pub bookmarks: BTreeSet<String>,
+    pub bookmarks: BookmarkStore,
     pub menu: Option<MenuKind>,
     pub hovered_tab: Option<TabId>,
     pub sidebar_width_override: Option<f32>,
@@ -184,6 +190,12 @@ pub(crate) struct State {
     clipboard_primed: bool,
     pub(crate) popup_allowlist: HashSet<String>,
     pub(crate) user_action_at: HashMap<TabId, std::time::Instant>,
+    pub(crate) private_window: bool,
+    pub(crate) session: SessionUi,
+    pub(crate) downloads: DownloadsState,
+    pub(crate) find_zoom: FindZoomState,
+    pub(crate) frame_callbacks: Arc<FrameCallbackQueue>,
+    pub(crate) gpu: GpuDiagnostics,
     shutdown_requested: bool,
     engine_drain_pending: bool,
 }
@@ -192,6 +204,9 @@ pub(crate) fn setup_state(s: &mut State, waker: Waker) {
     let wake: Waker = waker.clone();
     s.install_render_waker(waker);
     s.engine.set_wake_callback(Some(Box::new(move || wake())));
+    // Apply the configured search engine and the opt-in suggestions setting
+    // once the real app starts; tests using Runtime directly do not send it.
+    let _ = s.sync_search_engine();
 }
 
 pub(crate) fn poll_state(s: &mut State, t: f64, tx: &mut Tx) -> bool {
@@ -199,7 +214,9 @@ pub(crate) fn poll_state(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.clipboard_primed = true;
         s.sync_clipboard_from_system(tx);
     }
-    let mut changed = s.drain_engine();
+    let mut changed = s.sync_presentation_gpu();
+    changed |= s.drain_frame_callbacks();
+    changed |= s.drain_engine();
     if std::mem::take(&mut s.engine_drain_pending) {
         // More engine events are queued; yield to input/rendering and poll again.
         tx.wake_after(Duration::ZERO);
@@ -219,7 +236,16 @@ pub(crate) fn app_clipboard_change_hook(s: &mut State, tx: &mut Tx) {
 }
 
 impl State {
+    #[cfg(test)]
     pub(crate) fn new(engine: Box<dyn Engine>, config_store: ConfigStore) -> Self {
+        Self::new_with_data_dir(engine, config_store, None)
+    }
+
+    pub(crate) fn new_with_data_dir(
+        engine: Box<dyn Engine>,
+        config_store: ConfigStore,
+        data_dir: Option<std::path::PathBuf>,
+    ) -> Self {
         let config = config_store.config().clone();
         let config_error = config_store.last_error().cloned();
         let applied_appearance = (
@@ -246,7 +272,10 @@ impl State {
             address_focused: false,
             suggestions_open: false,
             selected_suggestion: 0,
-            bookmarks: BTreeSet::new(),
+            bookmarks: data_dir
+                .as_ref()
+                .map(|dir| BookmarkStore::new(dir.join("bookmarks.toml")))
+                .unwrap_or_else(BookmarkStore::in_memory),
             menu: None,
             hovered_tab: None,
             sidebar_width_override: None,
@@ -280,11 +309,30 @@ impl State {
             clipboard_primed: false,
             popup_allowlist: HashSet::new(),
             user_action_at: HashMap::new(),
+            private_window: false,
+            session: SessionUi::new(
+                data_dir
+                    .as_ref()
+                    .map(|dir| SessionStore::new(dir.join("session.toml")))
+                    .unwrap_or_else(SessionStore::in_memory),
+            ),
+            downloads: DownloadsState::default(),
+            find_zoom: FindZoomState::default(),
+            frame_callbacks: Arc::new(FrameCallbackQueue::default()),
+            gpu: GpuDiagnostics::default(),
             shutdown_requested: false,
             engine_drain_pending: false,
         };
+        state.restore_session_on_start();
         state.sync_address_text_now();
         state
+    }
+
+    pub(crate) fn set_private_window(&mut self, private: bool) {
+        self.private_window = private;
+        for tab in &mut self.browser.tabs {
+            tab.private = private;
+        }
     }
 
     #[cfg(test)]
@@ -496,6 +544,14 @@ impl State {
             EngineEvent::Reply { request_id, reply } => self.handle_reply(request_id, reply),
             EngineEvent::LoadStarted { view_id, url } => {
                 let prompts_changed = self.prune_view_prompts(view_id);
+                if self
+                    .find_zoom
+                    .context_menu
+                    .as_ref()
+                    .is_some_and(|menu| menu.view_id == view_id)
+                {
+                    self.find_zoom.context_menu = None;
+                }
                 let Some(tab_id) = self.tab_for_view(view_id) else {
                     return prompts_changed;
                 };
@@ -605,6 +661,15 @@ impl State {
             EngineEvent::Crashed { view_id, reason } => {
                 let pruned = self.prune_view_dialogs(view_id);
                 let prompts = self.prune_view_prompts(view_id);
+                if self
+                    .find_zoom
+                    .context_menu
+                    .as_ref()
+                    .is_some_and(|menu| menu.view_id == view_id)
+                {
+                    self.find_zoom.context_menu = None;
+                }
+                self.find_zoom.zoom_by_view.remove(&view_id);
                 self.view_ime.remove(&view_id);
                 self.view_cursors.remove(&view_id);
                 pruned | prompts | self.on_crashed(view_id, reason)
@@ -621,6 +686,16 @@ impl State {
                     self.page_pointer_view = None;
                 }
                 self.surfaces.remove(&view_id);
+                self.gpu.fallback_views.remove(&view_id);
+                self.find_zoom.zoom_by_view.remove(&view_id);
+                if self
+                    .find_zoom
+                    .context_menu
+                    .as_ref()
+                    .is_some_and(|menu| menu.view_id == view_id)
+                {
+                    self.find_zoom.context_menu = None;
+                }
                 self.view_visible.remove(&view_id);
                 self.view_focus.remove(&view_id);
                 self.view_viewports.remove(&view_id);
@@ -678,6 +753,40 @@ impl State {
             EngineEvent::ClipboardReadRequested { read_id, view_id } => {
                 self.on_clipboard_read_requested(read_id, view_id)
             }
+            EngineEvent::FindInPageResult {
+                view_id,
+                current_match,
+                total_matches,
+            } => self.on_find_in_page_result(view_id, current_match, total_matches),
+            EngineEvent::ZoomChanged { view_id, zoom } => self.on_zoom_changed(view_id, zoom),
+            EngineEvent::ContextMenuRequested(request) => self.on_context_menu_requested(request),
+            EngineEvent::PermissionRequested(request) => self.on_permission_requested(request),
+            EngineEvent::PermissionCancelled {
+                permission_id,
+                view_id,
+            } => self.on_permission_cancelled(permission_id, view_id),
+            EngineEvent::AuthenticationRequested(request) => {
+                self.on_authentication_requested(request)
+            }
+            EngineEvent::AuthenticationCancelled { auth_id, view_id } => {
+                self.on_authentication_cancelled(auth_id, view_id)
+            }
+            EngineEvent::FilePickerRequested(request) => self.on_file_picker_requested(request),
+            EngineEvent::DownloadPathRequested {
+                path_id,
+                suggested_path,
+            } => self.on_download_path_requested(path_id, suggested_path),
+            EngineEvent::DownloadChanged { change, download } => {
+                self.on_download_changed(change, download)
+            }
+            EngineEvent::HistoryListResult {
+                request_id,
+                entries,
+            } => self.on_history_list_result(request_id, entries),
+            EngineEvent::AutocompleteResults {
+                request_id,
+                entries,
+            } => self.on_autocomplete_results(request_id, entries),
             EngineEvent::ShutdownRequested => {
                 self.shutdown_requested = true;
                 true
@@ -894,6 +1003,8 @@ impl State {
 
     pub(crate) fn finish_poll(&mut self, t: f64, tx: &mut Tx) -> bool {
         let mut changed = self.sync_focus(tx);
+        changed |= self.sync_presentation_gpu();
+        changed |= self.drain_frame_callbacks();
         let visible = tx.window_visible();
         if visible != self.window_visible {
             self.on_window_visibility(visible);
@@ -931,6 +1042,7 @@ impl State {
             changed |= self.apply_config_reload(result);
             tx.wake_after(Duration::from_secs_f64(CONFIG_POLL_INTERVAL));
         }
+        changed |= self.session_tick(t);
         changed
     }
 

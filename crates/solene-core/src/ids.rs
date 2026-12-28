@@ -35,3 +35,7 @@ id_type!(RequestId);
 id_type!(FrameId);
 id_type!(ClipboardReadId);
 id_type!(WindowId);
+id_type!(PermissionId);
+id_type!(AuthId);
+id_type!(FilePickerId);
+id_type!(DownloadPathId);

@@ -2,10 +2,12 @@
 
 #include <AK/ByteString.h>
 #include <AK/LexicalPath.h>
+#include <AK/StringBuilder.h>
 #include <AK/Vector.h>
 #include <LibCore/Directory.h>
 #include <LibCore/ThreadEventQueue.h>
 #include <LibGfx/SystemTheme.h>
+#include <LibGfx/VulkanContext.h>
 #include <LibMain/Main.h>
 #include <LibURL/Parser.h>
 #include <LibWebView/Process.h>
@@ -168,7 +170,76 @@ static_assert(offsetof(solene_text_input_event, text) == 24);
 static_assert(sizeof(solene_clipboard_read_requested_event) == 16);
 static_assert(offsetof(solene_clipboard_read_requested_event, read_id) == 0);
 static_assert(offsetof(solene_clipboard_read_requested_event, view_id) == 8);
-static_assert(sizeof(solene_event) == 96);
+static_assert(sizeof(solene_find_in_page_event) == 24);
+static_assert(offsetof(solene_find_in_page_event, view_id) == 0);
+static_assert(offsetof(solene_find_in_page_event, current_match) == 8);
+static_assert(offsetof(solene_find_in_page_event, has_total) == 12);
+static_assert(offsetof(solene_find_in_page_event, total_matches) == 16);
+static_assert(offsetof(solene_find_in_page_event, reserved) == 20);
+static_assert(sizeof(solene_zoom_changed_event) == 16);
+static_assert(offsetof(solene_zoom_changed_event, view_id) == 0);
+static_assert(offsetof(solene_zoom_changed_event, zoom) == 8);
+static_assert(sizeof(solene_context_menu_requested_event) == 96);
+static_assert(offsetof(solene_context_menu_requested_event, view_id) == 0);
+static_assert(offsetof(solene_context_menu_requested_event, link_url) == 32);
+static_assert(offsetof(solene_context_menu_requested_event, page_url) == 48);
+static_assert(offsetof(solene_context_menu_requested_event, selected_text) == 64);
+static_assert(offsetof(solene_context_menu_requested_event, image_mime_type) == 80);
+static_assert(sizeof(solene_permission_requested_event) == 48);
+static_assert(offsetof(solene_permission_requested_event, permission_id) == 0);
+static_assert(offsetof(solene_permission_requested_event, view_id) == 8);
+static_assert(offsetof(solene_permission_requested_event, permission) == 16);
+static_assert(offsetof(solene_permission_requested_event, kind) == 20);
+static_assert(offsetof(solene_permission_requested_event, is_file) == 24);
+static_assert(offsetof(solene_permission_requested_event, show_os_hint) == 28);
+static_assert(offsetof(solene_permission_requested_event, origin) == 32);
+static_assert(sizeof(solene_permission_cancelled_event) == 16);
+static_assert(sizeof(solene_auth_requested_event) == 40);
+static_assert(offsetof(solene_auth_requested_event, auth_id) == 0);
+static_assert(offsetof(solene_auth_requested_event, view_id) == 8);
+static_assert(offsetof(solene_auth_requested_event, navigates_top_level) == 16);
+static_assert(offsetof(solene_auth_requested_event, url) == 24);
+static_assert(sizeof(solene_auth_cancelled_event) == 16);
+static_assert(sizeof(solene_file_picker_requested_event) == 40);
+static_assert(offsetof(solene_file_picker_requested_event, picker_id) == 0);
+static_assert(offsetof(solene_file_picker_requested_event, view_id) == 8);
+static_assert(offsetof(solene_file_picker_requested_event, allow_multiple) == 16);
+static_assert(offsetof(solene_file_picker_requested_event, accepted_types) == 24);
+static_assert(sizeof(solene_download_path_requested_event) == 24);
+static_assert(offsetof(solene_download_path_requested_event, path_id) == 0);
+static_assert(offsetof(solene_download_path_requested_event, suggested_path) == 8);
+static_assert(sizeof(solene_download_event) == 96);
+static_assert(offsetof(solene_download_event, download_id) == 0);
+static_assert(offsetof(solene_download_event, change) == 8);
+static_assert(offsetof(solene_download_event, status) == 12);
+static_assert(offsetof(solene_download_event, is_private) == 16);
+static_assert(offsetof(solene_download_event, can_resume) == 20);
+static_assert(offsetof(solene_download_event, can_retry) == 24);
+static_assert(offsetof(solene_download_event, waiting_to_retry) == 28);
+static_assert(offsetof(solene_download_event, downloaded_size) == 32);
+static_assert(offsetof(solene_download_event, total_size) == 40);
+static_assert(offsetof(solene_download_event, url) == 48);
+static_assert(offsetof(solene_download_event, destination) == 64);
+static_assert(offsetof(solene_download_event, error) == 80);
+static_assert(sizeof(solene_history_entry) == 48);
+static_assert(offsetof(solene_history_entry, url) == 0);
+static_assert(offsetof(solene_history_entry, title) == 16);
+static_assert(offsetof(solene_history_entry, visit_count) == 32);
+static_assert(offsetof(solene_history_entry, last_visited_unix) == 40);
+static_assert(sizeof(solene_history_list_event) == 24);
+static_assert(offsetof(solene_history_list_event, request_id) == 0);
+static_assert(offsetof(solene_history_list_event, entry_count) == 8);
+static_assert(offsetof(solene_history_list_event, entries) == 16);
+static_assert(sizeof(solene_autocomplete_entry) == 56);
+static_assert(offsetof(solene_autocomplete_entry, url) == 0);
+static_assert(offsetof(solene_autocomplete_entry, title) == 16);
+static_assert(offsetof(solene_autocomplete_entry, subtitle) == 32);
+static_assert(offsetof(solene_autocomplete_entry, source) == 48);
+static_assert(sizeof(solene_autocomplete_results_event) == 24);
+static_assert(offsetof(solene_autocomplete_results_event, request_id) == 0);
+static_assert(offsetof(solene_autocomplete_results_event, entry_count) == 8);
+static_assert(offsetof(solene_autocomplete_results_event, entries) == 16);
+static_assert(sizeof(solene_event) == 104);
 static_assert(offsetof(solene_event, type) == 0);
 static_assert(offsetof(solene_event, u) == 8);
 static_assert(sizeof(solene_bridge_options) == 48);
@@ -188,11 +259,71 @@ class BridgeApplication final : public WebView::Application {
     WEB_VIEW_APPLICATION(BridgeApplication)
 
 public:
-    BridgeApplication(Optional<ByteString> ladybird_binary_path, bool smoke_test, std::function<void()> on_signal)
+    BridgeApplication(Optional<ByteString> ladybird_binary_path, bool smoke_test, std::function<void()> on_signal, BridgeEngine* engine)
         : WebView::Application(std::move(ladybird_binary_path))
         , m_smoke_test(smoke_test)
         , m_on_signal(std::move(on_signal))
+        , m_engine(engine)
     {
+    }
+
+    virtual NonnullRefPtr<Core::Promise<ByteString>> ask_user_for_download_path(ByteString const& file) const override
+    {
+        if (m_engine)
+            return m_engine->ask_user_for_download_path(file);
+        return WebView::Application::ask_user_for_download_path(file);
+    }
+
+    virtual ErrorOr<LexicalPath> default_path_for_downloaded_file(ByteString const& file) const override
+    {
+        if (!m_smoke_test)
+            return WebView::Application::default_path_for_downloaded_file(file);
+        // Smoke tests run with headless_mode set, which bypasses the path
+        // prompt and saves into the default downloads directory. Keep those
+        // files inside a temporary directory instead of the user's Downloads.
+        auto directory = ByteString::formatted("/tmp/solene-bridge-smoke-{}-downloads", getpid());
+        auto created = Core::Directory::create(directory, Core::Directory::CreateDirectories::Yes);
+        if (created.is_error())
+            return created.release_error();
+        StringBuilder name;
+        for (size_t i = 0; i < file.length(); ++i) {
+            char ch = file.characters()[i];
+            name.append(ch == '/' || ch == '\\' || ch == 0 ? '_' : ch);
+        }
+        if (name.is_empty())
+            name.append("download"sv);
+        return LexicalPath::join(directory, name.to_byte_string());
+    }
+
+    virtual Optional<Gfx::GpuDeviceIdentity> platform_presentation_gpu_device() const override
+    {
+        if (m_smoke_test)
+            return {};
+        if (!m_probed_presentation_gpu) {
+            m_probed_presentation_gpu = true;
+            // Pick the same default discrete GPU the UI process presents on so the
+            // compositor allocates dma-buf backing stores that Rune can import.
+            auto context_or_error = Gfx::create_vulkan_context();
+            if (!context_or_error.is_error()) {
+                auto context = context_or_error.release_value();
+                m_presentation_gpu_identity = context.device_identity;
+            }
+        }
+        return m_presentation_gpu_identity;
+    }
+
+    virtual Optional<Gfx::DrmRenderNode> platform_presentation_render_node() const override
+    {
+        if (m_engine)
+            return m_engine->presentation_render_node();
+        return {};
+    }
+
+    virtual Vector<u64> platform_presentation_drm_format_modifiers() const override
+    {
+        if (m_engine)
+            return m_engine->presentation_drm_format_modifiers();
+        return {};
     }
 
 private:
@@ -205,6 +336,9 @@ private:
         if (m_on_signal)
             m_on_signal();
     }
+
+    mutable bool m_probed_presentation_gpu { false };
+    mutable Optional<Gfx::GpuDeviceIdentity> m_presentation_gpu_identity;
 
     virtual void create_platform_options(WebView::BrowserOptions& browser_options, WebView::RequestServerOptions&, WebView::WebContentOptions& web_content_options) override
     {
@@ -235,6 +369,7 @@ private:
 
     bool m_smoke_test { false };
     std::function<void()> m_on_signal;
+    BridgeEngine* m_engine { nullptr };
 };
 
 
@@ -590,7 +725,7 @@ void BridgeEngine::run()
         auto app_or_error = BridgeApplication::create(app_arguments, Optional<ByteString> { app_directory }, smoke_test,
             std::function<void()> { [this] {
                 emit_shutdown_requested();
-            } });
+            } }, this);
         if (app_or_error.is_error()) {
             warnln("solene-bridge: failed to initialize LibWebView: {}", app_or_error.error());
         } else {
@@ -621,6 +756,8 @@ void BridgeEngine::run()
                 } else {
                     m_theme = theme_or_error.release_value();
                     WebView::Application::the().set_browser_system_theme(m_theme);
+                    initialize_history();
+                    initialize_downloads();
 
                     m_wake_notifier = Core::Notifier::construct(m_wake_read_fd, Core::Notifier::Type::Read);
                     m_wake_notifier->on_activation = [this] {
@@ -640,6 +777,9 @@ void BridgeEngine::run()
 
                     m_tearing_down = true;
                     destroy_all_views(true);
+                    shutdown_downloads();
+                    shutdown_history();
+                    shutdown_autocomplete();
                     helper_pids = collect_helper_pids();
                     if (m_wake_notifier) {
                         m_wake_notifier->on_activation = nullptr;

@@ -61,6 +61,7 @@ impl State {
                     self.last_address_sig = None;
                     self.refresh_address_if_idle();
                 }
+                let _ = self.sync_search_engine();
                 true
             }
             ReloadResult::Failed(error) => {

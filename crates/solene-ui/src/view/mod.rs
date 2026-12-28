@@ -1,6 +1,12 @@
 //! Root view composition.
 
 mod basics;
+mod context_menu;
+mod diagnostics;
+pub(crate) use context_menu::menu_item_keys;
+mod downloads;
+mod find;
+mod history;
 mod menus;
 mod page;
 mod prompts;
@@ -52,6 +58,12 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
     } else {
         root = root.child(page::page_area(s, &t, cx));
+    }
+    if let Some(find_bar) = find::find_bar(s, &t, cx, win_w) {
+        root = root.child(find_bar);
+    }
+    if let Some(menu) = context_menu::overlay(s, &t, cx) {
+        root = root.child(menu);
     }
     if let Some(notice) = prompts::notices(s, &t, cx) {
         root = root.child(notice);

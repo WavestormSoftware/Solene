@@ -185,7 +185,7 @@ impl Engine for RealEngine {
     fn capabilities(&self) -> EngineCapabilities {
         EngineCapabilities {
             cpu_frames: true,
-            dmabuf_frames: false,
+            dmabuf_frames: true,
             popups: true,
             crash_events: true,
         }

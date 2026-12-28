@@ -318,6 +318,33 @@ fn profile_menu(s: &State, t: &ThemeTokens, mut panel: El) -> El {
             move |s, tx| run_menu_action(s, tx, action),
         );
     }
+    panel = panel.child(separator(t));
+    panel = menu_item(
+        s,
+        t,
+        panel,
+        MenuItem::new(
+            "profile-item-import-bookmarks",
+            action_label("bookmarks.import"),
+            None,
+            None,
+            true,
+        ),
+        |s, tx| run_menu_action(s, tx, "bookmarks.import"),
+    );
+    panel = menu_item(
+        s,
+        t,
+        panel,
+        MenuItem::new(
+            "menu-item-open-other-browser",
+            action_label("page.open_in_other_browser"),
+            None,
+            None,
+            true,
+        ),
+        |s, tx| run_menu_action(s, tx, "page.open_in_other_browser"),
+    );
     panel
 }
 

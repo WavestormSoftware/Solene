@@ -63,8 +63,13 @@ pub(crate) fn toolbar_metrics(
         .filter(|name| recognized_toolbar_item(name))
         .count();
     let window_buttons = if cx.is_full_screen() { 0 } else { 3 };
+    let zoom_extra = if s.active_zoom_percent().is_some() {
+        46.0
+    } else {
+        0.0
+    };
     let right_count = right_config + s.extensions.len() + window_buttons;
-    let side_slot = group_width(left_count).max(group_width(right_count));
+    let side_slot = group_width(left_count).max(group_width(right_count) + zoom_extra);
     let available = (win_w - pad_l - pad_r - 2.0 * side_slot - 16.0).max(120.0);
     let address_w = match s.config.toolbar.address_bar {
         AddressBarLayout::Centered => (win_w * 0.5).min(available).max(120.0),
@@ -88,6 +93,9 @@ pub(crate) fn toolbar(s: &State, t: &ThemeTokens, cx: &mut Cx<State>, win_w: f32
     }
 
     let mut right_buttons = Vec::new();
+    if let Some(percent) = s.active_zoom_percent() {
+        right_buttons.push(zoom_indicator(s, t, percent));
+    }
     for extension in &s.extensions {
         let key = format!("tb-ext-{extension}");
         let focused = s.focused_key.as_deref() == Some(key.as_str());
@@ -279,6 +287,28 @@ fn menu_button(
         .controls(format!("menu-{}", key.trim_start_matches("tb-")))
 }
 
+fn zoom_indicator(s: &State, t: &ThemeTokens, percent: u32) -> El {
+    let key = "zoom-indicator";
+    let focused = s.focused_key.as_deref() == Some(key);
+    let button = row()
+        .key(key)
+        .role("button")
+        .label(format!("Zoom {percent}%"))
+        .description("Zoom for this site. Click to reset.")
+        .h(24.0)
+        .px(7.0)
+        .center_y()
+        .radius(t.radius_button)
+        .fill(t.control_hover)
+        .hover(t.control_pressed)
+        .press(t.divider)
+        .focusable(true)
+        .press_on_return()
+        .on_press(|s: &mut State, _tx: &mut Tx| s.zoom_reset())
+        .child(ui_text(format!("{percent}%"), t, 11.0, 600.0, t.text_secondary).a11y_hidden());
+    focus_border(button, t, focused, None)
+}
+
 fn window_minimize_button(s: &State, t: &ThemeTokens) -> El {
     let key = "tb-minimize";
     let focused = s.focused_key.as_deref() == Some(key);
@@ -337,7 +367,7 @@ fn address_bar(s: &State, t: &ThemeTokens, cx: &mut Cx<State>, width: f32) -> El
     .expanded(s.menu == Some(MenuKind::SiteControls));
 
     let selected = s.selected_suggestion;
-    let suggestion_count = s.suggestions().len();
+    let suggestion_count = s.suggestions_combined().len();
     let active_descendant = if s.suggestions_open && suggestion_count > 0 {
         Some(format!(
             "suggestion-{}",
@@ -370,15 +400,13 @@ fn address_bar(s: &State, t: &ThemeTokens, cx: &mut Cx<State>, width: f32) -> El
         )
         .on_edit(|s: &mut State| &mut s.address_edit)
         .on_input_change(|s: &mut State, _tx: &mut Tx| {
-            s.suggestions_open = true;
-            s.selected_suggestion = 0;
-            s.menu = None;
+            s.on_address_typed();
         })
         .on_input_key(|s: &mut State, ev: &KeyEvent, _tx: &mut Tx| match ev.key {
             Key::Down => s.move_suggestion(1),
             Key::Up => s.move_suggestion(-1),
             Key::Escape if s.suggestions_open => {
-                s.suggestions_open = false;
+                s.close_suggestions();
                 true
             }
             _ => false,
@@ -439,7 +467,7 @@ fn address_bar(s: &State, t: &ThemeTokens, cx: &mut Cx<State>, width: f32) -> El
 
 pub(crate) fn suggestions_panel(s: &State, t: &ThemeTokens, cx: &mut Cx<State>, win_w: f32) -> El {
     let metrics = toolbar_metrics(s, t, cx, win_w);
-    let list = s.suggestions();
+    let list = s.suggestions_combined();
     if list.is_empty() {
         return el().key("suggestions-empty");
     }

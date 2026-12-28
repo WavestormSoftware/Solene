@@ -24,6 +24,11 @@ impl State {
     pub(crate) fn new_tab(&mut self) {
         self.release_page_input();
         let id = self.browser.new_tab("", "New Tab");
+        if self.private_window
+            && let Some(tab) = self.browser.tab_mut(id)
+        {
+            tab.private = true;
+        }
         self.browser.select_tab(id);
         self.menu = None;
         self.suggestions_open = false;
@@ -40,6 +45,43 @@ impl State {
             self.suggestions_open = false;
             self.hovered_tab = None;
             self.sync_address_after_tab_switch();
+            if let Some(url) = self.session.lazy_tabs.remove(&id) {
+                let title = self
+                    .browser
+                    .tab(id)
+                    .map(|tab| tab.title.clone())
+                    .unwrap_or_default();
+                self.navigate_tab(id, url);
+                if let Some(tab) = self.browser.tab_mut(id)
+                    && !title.trim().is_empty()
+                    && title != "New Tab"
+                {
+                    tab.title = title;
+                }
+            }
+            let internal_refresh = self.browser.active_tab().and_then(|tab| {
+                let url = tab.url.clone();
+                if url.starts_with("solene://history") {
+                    if self.session.history_pending.is_none() {
+                        Some(url)
+                    } else {
+                        None
+                    }
+                } else if url.starts_with("solene://downloads") {
+                    Some(url)
+                } else {
+                    None
+                }
+            });
+            if let Some(url) = internal_refresh {
+                if url.starts_with("solene://downloads") {
+                    self.downloads.open = true;
+                    let request_id = self.next_request();
+                    self.send_untracked(EngineCommand::SyncDownloads { request_id });
+                } else {
+                    self.request_history_list();
+                }
+            }
             self.sync_view_state();
         }
     }
@@ -49,6 +91,21 @@ impl State {
         self.user_action_at.remove(&id);
         self.prune_tab_prompts(id);
         self.pending_creates.remove(&id);
+        self.session.lazy_tabs.remove(&id);
+        if !self.private_window
+            && let Some(tab) = self.browser.tab(id)
+            && !tab.private
+            && !tab.url.trim().is_empty()
+        {
+            self.session.closed_tabs.push_back(ClosedTab {
+                url: tab.url.clone(),
+                title: tab.title.clone(),
+                pinned: tab.pinned,
+            });
+            while self.session.closed_tabs.len() > MAX_CLOSED_TABS {
+                self.session.closed_tabs.pop_front();
+            }
+        }
         if self.browser.active_tab_id() == Some(id) {
             self.release_page_input();
         }
@@ -125,6 +182,9 @@ impl State {
     }
 
     pub(crate) fn toggle_bookmark_active(&mut self) {
+        if self.private_window {
+            return;
+        }
         let Some(tab) = self.browser.active_tab() else {
             return;
         };
@@ -132,9 +192,8 @@ impl State {
             return;
         }
         let url = tab.url.clone();
-        if !self.bookmarks.remove(&url) {
-            self.bookmarks.insert(url);
-        }
+        let title = tab.title.clone();
+        let _ = self.bookmarks.toggle(url, title);
     }
 
     pub(crate) fn sidebar_drag_start(&mut self) {
@@ -180,8 +239,53 @@ impl State {
         if !self.browser.begin_navigation(tab_id, url.clone()) {
             return;
         }
+        self.session.lazy_tabs.remove(&tab_id);
         if url.eq_ignore_ascii_case(TabState::NEW_TAB_URL) {
             self.refresh_address_if_idle();
+            return;
+        }
+        if let Some(title) = internal_page_title(&url) {
+            let old_view = self.browser.tab(tab_id).and_then(|tab| tab.view);
+            if let Some(view_id) = old_view {
+                if self.browser.active_tab_id() == Some(tab_id) {
+                    self.release_page_input();
+                }
+                self.user_action_at.remove(&tab_id);
+                self.pending_creates.remove(&tab_id);
+                self.prune_tab_prompts(tab_id);
+                self.prune_view_dialogs(view_id);
+                if self.page_pointer_view == Some(view_id) {
+                    self.page_buttons = MouseButtons::default();
+                    self.page_pointer_view = None;
+                }
+                let request_id = self.next_request();
+                self.send_tracked(
+                    request_id,
+                    tab_id,
+                    PendingKind::CloseView,
+                    EngineCommand::CloseView {
+                        request_id,
+                        view_id,
+                    },
+                );
+                self.surfaces.remove(&view_id);
+                self.view_visible.remove(&view_id);
+                self.view_focus.remove(&view_id);
+                self.view_viewports.remove(&view_id);
+                self.view_cursors.remove(&view_id);
+                self.view_ime.remove(&view_id);
+                self.held_page_keys.retain(|key| key.view_id != view_id);
+                self.browser.set_view(tab_id, None);
+            }
+            if let Some(tab) = self.browser.tab_mut(tab_id) {
+                tab.title = title.to_string();
+                tab.navigation.load = LoadState::Loaded;
+            }
+            self.sync_view_state();
+            self.refresh_address_if_idle();
+            if self.browser.active_tab_id() == Some(tab_id) {
+                self.prepare_internal_page(&url);
+            }
             return;
         }
         let title = fallback_title(&url);
@@ -353,5 +457,17 @@ impl State {
     #[allow(dead_code)]
     pub(crate) fn toggle_site_menu(&mut self, tx: &mut Tx) {
         self.toggle_menu(MenuKind::SiteControls, Some(tx));
+    }
+}
+
+pub(crate) fn internal_page_title(url: &str) -> Option<&'static str> {
+    let path = url.strip_prefix("solene://")?;
+    let page = path.split(['/', '?', '#']).next().unwrap_or("");
+    match page.to_ascii_lowercase().as_str() {
+        "history" => Some("History"),
+        "bookmarks" => Some("Bookmarks"),
+        "downloads" => Some("Downloads"),
+        "diagnostics" => Some("Diagnostics"),
+        _ => None,
     }
 }

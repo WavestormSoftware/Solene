@@ -8,7 +8,7 @@ use solene_core::{RequestId, ViewId};
 use std::ffi::{c_char, c_void};
 use std::ptr;
 
-pub(super) const BRIDGE_API_VERSION: u32 = 3;
+pub(super) const BRIDGE_API_VERSION: u32 = 5;
 
 pub(super) const SOLENE_STATUS_OK: i32 = 0;
 pub(super) const SOLENE_STATUS_NOT_RUNNING: i32 = 1;
@@ -36,8 +36,21 @@ pub(super) const SOLENE_EVENT_CLIPBOARD_CHANGED: i32 = 15;
 pub(super) const SOLENE_EVENT_DIALOG_REQUESTED: i32 = 16;
 pub(super) const SOLENE_EVENT_SHUTDOWN_REQUESTED: i32 = 17;
 pub(super) const SOLENE_EVENT_CLIPBOARD_READ_REQUESTED: i32 = 18;
+pub(super) const SOLENE_EVENT_FIND_IN_PAGE: i32 = 19;
+pub(super) const SOLENE_EVENT_ZOOM_CHANGED: i32 = 20;
+pub(super) const SOLENE_EVENT_CONTEXT_MENU_REQUESTED: i32 = 21;
+pub(super) const SOLENE_EVENT_PERMISSION_REQUESTED: i32 = 22;
+pub(super) const SOLENE_EVENT_PERMISSION_CANCELLED: i32 = 23;
+pub(super) const SOLENE_EVENT_AUTH_REQUESTED: i32 = 24;
+pub(super) const SOLENE_EVENT_AUTH_CANCELLED: i32 = 25;
+pub(super) const SOLENE_EVENT_FILE_PICKER_REQUESTED: i32 = 26;
+pub(super) const SOLENE_EVENT_DOWNLOAD_PATH_REQUESTED: i32 = 27;
+pub(super) const SOLENE_EVENT_DOWNLOAD_CHANGED: i32 = 28;
+pub(super) const SOLENE_EVENT_HISTORY_LIST: i32 = 29;
+pub(super) const SOLENE_EVENT_AUTOCOMPLETE_RESULTS: i32 = 30;
 
 pub(super) const SOLENE_FRAME_KIND_CPU: i32 = 1;
+pub(super) const SOLENE_FRAME_KIND_DMABUF: i32 = 2;
 pub(super) const SOLENE_PIXEL_FORMAT_BGRA8888_PREMULTIPLIED: i32 = 1;
 pub(super) const SOLENE_PIXEL_FORMAT_RGBA8888_PREMULTIPLIED: i32 = 2;
 pub(super) const SOLENE_PIXEL_FORMAT_BGRX8888: i32 = 3;
@@ -288,6 +301,146 @@ pub(super) struct SoleneTextInputEvent {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(super) struct SoleneFindInPageEvent {
+    pub(super) view_id: u64,
+    pub(super) current_match: u32,
+    pub(super) has_total: i32,
+    pub(super) total_matches: u32,
+    pub(super) reserved: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneZoomChangedEvent {
+    pub(super) view_id: u64,
+    pub(super) zoom: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneContextMenuRequestedEvent {
+    pub(super) view_id: u64,
+    pub(super) kind: i32,
+    pub(super) is_editable: i32,
+    pub(super) x: i32,
+    pub(super) y: i32,
+    pub(super) image_can_be_copied: i32,
+    pub(super) has_media: i32,
+    pub(super) link_url: SoleneStr,
+    pub(super) page_url: SoleneStr,
+    pub(super) selected_text: SoleneStr,
+    pub(super) image_mime_type: SoleneStr,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SolenePermissionRequestedEvent {
+    pub(super) permission_id: u64,
+    pub(super) view_id: u64,
+    pub(super) permission: i32,
+    pub(super) kind: i32,
+    pub(super) is_file: i32,
+    pub(super) show_os_hint: i32,
+    pub(super) origin: SoleneStr,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SolenePermissionCancelledEvent {
+    pub(super) permission_id: u64,
+    pub(super) view_id: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneAuthRequestedEvent {
+    pub(super) auth_id: u64,
+    pub(super) view_id: u64,
+    pub(super) navigates_top_level: i32,
+    pub(super) reserved: i32,
+    pub(super) url: SoleneStr,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneAuthCancelledEvent {
+    pub(super) auth_id: u64,
+    pub(super) view_id: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneFilePickerRequestedEvent {
+    pub(super) picker_id: u64,
+    pub(super) view_id: u64,
+    pub(super) allow_multiple: i32,
+    pub(super) reserved: i32,
+    pub(super) accepted_types: SoleneStr,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneDownloadPathRequestedEvent {
+    pub(super) path_id: u64,
+    pub(super) suggested_path: SoleneStr,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneDownloadEvent {
+    pub(super) download_id: u64,
+    pub(super) change: i32,
+    pub(super) status: i32,
+    pub(super) is_private: i32,
+    pub(super) can_resume: i32,
+    pub(super) can_retry: i32,
+    pub(super) waiting_to_retry: i32,
+    pub(super) downloaded_size: u64,
+    pub(super) total_size: u64,
+    pub(super) url: SoleneStr,
+    pub(super) destination: SoleneStr,
+    pub(super) error: SoleneStr,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneHistoryEntry {
+    pub(super) url: SoleneStr,
+    pub(super) title: SoleneStr,
+    pub(super) visit_count: i64,
+    pub(super) last_visited_unix: i64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneHistoryListEvent {
+    pub(super) request_id: u64,
+    pub(super) entry_count: u32,
+    pub(super) reserved: u32,
+    pub(super) entries: *const SoleneHistoryEntry,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneAutocompleteEntry {
+    pub(super) url: SoleneStr,
+    pub(super) title: SoleneStr,
+    pub(super) subtitle: SoleneStr,
+    pub(super) source: i32,
+    pub(super) reserved: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneAutocompleteResultsEvent {
+    pub(super) request_id: u64,
+    pub(super) entry_count: u32,
+    pub(super) reserved: u32,
+    pub(super) entries: *const SoleneAutocompleteEntry,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(super) union SoleneEventData {
     pub(super) reply: SoleneReplyEvent,
     pub(super) load_started: SoleneViewUrlEvent,
@@ -306,6 +459,18 @@ pub(super) union SoleneEventData {
     pub(super) clipboard_changed: SoleneClipboardChangedEvent,
     pub(super) dialog_requested: SoleneDialogRequestedEvent,
     pub(super) clipboard_read_requested: SoleneClipboardReadRequestedEvent,
+    pub(super) find_in_page: SoleneFindInPageEvent,
+    pub(super) zoom_changed: SoleneZoomChangedEvent,
+    pub(super) context_menu_requested: SoleneContextMenuRequestedEvent,
+    pub(super) permission_requested: SolenePermissionRequestedEvent,
+    pub(super) permission_cancelled: SolenePermissionCancelledEvent,
+    pub(super) auth_requested: SoleneAuthRequestedEvent,
+    pub(super) auth_cancelled: SoleneAuthCancelledEvent,
+    pub(super) file_picker_requested: SoleneFilePickerRequestedEvent,
+    pub(super) download_path_requested: SoleneDownloadPathRequestedEvent,
+    pub(super) download_changed: SoleneDownloadEvent,
+    pub(super) history_list: SoleneHistoryListEvent,
+    pub(super) autocomplete_results: SoleneAutocompleteResultsEvent,
 }
 
 #[repr(C)]
@@ -316,7 +481,7 @@ pub(super) struct SoleneEvent {
 
 pub(super) type SoleneEventCallback = Option<unsafe extern "C" fn(*mut c_void, *const SoleneEvent)>;
 
-// SAFETY: These declarations mirror bridge/include/solene_bridge.h (API v3) exactly in names,
+// SAFETY: These declarations mirror bridge/include/solene_bridge.h (API v5) exactly in names,
 // calling convention, and types. Every call site in this module upholds the header's pointer,
 // lifetime, and handle-ownership rules. `bridge_event_callback` catches unwinding panics so
 // no panic crosses the C ABI boundary.
@@ -456,6 +621,129 @@ unsafe extern "C" {
         request_id: u64,
         read_id: u64,
         accept: i32,
+    ) -> i32;
+    pub(super) fn solene_bridge_find_in_page(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+        query: SoleneStr,
+    ) -> i32;
+    pub(super) fn solene_bridge_find_next_match(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+    ) -> i32;
+    pub(super) fn solene_bridge_find_previous_match(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+    ) -> i32;
+    pub(super) fn solene_bridge_find_end(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+    ) -> i32;
+    pub(super) fn solene_bridge_zoom_in(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+    ) -> i32;
+    pub(super) fn solene_bridge_zoom_out(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+    ) -> i32;
+    pub(super) fn solene_bridge_zoom_reset(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+    ) -> i32;
+    pub(super) fn solene_bridge_context_menu_action(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+        action: i32,
+    ) -> i32;
+    pub(super) fn solene_bridge_download_url(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+        url: SoleneStr,
+        prompt_for_path: i32,
+    ) -> i32;
+    pub(super) fn solene_bridge_answer_permission(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        permission_id: u64,
+        outcome: i32,
+    ) -> i32;
+    pub(super) fn solene_bridge_answer_authentication(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        auth_id: u64,
+        accept: i32,
+        username: SoleneStr,
+        password: SoleneStr,
+    ) -> i32;
+    pub(super) fn solene_bridge_answer_file_picker(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        picker_id: u64,
+        paths: *const SoleneStr,
+        path_count: u32,
+    ) -> i32;
+    pub(super) fn solene_bridge_answer_download_path(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        path_id: u64,
+        accept: i32,
+        path: SoleneStr,
+    ) -> i32;
+    pub(super) fn solene_bridge_download_action(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        download_id: u64,
+        action: i32,
+    ) -> i32;
+    pub(super) fn solene_bridge_sync_downloads(bridge: *mut SoleneBridge, request_id: u64) -> i32;
+    pub(super) fn solene_bridge_history_list(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        query: SoleneStr,
+        offset: u32,
+        limit: u32,
+    ) -> i32;
+    pub(super) fn solene_bridge_history_remove(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        url: SoleneStr,
+    ) -> i32;
+    pub(super) fn solene_bridge_configure_search(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        engine_name: SoleneStr,
+        suggestions_enabled: i32,
+    ) -> i32;
+    pub(super) fn solene_bridge_autocomplete_query(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        query: SoleneStr,
+        limit: u32,
+    ) -> i32;
+    pub(super) fn solene_bridge_configure_presentation_gpu(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        render_node_major: u32,
+        render_node_minor: u32,
+        modifiers: *const u64,
+        modifier_count: u32,
+        enable: i32,
+    ) -> i32;
+    pub(super) fn solene_bridge_set_view_cpu_frames(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+        use_cpu: i32,
     ) -> i32;
 }
 

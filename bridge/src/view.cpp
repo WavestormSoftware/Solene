@@ -30,9 +30,9 @@ ErrorOr<void> BridgeView::initialize(Web::HTML::VisibilityState visibility_state
 {
     m_visible = (visibility_state == Web::HTML::VisibilityState::Visible);
     TRY(initialize_tab(visibility_state, traversable));
-    // CPU frames keep the fallback path independent of GPU presentation and let the bridge copy
-    // the displayed backing store synchronously.
-    set_presents_from_cpu_memory(true);
+    // GPU frames are enabled only after the host supplies matching Rune GPU
+    // information; otherwise CPU frames are the safe default.
+    set_presents_from_cpu_memory(!m_engine.gpu_frames_enabled());
     return {};
 }
 
@@ -97,6 +97,7 @@ void BridgeView::install_callbacks()
         // before the host prunes its own copy on the crash event.
         m_engine.remove_pending_dialogs_for_view(m_bridge_id);
         m_engine.cancel_clipboard_reads_for_view(m_bridge_id);
+        m_engine.remove_pending_prompts_for_view(m_bridge_id);
         m_suppressed_dialogs.clear();
         m_suppressed_clipboard_text.clear();
         m_last_cursor.clear();
@@ -142,14 +143,26 @@ void BridgeView::install_callbacks()
     on_request_before_unload = [](String const&, Function<void(bool)> on_complete) {
         on_complete(true);
     };
-    on_request_authentication = [this](AuthenticationRequestId request_id, URL::URL const&, NavigatesTopLevelTraversable) {
-        authentication_closed(request_id, {});
+    on_request_authentication = [this](AuthenticationRequestId request_id, URL::URL const& url, NavigatesTopLevelTraversable navigates_top_level) {
+        m_engine.handle_request_authentication(m_bridge_id, request_id, url, navigates_top_level);
+    };
+    on_cancel_authentication_request = [this](AuthenticationRequestId request_id) {
+        m_engine.handle_cancel_authentication(m_bridge_id, request_id);
     };
     on_request_external_url_confirmation = [](URL::URL const&, URL::Origin const&, WebView::ExternalURLHandler const&, Function<void(bool)> on_complete) {
         on_complete(false);
     };
-    on_request_permission = [](WebView::PermissionPromptRequest const&, WebView::PermissionPromptCallback on_outcome) {
-        on_outcome(Web::Permissions::PromptOutcome::Dismissed);
+    on_request_permission = [this](WebView::PermissionPromptRequest const& request, WebView::PermissionPromptCallback on_outcome) {
+        m_engine.handle_request_permission(m_bridge_id, request, std::move(on_outcome));
+    };
+    on_cancel_permission_prompts = [this](ReadonlySpan<WebView::PermissionPromptRequest> requests) {
+        m_engine.handle_cancel_permission_prompts(m_bridge_id, requests);
+    };
+    on_request_file_picker = [this](Web::HTML::FileFilter const& filters, Web::HTML::AllowMultipleFiles allow_multiple) {
+        m_engine.handle_request_file_picker(m_bridge_id, filters, allow_multiple);
+    };
+    on_find_in_page = [this](size_t current_match_index, Optional<size_t> const& total_match_count) {
+        m_engine.emit_find_in_page_result(m_bridge_id, current_match_index, total_match_count);
     };
     // Every page clipboard read waits for an explicit host answer. Suppressed
     // popups and detached views are denied immediately.
@@ -202,6 +215,8 @@ void BridgeView::detach_handlers()
     on_request_external_url_confirmation = nullptr;
     on_request_permission = nullptr;
     on_cancel_permission_prompts = nullptr;
+    on_request_file_picker = nullptr;
+    on_find_in_page = nullptr;
     on_request_paste_confirmation = nullptr;
     on_cancel_paste_confirmation = nullptr;
     on_resize_window = nullptr;

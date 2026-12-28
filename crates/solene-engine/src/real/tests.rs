@@ -161,7 +161,113 @@ fn c_abi_layout_matches_solene_bridge_h() {
     assert_eq!(offset_of!(SoleneTextInputEvent, reserved), 20);
     assert_eq!(offset_of!(SoleneTextInputEvent, text), 24);
 
-    assert_eq!(size_of::<SoleneEvent>(), 96);
+    assert_eq!(size_of::<SoleneFindInPageEvent>(), 24);
+    assert_eq!(offset_of!(SoleneFindInPageEvent, view_id), 0);
+    assert_eq!(offset_of!(SoleneFindInPageEvent, current_match), 8);
+    assert_eq!(offset_of!(SoleneFindInPageEvent, has_total), 12);
+    assert_eq!(offset_of!(SoleneFindInPageEvent, total_matches), 16);
+    assert_eq!(offset_of!(SoleneFindInPageEvent, reserved), 20);
+    assert_eq!(size_of::<SoleneZoomChangedEvent>(), 16);
+    assert_eq!(offset_of!(SoleneZoomChangedEvent, view_id), 0);
+    assert_eq!(offset_of!(SoleneZoomChangedEvent, zoom), 8);
+    assert_eq!(size_of::<SoleneContextMenuRequestedEvent>(), 96);
+    assert_eq!(offset_of!(SoleneContextMenuRequestedEvent, view_id), 0);
+    assert_eq!(offset_of!(SoleneContextMenuRequestedEvent, kind), 8);
+    assert_eq!(offset_of!(SoleneContextMenuRequestedEvent, is_editable), 12);
+    assert_eq!(offset_of!(SoleneContextMenuRequestedEvent, x), 16);
+    assert_eq!(offset_of!(SoleneContextMenuRequestedEvent, y), 20);
+    assert_eq!(
+        offset_of!(SoleneContextMenuRequestedEvent, image_can_be_copied),
+        24
+    );
+    assert_eq!(offset_of!(SoleneContextMenuRequestedEvent, has_media), 28);
+    assert_eq!(offset_of!(SoleneContextMenuRequestedEvent, link_url), 32);
+    assert_eq!(offset_of!(SoleneContextMenuRequestedEvent, page_url), 48);
+    assert_eq!(
+        offset_of!(SoleneContextMenuRequestedEvent, selected_text),
+        64
+    );
+    assert_eq!(
+        offset_of!(SoleneContextMenuRequestedEvent, image_mime_type),
+        80
+    );
+    assert_eq!(size_of::<SolenePermissionRequestedEvent>(), 48);
+    assert_eq!(offset_of!(SolenePermissionRequestedEvent, permission_id), 0);
+    assert_eq!(offset_of!(SolenePermissionRequestedEvent, view_id), 8);
+    assert_eq!(offset_of!(SolenePermissionRequestedEvent, permission), 16);
+    assert_eq!(offset_of!(SolenePermissionRequestedEvent, kind), 20);
+    assert_eq!(offset_of!(SolenePermissionRequestedEvent, is_file), 24);
+    assert_eq!(offset_of!(SolenePermissionRequestedEvent, show_os_hint), 28);
+    assert_eq!(offset_of!(SolenePermissionRequestedEvent, origin), 32);
+    assert_eq!(size_of::<SolenePermissionCancelledEvent>(), 16);
+    assert_eq!(offset_of!(SolenePermissionCancelledEvent, permission_id), 0);
+    assert_eq!(offset_of!(SolenePermissionCancelledEvent, view_id), 8);
+    assert_eq!(size_of::<SoleneAuthRequestedEvent>(), 40);
+    assert_eq!(offset_of!(SoleneAuthRequestedEvent, auth_id), 0);
+    assert_eq!(offset_of!(SoleneAuthRequestedEvent, view_id), 8);
+    assert_eq!(
+        offset_of!(SoleneAuthRequestedEvent, navigates_top_level),
+        16
+    );
+    assert_eq!(offset_of!(SoleneAuthRequestedEvent, reserved), 20);
+    assert_eq!(offset_of!(SoleneAuthRequestedEvent, url), 24);
+    assert_eq!(size_of::<SoleneAuthCancelledEvent>(), 16);
+    assert_eq!(offset_of!(SoleneAuthCancelledEvent, auth_id), 0);
+    assert_eq!(offset_of!(SoleneAuthCancelledEvent, view_id), 8);
+    assert_eq!(size_of::<SoleneFilePickerRequestedEvent>(), 40);
+    assert_eq!(offset_of!(SoleneFilePickerRequestedEvent, picker_id), 0);
+    assert_eq!(offset_of!(SoleneFilePickerRequestedEvent, view_id), 8);
+    assert_eq!(
+        offset_of!(SoleneFilePickerRequestedEvent, allow_multiple),
+        16
+    );
+    assert_eq!(offset_of!(SoleneFilePickerRequestedEvent, reserved), 20);
+    assert_eq!(
+        offset_of!(SoleneFilePickerRequestedEvent, accepted_types),
+        24
+    );
+    assert_eq!(size_of::<SoleneDownloadPathRequestedEvent>(), 24);
+    assert_eq!(offset_of!(SoleneDownloadPathRequestedEvent, path_id), 0);
+    assert_eq!(
+        offset_of!(SoleneDownloadPathRequestedEvent, suggested_path),
+        8
+    );
+    assert_eq!(size_of::<SoleneDownloadEvent>(), 96);
+    assert_eq!(offset_of!(SoleneDownloadEvent, download_id), 0);
+    assert_eq!(offset_of!(SoleneDownloadEvent, change), 8);
+    assert_eq!(offset_of!(SoleneDownloadEvent, status), 12);
+    assert_eq!(offset_of!(SoleneDownloadEvent, is_private), 16);
+    assert_eq!(offset_of!(SoleneDownloadEvent, can_resume), 20);
+    assert_eq!(offset_of!(SoleneDownloadEvent, can_retry), 24);
+    assert_eq!(offset_of!(SoleneDownloadEvent, waiting_to_retry), 28);
+    assert_eq!(offset_of!(SoleneDownloadEvent, downloaded_size), 32);
+    assert_eq!(offset_of!(SoleneDownloadEvent, total_size), 40);
+    assert_eq!(offset_of!(SoleneDownloadEvent, url), 48);
+    assert_eq!(offset_of!(SoleneDownloadEvent, destination), 64);
+    assert_eq!(offset_of!(SoleneDownloadEvent, error), 80);
+    assert_eq!(size_of::<SoleneHistoryEntry>(), 48);
+    assert_eq!(offset_of!(SoleneHistoryEntry, url), 0);
+    assert_eq!(offset_of!(SoleneHistoryEntry, title), 16);
+    assert_eq!(offset_of!(SoleneHistoryEntry, visit_count), 32);
+    assert_eq!(offset_of!(SoleneHistoryEntry, last_visited_unix), 40);
+    assert_eq!(size_of::<SoleneHistoryListEvent>(), 24);
+    assert_eq!(offset_of!(SoleneHistoryListEvent, request_id), 0);
+    assert_eq!(offset_of!(SoleneHistoryListEvent, entry_count), 8);
+    assert_eq!(offset_of!(SoleneHistoryListEvent, reserved), 12);
+    assert_eq!(offset_of!(SoleneHistoryListEvent, entries), 16);
+    assert_eq!(size_of::<SoleneAutocompleteEntry>(), 56);
+    assert_eq!(offset_of!(SoleneAutocompleteEntry, url), 0);
+    assert_eq!(offset_of!(SoleneAutocompleteEntry, title), 16);
+    assert_eq!(offset_of!(SoleneAutocompleteEntry, subtitle), 32);
+    assert_eq!(offset_of!(SoleneAutocompleteEntry, source), 48);
+    assert_eq!(offset_of!(SoleneAutocompleteEntry, reserved), 52);
+    assert_eq!(size_of::<SoleneAutocompleteResultsEvent>(), 24);
+    assert_eq!(offset_of!(SoleneAutocompleteResultsEvent, request_id), 0);
+    assert_eq!(offset_of!(SoleneAutocompleteResultsEvent, entry_count), 8);
+    assert_eq!(offset_of!(SoleneAutocompleteResultsEvent, reserved), 12);
+    assert_eq!(offset_of!(SoleneAutocompleteResultsEvent, entries), 16);
+
+    assert_eq!(size_of::<SoleneEvent>(), 104);
     assert_eq!(offset_of!(SoleneEvent, event_type), 0);
     assert_eq!(offset_of!(SoleneEvent, data), 8);
 

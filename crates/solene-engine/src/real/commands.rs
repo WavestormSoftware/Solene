@@ -1,7 +1,10 @@
 //! Translation of engine commands into bridge C ABI calls.
 #![allow(dead_code)]
 use super::ffi::*;
-use crate::{EngineCommand, EngineError, TextInputEvent};
+use crate::{
+    ContextMenuAction, DownloadAction, EngineCommand, EngineError, PermissionOutcome,
+    TextInputEvent,
+};
 use solene_core::ViewId;
 use std::ffi::c_char;
 
@@ -356,6 +359,322 @@ pub(super) fn send_command(
                 )
             };
             check_sync(status, 0, request_id.get())
+        }
+        EngineCommand::FindInPage {
+            request_id,
+            view_id,
+            query,
+        } => {
+            let query_c = solene_str_from_str(Some(query.as_str()));
+            // SAFETY: handle is live until Drop; query_c borrows query for this call.
+            let status = unsafe {
+                solene_bridge_find_in_page(handle, request_id.get(), view_id.get(), query_c)
+            };
+            check_sync(status, view_id.get(), request_id.get())
+        }
+        EngineCommand::FindNext {
+            request_id,
+            view_id,
+        } => {
+            // SAFETY: handle is live until Drop; IDs are plain values.
+            let status =
+                unsafe { solene_bridge_find_next_match(handle, request_id.get(), view_id.get()) };
+            check_sync(status, view_id.get(), request_id.get())
+        }
+        EngineCommand::FindPrevious {
+            request_id,
+            view_id,
+        } => {
+            // SAFETY: handle is live until Drop; IDs are plain values.
+            let status = unsafe {
+                solene_bridge_find_previous_match(handle, request_id.get(), view_id.get())
+            };
+            check_sync(status, view_id.get(), request_id.get())
+        }
+        EngineCommand::FindEnd {
+            request_id,
+            view_id,
+        } => {
+            // SAFETY: handle is live until Drop; IDs are plain values.
+            let status = unsafe { solene_bridge_find_end(handle, request_id.get(), view_id.get()) };
+            check_sync(status, view_id.get(), request_id.get())
+        }
+        EngineCommand::ZoomIn {
+            request_id,
+            view_id,
+        } => {
+            // SAFETY: handle is live until Drop; IDs are plain values.
+            let status = unsafe { solene_bridge_zoom_in(handle, request_id.get(), view_id.get()) };
+            check_sync(status, view_id.get(), request_id.get())
+        }
+        EngineCommand::ZoomOut {
+            request_id,
+            view_id,
+        } => {
+            // SAFETY: handle is live until Drop; IDs are plain values.
+            let status = unsafe { solene_bridge_zoom_out(handle, request_id.get(), view_id.get()) };
+            check_sync(status, view_id.get(), request_id.get())
+        }
+        EngineCommand::ZoomReset {
+            request_id,
+            view_id,
+        } => {
+            // SAFETY: handle is live until Drop; IDs are plain values.
+            let status =
+                unsafe { solene_bridge_zoom_reset(handle, request_id.get(), view_id.get()) };
+            check_sync(status, view_id.get(), request_id.get())
+        }
+        EngineCommand::ContextMenuAction {
+            request_id,
+            view_id,
+            action,
+        } => {
+            let action_code = match action {
+                ContextMenuAction::CopyImage => 1,
+                ContextMenuAction::MediaTogglePlay => 2,
+                ContextMenuAction::MediaToggleMute => 3,
+                ContextMenuAction::MediaToggleControls => 4,
+                ContextMenuAction::MediaToggleLoop => 5,
+                ContextMenuAction::MediaToggleStatistics => 6,
+                ContextMenuAction::MediaTogglePictureInPicture => 7,
+                ContextMenuAction::MediaToggleFullscreen => 8,
+                ContextMenuAction::SelectAll => 9,
+            };
+            // SAFETY: handle is live until Drop; IDs and action are plain values.
+            let status = unsafe {
+                solene_bridge_context_menu_action(
+                    handle,
+                    request_id.get(),
+                    view_id.get(),
+                    action_code,
+                )
+            };
+            check_sync(status, view_id.get(), request_id.get())
+        }
+        EngineCommand::DownloadUrl {
+            request_id,
+            view_id,
+            url,
+            prompt_for_path,
+        } => {
+            let url_c = solene_str_from_str(Some(url.as_str()));
+            // SAFETY: handle is live until Drop; url_c borrows url for this call.
+            let status = unsafe {
+                solene_bridge_download_url(
+                    handle,
+                    request_id.get(),
+                    view_id.get(),
+                    url_c,
+                    i32::from(prompt_for_path),
+                )
+            };
+            check_sync(status, view_id.get(), request_id.get())
+        }
+        EngineCommand::AnswerPermission {
+            request_id,
+            permission_id,
+            outcome,
+        } => {
+            let outcome_code = match outcome {
+                PermissionOutcome::AllowAlways => 0,
+                PermissionOutcome::AllowOnce => 1,
+                PermissionOutcome::Block => 2,
+                PermissionOutcome::Dismissed => 3,
+                PermissionOutcome::Ignored => 4,
+                PermissionOutcome::Cancelled => 5,
+            };
+            // SAFETY: handle is live until Drop; IDs and outcome are plain values.
+            let status = unsafe {
+                solene_bridge_answer_permission(
+                    handle,
+                    request_id.get(),
+                    permission_id.get(),
+                    outcome_code,
+                )
+            };
+            check_sync(status, 0, request_id.get())
+        }
+        EngineCommand::AnswerAuthentication {
+            request_id,
+            auth_id,
+            accept,
+            username,
+            password,
+        } => {
+            let user_c = solene_str_from_str((!username.is_empty()).then_some(username.as_str()));
+            let pass_c = solene_str_from_str((!password.is_empty()).then_some(password.as_str()));
+            // SAFETY: handle is live until Drop; strings outlive the call.
+            let status = unsafe {
+                solene_bridge_answer_authentication(
+                    handle,
+                    request_id.get(),
+                    auth_id.get(),
+                    i32::from(accept),
+                    user_c,
+                    pass_c,
+                )
+            };
+            check_sync(status, 0, request_id.get())
+        }
+        EngineCommand::AnswerFilePicker {
+            request_id,
+            picker_id,
+            paths,
+        } => {
+            let path_strings: Vec<SoleneStr> = paths
+                .iter()
+                .map(|path| solene_str_from_str(Some(path.as_str())))
+                .collect();
+            let ptr = if path_strings.is_empty() {
+                std::ptr::null()
+            } else {
+                path_strings.as_ptr()
+            };
+            // SAFETY: handle is live until Drop; path_strings borrows paths for this call.
+            let status = unsafe {
+                solene_bridge_answer_file_picker(
+                    handle,
+                    request_id.get(),
+                    picker_id.get(),
+                    ptr,
+                    path_strings.len() as u32,
+                )
+            };
+            check_sync(status, 0, request_id.get())
+        }
+        EngineCommand::AnswerDownloadPath {
+            request_id,
+            path_id,
+            path,
+        } => {
+            let (accept, path_c) = match &path {
+                Some(path) => (true, solene_str_from_str(Some(path.as_str()))),
+                None => (false, solene_str_from_str(None)),
+            };
+            // SAFETY: handle is live until Drop; path_c borrows path for this call.
+            let status = unsafe {
+                solene_bridge_answer_download_path(
+                    handle,
+                    request_id.get(),
+                    path_id.get(),
+                    i32::from(accept),
+                    path_c,
+                )
+            };
+            check_sync(status, 0, request_id.get())
+        }
+        EngineCommand::DownloadAction {
+            request_id,
+            download_id,
+            action,
+        } => {
+            let action_code = match action {
+                DownloadAction::Cancel => 1,
+                DownloadAction::Pause => 2,
+                DownloadAction::Resume => 3,
+                DownloadAction::Retry => 4,
+                DownloadAction::Remove => 5,
+            };
+            // SAFETY: handle is live until Drop; IDs and action are plain values.
+            let status = unsafe {
+                solene_bridge_download_action(handle, request_id.get(), download_id, action_code)
+            };
+            check_sync(status, 0, request_id.get())
+        }
+        EngineCommand::SyncDownloads { request_id } => {
+            // SAFETY: handle is live until Drop; request ID is a plain value.
+            let status = unsafe { solene_bridge_sync_downloads(handle, request_id.get()) };
+            check_sync(status, 0, request_id.get())
+        }
+        EngineCommand::HistoryList {
+            request_id,
+            query,
+            offset,
+            limit,
+        } => {
+            let query_c = solene_str_from_str(Some(query.as_str()));
+            // SAFETY: handle is live until Drop; query_c borrows query for this call.
+            let status = unsafe {
+                solene_bridge_history_list(handle, request_id.get(), query_c, offset, limit)
+            };
+            check_sync(status, 0, request_id.get())
+        }
+        EngineCommand::HistoryRemove { request_id, url } => {
+            let url_c = solene_str_from_str(Some(url.as_str()));
+            // SAFETY: handle is live until Drop; url_c borrows url for this call.
+            let status = unsafe { solene_bridge_history_remove(handle, request_id.get(), url_c) };
+            check_sync(status, 0, request_id.get())
+        }
+        EngineCommand::ConfigureSearch {
+            request_id,
+            engine,
+            suggestions,
+        } => {
+            let engine_c = solene_str_from_str(Some(engine.as_str()));
+            // SAFETY: handle is live until Drop; engine_c borrows engine for this call.
+            let status = unsafe {
+                solene_bridge_configure_search(
+                    handle,
+                    request_id.get(),
+                    engine_c,
+                    i32::from(suggestions),
+                )
+            };
+            check_sync(status, 0, request_id.get())
+        }
+        EngineCommand::AutocompleteQuery {
+            request_id,
+            query,
+            limit,
+        } => {
+            let query_c = solene_str_from_str(Some(query.as_str()));
+            // SAFETY: handle is live until Drop; query_c borrows query for this call.
+            let status = unsafe {
+                solene_bridge_autocomplete_query(handle, request_id.get(), query_c, limit)
+            };
+            check_sync(status, 0, request_id.get())
+        }
+        EngineCommand::ConfigurePresentationGpu {
+            request_id,
+            render_node,
+            modifiers,
+            enable,
+        } => {
+            let (major, minor) = render_node.unwrap_or((0, 0));
+            let ptr = if modifiers.is_empty() {
+                std::ptr::null()
+            } else {
+                modifiers.as_ptr()
+            };
+            // SAFETY: handle is live until Drop; modifiers stays alive for this call.
+            let status = unsafe {
+                solene_bridge_configure_presentation_gpu(
+                    handle,
+                    request_id.get(),
+                    major,
+                    minor,
+                    ptr,
+                    modifiers.len() as u32,
+                    i32::from(enable),
+                )
+            };
+            check_sync(status, 0, request_id.get())
+        }
+        EngineCommand::SetViewCpuFrames {
+            request_id,
+            view_id,
+            use_cpu,
+        } => {
+            // SAFETY: handle is live until Drop; IDs and flag are plain values.
+            let status = unsafe {
+                solene_bridge_set_view_cpu_frames(
+                    handle,
+                    request_id.get(),
+                    view_id.get(),
+                    i32::from(use_cpu),
+                )
+            };
+            check_sync(status, view_id.get(), request_id.get())
         }
     }
 }
