@@ -549,8 +549,10 @@ void BridgeEngine::handle_extension_install(Command const& command)
     if (prompt.is_error()) {
         auto const& error = prompt.error();
         auto text = error.message;
-        if (!error.detail.is_empty() && error.detail != error.message)
-            text = MUST(String::formatted("{} {}", error.message, error.detail));
+        if (!error.detail.is_empty() && error.detail != error.message) {
+            if (auto combined = String::formatted("{} {}", error.message, error.detail); !combined.is_error())
+                text = combined.release_value();
+        }
         handle_show_extension_notice("Couldn’t install extension"_string, text);
         emit_reply(command.request_id, SOLENE_STATUS_OK);
         return;
@@ -869,8 +871,13 @@ void BridgeEngine::handle_extension_window_request_done(Command const& command)
 {
     if (WebView::Application::is_initialized() && WebView::Application::has_extension_registry()) {
         Optional<String> error;
-        if (!command.text.empty())
-            error = MUST(String::from_utf8(StringView { command.text.data(), command.text.size() }));
+        if (!command.text.empty()) {
+            auto parsed = String::from_utf8(StringView { command.text.data(), command.text.size() });
+            if (!parsed.is_error())
+                error = parsed.release_value();
+            else
+                error = "Extension window request failed"_string;
+        }
         Optional<u64> window_key;
         if (command.has_window_key != 0)
             window_key = command.window_key;
@@ -936,6 +943,8 @@ void BridgeEngine::handle_extension_window_request_from_engine(WebView::WindowRe
 
 void BridgeEngine::handle_show_extension_install_prompt(WebView::ExtensionInstallPrompt const& prompt)
 {
+    if (m_tearing_down)
+        return;
     JsonObject root;
     root.set("is_update"sv, prompt.is_update);
     root.set("title"sv, prompt.title);
@@ -960,6 +969,8 @@ void BridgeEngine::handle_show_extension_install_prompt(WebView::ExtensionInstal
 
 void BridgeEngine::handle_show_extension_permission_prompt(WebView::ExtensionPermissionPrompt const& prompt)
 {
+    if (m_tearing_down)
+        return;
     JsonObject root;
     root.set("title"sv, prompt.title);
     root.set("intro"sv, prompt.intro);
@@ -975,6 +986,8 @@ void BridgeEngine::handle_show_extension_permission_prompt(WebView::ExtensionPer
 
 void BridgeEngine::handle_close_extension_permission_prompt(u64 request_id)
 {
+    if (m_tearing_down)
+        return;
     solene_event event {};
     event.type = SOLENE_EVENT_EXTENSION_PERMISSION_CLOSED;
     event.u.extension_permission_closed.prompt_id = request_id;
@@ -984,6 +997,8 @@ void BridgeEngine::handle_close_extension_permission_prompt(u64 request_id)
 
 void BridgeEngine::handle_show_extension_notice(String const& title, String const& text)
 {
+    if (m_tearing_down)
+        return;
     auto title_bytes = title.to_byte_string();
     auto text_bytes = text.to_byte_string();
     solene_event event {};

@@ -279,6 +279,8 @@ public:
     {
     }
 
+    void detach_engine() { m_engine = nullptr; }
+
     virtual NonnullRefPtr<Core::Promise<ByteString>> ask_user_for_download_path(ByteString const& file) const override
     {
         if (m_engine)
@@ -865,6 +867,7 @@ void BridgeEngine::run()
                     }
                 }
             }
+            static_cast<BridgeApplication&>(*application).detach_engine();
         }
     }
 
