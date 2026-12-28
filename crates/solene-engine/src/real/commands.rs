@@ -1,5 +1,4 @@
 //! Translation of engine commands into bridge C ABI calls.
-#![allow(dead_code)]
 use super::ffi::*;
 use crate::{
     ContextMenuAction, DownloadAction, EngineCommand, EngineError, PermissionOutcome,
@@ -447,6 +446,24 @@ pub(super) fn send_command(
                     request_id.get(),
                     view_id.get(),
                     action_code,
+                )
+            };
+            check_sync(status, view_id.get(), request_id.get())
+        }
+        EngineCommand::ExtensionContextMenuClick {
+            request_id,
+            view_id,
+            item_id,
+            modifiers,
+        } => {
+            // SAFETY: handle is live until Drop; IDs and modifiers are plain values.
+            let status = unsafe {
+                solene_bridge_extension_context_menu_click(
+                    handle,
+                    request_id.get(),
+                    view_id.get(),
+                    item_id,
+                    modifiers,
                 )
             };
             check_sync(status, view_id.get(), request_id.get())

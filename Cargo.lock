@@ -1031,6 +1031,7 @@ name = "solene"
 version = "0.1.0"
 dependencies = [
  "rune",
+ "serde_json",
  "solene-core",
  "solene-engine",
  "solene-ui",

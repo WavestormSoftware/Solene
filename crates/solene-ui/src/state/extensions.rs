@@ -1,17 +1,12 @@
 //! WebExtensions state: installed extensions, toolbar actions, prompts,
 //! popup/sidebar views, window reports and shortcut dispatch.
 
-#![allow(unused_imports)]
-
 use super::*;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 use solene_core::{RequestId, TabId, ViewId};
-use solene_engine::{
-    EngineCommand, EngineEvent, KeyEventType, KeyInput, MouseButton, MouseButtons, MouseEventType,
-    MouseInput, PointerType, ScrollGesturePhase, WheelPrecision,
-};
+use solene_engine::{EngineCommand, MouseButtons};
 
 pub(crate) const EXTENSIONS_URL: &str = "solene://extensions";
 pub(crate) const EXTENSION_INSTALL_PATH_KEY: &str = "extensions-install-path";
@@ -25,6 +20,14 @@ pub(crate) struct ExtensionPermissionGroup {
     pub(crate) lines: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExtensionIconData {
+    pub(crate) serial: u64,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) rgba: Vec<u8>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ExtensionActionInfo {
     pub(crate) title: String,
@@ -35,6 +38,7 @@ pub(crate) struct ExtensionActionInfo {
     pub(crate) opens_sidebar: bool,
     pub(crate) has_popup: bool,
     pub(crate) has_icon: bool,
+    pub(crate) icon: Option<ExtensionIconData>,
 }
 
 impl ExtensionActionInfo {
@@ -59,6 +63,8 @@ pub(crate) struct ExtensionInfo {
     pub(crate) load_error: Option<String>,
     pub(crate) pinned: bool,
     pub(crate) has_options: bool,
+    pub(crate) options_url: Option<String>,
+    pub(crate) icon: Option<ExtensionIconData>,
     pub(crate) has_sidebar: bool,
     pub(crate) opens_sidebar: bool,
     pub(crate) private_allowed: bool,
@@ -163,8 +169,6 @@ pub(crate) struct ExtensionNotice {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct ParsedExtensionsState {
     pub(crate) allow_unsigned: bool,
-    #[allow(dead_code)]
-    pub(crate) active_view: Option<ViewId>,
     pub(crate) installed: Vec<ExtensionInfo>,
     pub(crate) toolbar: Vec<ExtensionToolbarItem>,
     pub(crate) shortcuts: Vec<ExtensionShortcut>,
@@ -223,8 +227,6 @@ pub(crate) struct ExtensionsUi {
     /// seeing only the commands their feature expects.
     pub(crate) started: bool,
     pub(crate) allow_unsigned: bool,
-    #[allow(dead_code)]
-    pub(crate) active_view: Option<ViewId>,
     pub(crate) installed: Vec<ExtensionInfo>,
     pub(crate) toolbar: Vec<ExtensionToolbarItem>,
     pub(crate) shortcuts: Vec<ExtensionShortcut>,
@@ -252,6 +254,36 @@ pub(crate) struct ExtensionsUi {
     pub(crate) focused_aux_view: Option<ViewId>,
     pub(crate) focus_before_modal: Option<String>,
     pub(crate) aux_input: HashMap<ViewId, ExtensionAuxInput>,
+    pub(crate) icon_cache: HashMap<(String, u64), rune::Pixels>,
+}
+
+impl ExtensionsUi {
+    pub(crate) fn icon_pixels(&self, extension_id: &str) -> Option<&rune::Pixels> {
+        if let Some(item) = self
+            .toolbar
+            .iter()
+            .find(|item| item.extension_id == extension_id)
+            && let Some(icon) = &item.action.icon
+            && let Some(px) = self
+                .icon_cache
+                .get(&(extension_id.to_string(), icon.serial))
+        {
+            return Some(px);
+        }
+        if let Some(ext) = self.installed.iter().find(|ext| ext.id == extension_id)
+            && let Some(icon) = ext
+                .action
+                .as_ref()
+                .and_then(|action| action.icon.as_ref())
+                .or(ext.icon.as_ref())
+            && let Some(px) = self
+                .icon_cache
+                .get(&(extension_id.to_string(), icon.serial))
+        {
+            return Some(px);
+        }
+        None
+    }
 }
 
 impl ExtensionsUi {
@@ -422,7 +454,69 @@ fn parse_groups_value(value: Option<&Value>) -> Vec<ExtensionPermissionGroup> {
     groups
 }
 
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    fn val(byte: u8) -> Option<u8> {
+        match byte {
+            b'A'..=b'Z' => Some(byte - b'A'),
+            b'a'..=b'z' => Some(byte - b'a' + 26),
+            b'0'..=b'9' => Some(byte - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+    for chunk in bytes.as_chunks::<4>().0 {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2])?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3])?;
+                out.push((c << 6) | d);
+            }
+        } else if chunk[3] != b'=' {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+fn parse_icon_data(value: &Value) -> Option<ExtensionIconData> {
+    const MAX_ICON_DIM: u32 = 128;
+    let serial = value.get("icon_serial").and_then(Value::as_u64)?;
+    let width = u32::try_from(value.get("icon_width").and_then(Value::as_u64)?).ok()?;
+    let height = u32::try_from(value.get("icon_height").and_then(Value::as_u64)?).ok()?;
+    if serial == 0 || width == 0 || height == 0 || width > MAX_ICON_DIM || height > MAX_ICON_DIM {
+        return None;
+    }
+    let b64 = value.get("icon_rgba_b64").and_then(Value::as_str)?;
+    let expected = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    if b64.len() > expected.saturating_mul(2) + 16 {
+        return None;
+    }
+    let rgba = decode_base64(b64)?;
+    if rgba.len() != expected {
+        return None;
+    }
+    Some(ExtensionIconData {
+        serial,
+        width,
+        height,
+        rgba,
+    })
+}
+
 fn parse_action(value: &Value) -> ExtensionActionInfo {
+    let icon = parse_icon_data(value);
     ExtensionActionInfo {
         title: value_str(value, "title").unwrap_or_default(),
         badge_text: value_str(value, "badge_text").unwrap_or_default(),
@@ -431,7 +525,8 @@ fn parse_action(value: &Value) -> ExtensionActionInfo {
         enabled: value_bool(value, "enabled", true),
         opens_sidebar: value_bool(value, "opens_sidebar", false),
         has_popup: value_bool(value, "has_popup", false),
-        has_icon: value_bool(value, "has_icon", false),
+        has_icon: value_bool(value, "has_icon", false) || icon.is_some(),
+        icon,
     }
 }
 
@@ -441,10 +536,16 @@ fn parse_extension(item: &Value) -> ExtensionInfo {
         .and_then(Value::as_str)
         .filter(|text| !text.is_empty())
         .map(str::to_string);
+    let options_url = item
+        .get("options_url")
+        .and_then(Value::as_str)
+        .filter(|url| url.starts_with("moz-extension://") || url.starts_with("chrome-extension://"))
+        .map(str::to_string);
     let action = item
         .get("action")
         .filter(|action| action.is_object())
         .map(parse_action);
+    let icon = parse_icon_data(item);
     ExtensionInfo {
         id: value_str(item, "id").unwrap_or_default(),
         name: value_str(item, "name").unwrap_or_default(),
@@ -455,6 +556,8 @@ fn parse_extension(item: &Value) -> ExtensionInfo {
         load_error,
         pinned: value_bool(item, "pinned", false),
         has_options: value_bool(item, "has_options", false),
+        options_url,
+        icon,
         has_sidebar: value_bool(item, "has_sidebar", false),
         opens_sidebar: value_bool(item, "opens_sidebar", false),
         private_allowed: value_bool(item, "private_allowed", false),
@@ -514,7 +617,6 @@ pub(crate) fn parse_extensions_state_json(json: &str) -> Option<ParsedExtensions
         return None;
     }
     let allow_unsigned = value_bool(&root, "allow_unsigned", false);
-    let active_view = value_view_id(root.get("active_view"));
     let installed = root
         .get("extensions")
         .and_then(Value::as_array)
@@ -581,7 +683,6 @@ pub(crate) fn parse_extensions_state_json(json: &str) -> Option<ParsedExtensions
         .and_then(parse_popup);
     Some(ParsedExtensionsState {
         allow_unsigned,
-        active_view,
         installed,
         toolbar,
         shortcuts,
@@ -934,10 +1035,33 @@ impl State {
             .filter(|popup| popup.shown)
             .map(|popup| popup.view_id);
 
+        let mut icon_cache = previous.icon_cache;
+        let mut live_icon_keys: HashSet<(String, u64)> = HashSet::new();
+        let mut cache_icon = |ext_id: &str, icon: &ExtensionIconData| {
+            let key = (ext_id.to_string(), icon.serial);
+            live_icon_keys.insert(key.clone());
+            icon_cache.entry(key).or_insert_with(|| {
+                rune::Pixels::from_rgba(icon.width, icon.height, icon.rgba.clone())
+            });
+        };
+        for item in &parsed.toolbar {
+            if let Some(icon) = &item.action.icon {
+                cache_icon(&item.extension_id, icon);
+            }
+        }
+        for ext in &parsed.installed {
+            if let Some(icon) = ext.action.as_ref().and_then(|a| a.icon.as_ref()) {
+                cache_icon(&ext.id, icon);
+            }
+            if let Some(icon) = &ext.icon {
+                cache_icon(&ext.id, icon);
+            }
+        }
+        icon_cache.retain(|key, _| live_icon_keys.contains(key));
+
         self.extensions = ExtensionsUi {
             started: previous.started,
             allow_unsigned: parsed.allow_unsigned,
-            active_view: parsed.active_view,
             installed: parsed.installed,
             toolbar: parsed.toolbar,
             shortcuts: parsed.shortcuts,
@@ -964,6 +1088,7 @@ impl State {
             focused_aux_view: old_focused_aux.filter(|id| new_aux.contains(id)),
             focus_before_modal: previous.focus_before_modal,
             aux_input: previous.aux_input,
+            icon_cache,
         };
         self.extensions
             .aux_input
@@ -1220,6 +1345,23 @@ impl State {
     }
 
     pub(crate) fn extension_open_options(&mut self, extension_id: &str) {
+        if let Some(options_url) = self
+            .extensions
+            .installed
+            .iter()
+            .find(|ext| ext.id == extension_id)
+            .and_then(|ext| ext.options_url.clone())
+        {
+            let tab_id = self.browser.new_tab(TabState::NEW_TAB_URL, "Options");
+            if self.private_window
+                && let Some(tab) = self.browser.tab_mut(tab_id)
+            {
+                tab.private = true;
+            }
+            self.select_tab(tab_id);
+            self.navigate_tab(tab_id, options_url);
+            return;
+        }
         let Some(view_id) = self.active_extension_view() else {
             self.set_extension_notice("Extensions", "Open a web page to use extensions");
             return;
@@ -1726,6 +1868,14 @@ impl State {
                 } else {
                     request.urls.clone()
                 };
+                if urls.iter().any(|url| !is_extension_window_url_allowed(url)) {
+                    self.reply_extension_window_request(
+                        window_request_id,
+                        "Extensions cannot open restricted URLs",
+                        None,
+                    );
+                    return false;
+                }
                 let mut created = Vec::new();
                 for url in urls {
                     let tab_id = self.browser.new_tab("", "New Tab");
@@ -1778,7 +1928,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use solene_core::{ConfigStore, FrameId, LoadState, RequestId};
+    use solene_core::{FrameId, LoadState};
     use solene_engine::{
         CpuFrame, Engine, EngineCapabilities, EngineEvent, FrameData, PixelFormat, WakeCallback,
     };
@@ -1931,7 +2081,6 @@ mod tests {
     fn state_json_parses_all_fields_and_tolerates_missing_ones() {
         let parsed = parse_extensions_state_json(&sample_aux_json(true, true)).expect("parse");
         assert!(parsed.allow_unsigned);
-        assert_eq!(parsed.active_view, Some(ViewId::new(4)));
         assert_eq!(parsed.installed.len(), 2);
         assert_eq!(parsed.installed[0].id, "ext@example");
         assert_eq!(parsed.installed[0].name, "Sample Extension");
@@ -2835,5 +2984,54 @@ mod tests {
         )));
         assert!(!state.extensions.popup_is_open());
         assert_eq!(state.pending_focus.as_deref(), Some("page-surface"));
+    }
+
+    #[test]
+    fn extension_icons_decode_and_cache_by_serial() {
+        let (mut state, _commands, _events) = fake_state();
+        // 1x1 red RGBA pixel: [255, 0, 0, 255] -> base64 "/wAA/w=="
+        let json = serde_json::json!({
+            "allow_unsigned": false,
+            "extensions": [{
+                "id": "icon@example",
+                "name": "Icon Ext",
+                "version": "1.0",
+                "enabled": true,
+                "loaded": true,
+                "pinned": true,
+                "has_options": true,
+                "options_url": "moz-extension://11111111-1111-1111-1111-111111111111/options.html",
+                "has_icon": true,
+                "icon_serial": 9,
+                "icon_width": 1,
+                "icon_height": 1,
+                "icon_rgba_b64": "/wAA/w=="
+            }],
+            "toolbar": [{
+                "extension_id": "icon@example",
+                "name": "Icon Ext",
+                "title": "Icon Ext",
+                "enabled": true,
+                "pinned": true,
+                "has_icon": true,
+                "icon_serial": 9,
+                "icon_width": 1,
+                "icon_height": 1,
+                "icon_rgba_b64": "/wAA/w=="
+            }]
+        })
+        .to_string();
+        assert!(state.apply_extensions_state_json(&json));
+        assert!(state.extensions.icon_pixels("icon@example").is_some());
+        assert!(state.extensions.icon_pixels("missing@example").is_none());
+
+        // Clicking Options opens the extension's options_url directly even without an active web view.
+        let before = state.browser.tabs.len();
+        state.extension_open_options("icon@example");
+        assert_eq!(state.browser.tabs.len(), before + 1);
+        assert_eq!(
+            state.browser.active_tab().map(|tab| tab.url.as_str()),
+            Some("moz-extension://11111111-1111-1111-1111-111111111111/options.html")
+        );
     }
 }

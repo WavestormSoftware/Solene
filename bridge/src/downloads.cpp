@@ -138,7 +138,7 @@ void BridgeEngine::shutdown_downloads()
 NonnullRefPtr<Core::Promise<ByteString>> BridgeEngine::ask_user_for_download_path(ByteString const& file)
 {
     auto promise = Core::Promise<ByteString>::construct();
-    if (!m_callback) {
+    if (!m_callback || m_tearing_down) {
         promise->reject(Error::from_errno(ECANCELED));
         return promise;
     }
@@ -245,6 +245,8 @@ void BridgeEngine::handle_sync_downloads(Command const& command)
 
 void BridgeEngine::notify_download_added(WebView::FileDownloader::Download const& download)
 {
+    if (m_tearing_down)
+        return;
     solene_event event {};
     event.type = SOLENE_EVENT_DOWNLOAD_CHANGED;
     DownloadEventStrings strings;
@@ -254,6 +256,8 @@ void BridgeEngine::notify_download_added(WebView::FileDownloader::Download const
 
 void BridgeEngine::notify_download_updated(WebView::FileDownloader::Download const& download)
 {
+    if (m_tearing_down)
+        return;
     solene_event event {};
     event.type = SOLENE_EVENT_DOWNLOAD_CHANGED;
     DownloadEventStrings strings;
@@ -263,6 +267,8 @@ void BridgeEngine::notify_download_updated(WebView::FileDownloader::Download con
 
 void BridgeEngine::notify_download_removed(u64 id, WebView::IsPrivate is_private)
 {
+    if (m_tearing_down)
+        return;
     solene_event event {};
     event.type = SOLENE_EVENT_DOWNLOAD_CHANGED;
     event.u.download_changed.download_id = id;

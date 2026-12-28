@@ -1,18 +1,84 @@
 //! Session restore, reopen closed tab, history and bookmark pages.
 //! Owned by the phase 3 session/history/bookmarks builder.
 
-#![allow(unused_imports)]
 use super::*;
 use solene_core::{SessionStore, SessionTab, SessionWindow};
 use solene_engine::HistoryEntry;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 
 pub(crate) const MAX_CLOSED_TABS: usize = 20;
+
+enum SessionWriteCommand {
+    Write(Vec<SessionWindow>),
+    Flush(mpsc::Sender<()>),
+}
+
+pub(crate) struct SessionWriter {
+    tx: mpsc::Sender<SessionWriteCommand>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SessionWriter {
+    fn spawn(path: PathBuf) -> Self {
+        let (tx, rx) = mpsc::channel::<SessionWriteCommand>();
+        let handle = std::thread::Builder::new()
+            .name("solene-session-io".to_string())
+            .spawn(move || {
+                let mut store = SessionStore::new(path);
+                while let Ok(cmd) = rx.recv() {
+                    match cmd {
+                        SessionWriteCommand::Write(mut latest) => {
+                            let mut flush_waiters = Vec::new();
+                            while let Ok(next) = rx.try_recv() {
+                                match next {
+                                    SessionWriteCommand::Write(newer) => latest = newer,
+                                    SessionWriteCommand::Flush(ack) => flush_waiters.push(ack),
+                                }
+                            }
+                            let _ = store.set_windows(latest);
+                            for ack in flush_waiters {
+                                let _ = ack.send(());
+                            }
+                        }
+                        SessionWriteCommand::Flush(ack) => {
+                            let _ = ack.send(());
+                        }
+                    }
+                }
+            })
+            .ok();
+        Self { tx, handle }
+    }
+
+    fn enqueue(&self, windows: Vec<SessionWindow>) -> bool {
+        self.tx.send(SessionWriteCommand::Write(windows)).is_ok()
+    }
+
+    fn flush(&self) {
+        let (ack_tx, ack_rx) = mpsc::channel();
+        if self.tx.send(SessionWriteCommand::Flush(ack_tx)).is_ok() {
+            let _ = ack_rx.recv();
+        }
+    }
+}
+
+impl Drop for SessionWriter {
+    fn drop(&mut self) {
+        // Channel closes when `self.tx` drops; join after flushing so exit does
+        // not leave an in-flight write running during process teardown.
+        self.flush();
+        if let Some(handle) = self.handle.take() {
+            drop(handle);
+        }
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct SessionUi {
     pub(crate) session_store: Option<SessionStore>,
+    pub(crate) session_writer: Option<SessionWriter>,
     pub(crate) closed_tabs: VecDeque<ClosedTab>,
     pub(crate) lazy_tabs: HashMap<TabId, String>,
     pub(crate) last_session_windows: Option<Vec<SessionWindow>>,
@@ -64,6 +130,28 @@ pub(crate) fn default_bookmark_import_path() -> String {
         Some(home) => home.join("bookmarks.html").to_string_lossy().into_owned(),
         None => "~/bookmarks.html".to_string(),
     }
+}
+
+/// Read a UTF-8 regular file up to `max_bytes`, rejecting special files (like
+/// `/dev/zero` or FIFOs) and oversized files before loading them into memory.
+pub(crate) fn read_regular_file_limited(path: &Path, max_bytes: u64) -> Result<String, String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let meta = file.metadata().map_err(|error| error.to_string())?;
+    if !meta.file_type().is_file() {
+        return Err("not a regular file".to_string());
+    }
+    if meta.len() > max_bytes {
+        return Err(format!("file exceeds the {max_bytes}-byte limit"));
+    }
+    let mut bytes = Vec::with_capacity(meta.len().min(64 * 1024) as usize);
+    file.take(max_bytes + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(format!("file exceeds the {max_bytes}-byte limit"));
+    }
+    String::from_utf8(bytes).map_err(|_| "file is not valid UTF-8".to_string())
 }
 
 /// Expand a leading `~/` (or bare `~`) against `$HOME`.
@@ -189,6 +277,9 @@ impl State {
         if self.private_window {
             return;
         }
+        if let Some(writer) = &self.session.session_writer {
+            writer.flush();
+        }
         let windows = self.session_windows_snapshot();
         if let Some(store) = self.session.session_store.as_mut() {
             let _ = store.set_windows(windows.clone());
@@ -196,6 +287,13 @@ impl State {
         self.session.last_session_windows = Some(windows);
         self.session.session_dirty = false;
         self.session.session_save_at = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flush_session_writer(&self) {
+        if let Some(writer) = &self.session.session_writer {
+            writer.flush();
+        }
     }
 
     pub(crate) fn session_tick(&mut self, t: f64) -> bool {
@@ -219,7 +317,23 @@ impl State {
                 .last_session_windows
                 .clone()
                 .unwrap_or_default();
-            if let Some(store) = self.session.session_store.as_mut() {
+            let path = self
+                .session
+                .session_store
+                .as_ref()
+                .map(|store| store.path().to_path_buf())
+                .filter(|path| !path.as_os_str().is_empty());
+            if let Some(path) = path {
+                let writer = self
+                    .session
+                    .session_writer
+                    .get_or_insert_with(|| SessionWriter::spawn(path));
+                if !writer.enqueue(windows.clone())
+                    && let Some(store) = self.session.session_store.as_mut()
+                {
+                    let _ = store.set_windows(windows);
+                }
+            } else if let Some(store) = self.session.session_store.as_mut() {
                 let _ = store.set_windows(windows);
             }
             self.session.session_dirty = false;
@@ -417,9 +531,10 @@ impl State {
                 Some("Bookmarks are not saved in private windows".to_string());
             return false;
         }
+        const MAX_BOOKMARKS_IMPORT_BYTES: u64 = 16 * 1024 * 1024;
         let raw = path.as_ref().to_string_lossy();
         let expanded = expand_user_path(&raw);
-        let contents = match std::fs::read_to_string(&expanded) {
+        let contents = match read_regular_file_limited(&expanded, MAX_BOOKMARKS_IMPORT_BYTES) {
             Ok(contents) => contents,
             Err(error) => {
                 self.session.import_error = Some(format!(
@@ -764,6 +879,7 @@ mod tests {
         assert!(!state.session_tick(1.5));
         assert!(!session_path.exists());
         assert!(!state.session_tick(2.0));
+        state.flush_session_writer();
         assert!(session_path.exists());
         let saved = SessionStore::new(&session_path);
         assert_eq!(saved.windows()[0].tabs[0].url, "https://example.com/");

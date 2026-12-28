@@ -1,7 +1,5 @@
-#![allow(unused_imports)]
 use super::events::*;
 use super::ffi::*;
-use super::*;
 use super::*;
 use crate::FrameData;
 use std::mem::{offset_of, size_of};
@@ -52,7 +50,7 @@ fn c_abi_layout_matches_solene_bridge_h() {
     assert_eq!(offset_of!(SoleneDmabufPlane, object_index), 0);
     assert_eq!(offset_of!(SoleneDmabufPlane, offset), 4);
     assert_eq!(offset_of!(SoleneDmabufPlane, pitch), 8);
-    assert_eq!(size_of::<SoleneDmabufFrame>(), 48);
+    assert_eq!(size_of::<SoleneDmabufFrame>(), 56);
     assert_eq!(offset_of!(SoleneDmabufFrame, width), 0);
     assert_eq!(offset_of!(SoleneDmabufFrame, height), 4);
     assert_eq!(offset_of!(SoleneDmabufFrame, drm_format), 8);
@@ -62,8 +60,10 @@ fn c_abi_layout_matches_solene_bridge_h() {
     assert_eq!(offset_of!(SoleneDmabufFrame, planes), 32);
     assert_eq!(offset_of!(SoleneDmabufFrame, plane_count), 40);
     assert_eq!(offset_of!(SoleneDmabufFrame, reserved), 44);
+    assert_eq!(offset_of!(SoleneDmabufFrame, painted_width), 48);
+    assert_eq!(offset_of!(SoleneDmabufFrame, painted_height), 52);
 
-    assert_eq!(size_of::<SoleneFrameReadyEvent>(), 72);
+    assert_eq!(size_of::<SoleneFrameReadyEvent>(), 80);
     assert_eq!(offset_of!(SoleneFrameReadyEvent, view_id), 0);
     assert_eq!(offset_of!(SoleneFrameReadyEvent, frame_id), 8);
     assert_eq!(offset_of!(SoleneFrameReadyEvent, frame_kind), 16);
@@ -170,7 +170,7 @@ fn c_abi_layout_matches_solene_bridge_h() {
     assert_eq!(size_of::<SoleneZoomChangedEvent>(), 16);
     assert_eq!(offset_of!(SoleneZoomChangedEvent, view_id), 0);
     assert_eq!(offset_of!(SoleneZoomChangedEvent, zoom), 8);
-    assert_eq!(size_of::<SoleneContextMenuRequestedEvent>(), 96);
+    assert_eq!(size_of::<SoleneContextMenuRequestedEvent>(), 112);
     assert_eq!(offset_of!(SoleneContextMenuRequestedEvent, view_id), 0);
     assert_eq!(offset_of!(SoleneContextMenuRequestedEvent, kind), 8);
     assert_eq!(offset_of!(SoleneContextMenuRequestedEvent, is_editable), 12);
@@ -190,6 +190,10 @@ fn c_abi_layout_matches_solene_bridge_h() {
     assert_eq!(
         offset_of!(SoleneContextMenuRequestedEvent, image_mime_type),
         80
+    );
+    assert_eq!(
+        offset_of!(SoleneContextMenuRequestedEvent, extension_menus_json),
+        96
     );
     assert_eq!(size_of::<SolenePermissionRequestedEvent>(), 48);
     assert_eq!(offset_of!(SolenePermissionRequestedEvent, permission_id), 0);
@@ -281,17 +285,34 @@ fn c_abi_layout_matches_solene_bridge_h() {
     assert_eq!(offset_of!(SoleneExtensionWindowRequestEvent, request_id), 0);
     assert_eq!(offset_of!(SoleneExtensionWindowRequestEvent, json), 8);
 
-    assert_eq!(size_of::<SoleneEvent>(), 104);
+    assert_eq!(size_of::<SoleneEvent>(), 120);
     assert_eq!(offset_of!(SoleneEvent, event_type), 0);
     assert_eq!(offset_of!(SoleneEvent, data), 8);
 
-    assert_eq!(size_of::<SoleneBridgeOptions>(), 48);
+    assert_eq!(size_of::<SoleneBridgeOptions>(), 72);
     assert_eq!(offset_of!(SoleneBridgeOptions, api_version), 0);
     assert_eq!(offset_of!(SoleneBridgeOptions, flags), 4);
     assert_eq!(offset_of!(SoleneBridgeOptions, sdk_directory), 8);
     assert_eq!(offset_of!(SoleneBridgeOptions, profile_directory), 24);
     assert_eq!(offset_of!(SoleneBridgeOptions, mode), 40);
     assert_eq!(offset_of!(SoleneBridgeOptions, reserved), 44);
+    assert_eq!(
+        offset_of!(SoleneBridgeOptions, presentation_gpu_enabled),
+        48
+    );
+    assert_eq!(
+        offset_of!(SoleneBridgeOptions, presentation_render_node_major),
+        52
+    );
+    assert_eq!(
+        offset_of!(SoleneBridgeOptions, presentation_render_node_minor),
+        56
+    );
+    assert_eq!(
+        offset_of!(SoleneBridgeOptions, presentation_modifier_count),
+        60
+    );
+    assert_eq!(offset_of!(SoleneBridgeOptions, presentation_modifiers), 64);
 }
 
 fn frame_event(

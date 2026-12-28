@@ -8,7 +8,7 @@ use solene_core::AddressBarLayout;
 
 use crate::icons::{
     ARROW_LEFT, ARROW_RIGHT, CLOCK, COPY, ELLIPSIS, GLOBE, LOCK, MINUS, PANEL_LEFT, PUZZLE,
-    ROTATE_CW, SEARCH, SQUARE, STAR, USER, X,
+    ROTATE_CW, SEARCH, SHIELD, SQUARE, STAR, USER, X,
 };
 use crate::state::{MenuKind, State, TOOLBAR_HEIGHT};
 use crate::theme::ThemeTokens;
@@ -68,8 +68,10 @@ pub(crate) fn toolbar_metrics(
     } else {
         0.0
     };
+    let private_extra = if s.private_window { 88.0 } else { 0.0 };
     let right_count = right_config + s.extensions.toolbar.len() + window_buttons;
-    let side_slot = group_width(left_count).max(group_width(right_count) + zoom_extra);
+    let side_slot =
+        group_width(left_count).max(group_width(right_count) + zoom_extra + private_extra);
     let available = (win_w - pad_l - pad_r - 2.0 * side_slot - 16.0).max(120.0);
     let address_w = match s.config.toolbar.address_bar {
         AddressBarLayout::Centered => (win_w * 0.5).min(available).max(120.0),
@@ -93,6 +95,9 @@ pub(crate) fn toolbar(s: &State, t: &ThemeTokens, cx: &mut Cx<State>, win_w: f32
     }
 
     let mut right_buttons = Vec::new();
+    if s.private_window {
+        right_buttons.push(private_badge(t));
+    }
     if let Some(percent) = s.active_zoom_percent() {
         right_buttons.push(zoom_indicator(s, t, percent));
     }
@@ -136,13 +141,20 @@ pub(crate) fn toolbar(s: &State, t: &ThemeTokens, cx: &mut Cx<State>, win_w: f32
             .disabled(!enabled)
             .press_on_return()
             .child(
-                icon(&PUZZLE, 16.0)
-                    .color(if enabled {
-                        t.text_secondary
-                    } else {
-                        t.text_muted
-                    })
-                    .a11y_hidden(),
+                if let Some(px) = s.extensions.icon_pixels(&item.extension_id) {
+                    el().size(16.0, 16.0)
+                        .radius(radius_for(t, 3.0))
+                        .pixels(px)
+                        .a11y_hidden()
+                } else {
+                    icon(&PUZZLE, 16.0)
+                        .color(if enabled {
+                            t.text_secondary
+                        } else {
+                            t.text_muted
+                        })
+                        .a11y_hidden()
+                },
             );
         if enabled {
             let extension_id = item.extension_id.clone();
@@ -351,6 +363,22 @@ fn menu_button(
         .has_popup(HasPopup::Menu)
         .expanded(active)
         .controls(format!("menu-{}", key.trim_start_matches("tb-")))
+}
+
+fn private_badge(t: &ThemeTokens) -> El {
+    row()
+        .key("tb-private-badge")
+        .role("status")
+        .label("Private browsing window")
+        .h(24.0)
+        .px(8.0)
+        .gap(5.0)
+        .center_y()
+        .radius(t.radius_button)
+        .fill(t.accent_soft)
+        .border(1.0, t.accent.alpha(0.35))
+        .child(icon(&SHIELD, 12.0).color(t.accent).a11y_hidden())
+        .child(ui_text("Private", t, 11.0, 650.0, t.text).a11y_hidden())
 }
 
 fn zoom_indicator(s: &State, t: &ThemeTokens, percent: u32) -> El {

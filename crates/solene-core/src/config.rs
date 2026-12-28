@@ -303,53 +303,87 @@ pub fn default_profile_dir() -> PathBuf {
     default_profile_dir_from(xdg.as_deref(), home.as_deref())
 }
 
-/// Intermediate TOML shape with every field optional so missing sections and
-/// missing keys fall back to the defaults in `Config::default()`.
+/// Intermediate TOML value for a known section so invalid section types can
+/// still report a line number while allowing other sections to apply.
+#[derive(Debug)]
+enum RawTableOrOther {
+    Table(BTreeMap<String, toml::Spanned<toml::Value>>),
+    Other(&'static str),
+}
+
+impl<'de> Deserialize<'de> for RawTableOrOther {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct SectionVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for SectionVisitor {
+            type Value = RawTableOrOther;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a TOML table")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut entries = BTreeMap::new();
+                while let Some((key, value)) =
+                    map.next_entry::<String, toml::Spanned<toml::Value>>()?
+                {
+                    entries.insert(key, value);
+                }
+                Ok(RawTableOrOther::Table(entries))
+            }
+
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(RawTableOrOther::Other("boolean"))
+            }
+
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(RawTableOrOther::Other("integer"))
+            }
+
+            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(RawTableOrOther::Other("integer"))
+            }
+
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(RawTableOrOther::Other("float"))
+            }
+
+            fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(RawTableOrOther::Other("string"))
+            }
+
+            fn visit_string<E>(self, _: String) -> Result<Self::Value, E> {
+                Ok(RawTableOrOther::Other("string"))
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(RawTableOrOther::Other("array"))
+            }
+        }
+
+        deserializer.deserialize_any(SectionVisitor)
+    }
+}
+
+/// Intermediate TOML shape with unknown sections and unknown keys ignored so
+/// user comments, unknown sections, and future keys are preserved.
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct RawConfig {
-    layout: Option<RawLayout>,
-    toolbar: Option<RawToolbar>,
-    appearance: Option<RawAppearance>,
-    search: Option<RawSearch>,
-    keys: Option<BTreeMap<String, String>>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawLayout {
-    tabs: Option<toml::Spanned<String>>,
-    sidebar_side: Option<toml::Spanned<String>>,
-    sidebar_width: Option<toml::Spanned<i64>>,
-    collapsed: Option<bool>,
-    frameless: Option<bool>,
-    page_card: Option<bool>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawToolbar {
-    left: Option<Vec<String>>,
-    right: Option<Vec<String>>,
-    address_bar: Option<toml::Spanned<String>>,
-    address_shows: Option<toml::Spanned<String>>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawAppearance {
-    mode: Option<toml::Spanned<String>>,
-    theme: Option<String>,
-    density: Option<toml::Spanned<String>>,
-    accent: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawSearch {
-    default: Option<String>,
-    bangs: Option<bool>,
-    suggestions: Option<bool>,
+    layout: Option<toml::Spanned<RawTableOrOther>>,
+    toolbar: Option<toml::Spanned<RawTableOrOther>>,
+    appearance: Option<toml::Spanned<RawTableOrOther>>,
+    search: Option<toml::Spanned<RawTableOrOther>>,
+    keys: Option<toml::Spanned<RawTableOrOther>>,
 }
 
 fn line_number(source: &str, byte_offset: usize) -> usize {
@@ -366,20 +400,77 @@ fn config_error_from_toml(source: &str, error: &toml::de::Error) -> ConfigError 
     ConfigError::new(line, error.message().trim().to_string())
 }
 
-fn parse_enum_value<T: Copy>(
+fn record_error(first_error: &mut Option<ConfigError>, error: ConfigError) {
+    if first_error.is_none() {
+        *first_error = Some(error);
+    }
+}
+
+fn value_type_name(value: &toml::Value) -> &'static str {
+    match value {
+        toml::Value::String(_) => "string",
+        toml::Value::Integer(_) => "integer",
+        toml::Value::Float(_) => "float",
+        toml::Value::Boolean(_) => "boolean",
+        toml::Value::Datetime(_) => "datetime",
+        toml::Value::Array(_) => "array",
+        toml::Value::Table(_) => "table",
+    }
+}
+
+fn section_table<'a>(
+    section: &str,
+    raw: Option<&'a toml::Spanned<RawTableOrOther>>,
+    source: &str,
+    first_error: &mut Option<ConfigError>,
+) -> Result<Option<&'a BTreeMap<String, toml::Spanned<toml::Value>>>, ()> {
+    let Some(spanned) = raw else {
+        return Ok(None);
+    };
+    match spanned.get_ref() {
+        RawTableOrOther::Table(table) => Ok(Some(table)),
+        RawTableOrOther::Other(kind) => {
+            record_error(
+                first_error,
+                ConfigError::new(
+                    Some(line_number(source, spanned.span().start)),
+                    format!("invalid type for [{section}]: expected table, got {kind}"),
+                ),
+            );
+            Err(())
+        }
+    }
+}
+
+fn parse_enum_from_value<T: Copy>(
     field: &str,
-    value: Option<&toml::Spanned<String>>,
+    entry: Option<&toml::Spanned<toml::Value>>,
     source: &str,
     default: T,
+    fallback: T,
     options: &[(&str, T)],
-) -> Result<T, ConfigError> {
-    let Some(value) = value else {
-        return Ok(default);
+    first_error: &mut Option<ConfigError>,
+) -> T {
+    let Some(entry) = entry else {
+        return default;
     };
-    let text = value.get_ref().as_str();
+    let line = Some(line_number(source, entry.span().start));
+    let Some(text) = entry.get_ref().as_str() else {
+        record_error(
+            first_error,
+            ConfigError::new(
+                line,
+                format!(
+                    "invalid type for {field}: expected string, got {}",
+                    value_type_name(entry.get_ref())
+                ),
+            ),
+        );
+        return fallback;
+    };
     for (name, parsed) in options {
         if text == *name {
-            return Ok(*parsed);
+            return *parsed;
         }
     }
     let expected = options
@@ -387,30 +478,156 @@ fn parse_enum_value<T: Copy>(
         .map(|(name, _)| format!("`{name}`"))
         .collect::<Vec<_>>()
         .join(", ");
-    Err(ConfigError::new(
-        Some(line_number(source, value.span().start)),
-        format!("invalid {field} value `{text}`; expected one of: {expected}"),
-    ))
+    record_error(
+        first_error,
+        ConfigError::new(
+            line,
+            format!("invalid {field} value `{text}`; expected one of: {expected}"),
+        ),
+    );
+    fallback
 }
 
-fn parse_sidebar_width(
-    value: Option<&toml::Spanned<i64>>,
+fn parse_sidebar_width_from_value(
+    entry: Option<&toml::Spanned<toml::Value>>,
     source: &str,
     default: u16,
-) -> Result<u16, ConfigError> {
-    let Some(value) = value else {
-        return Ok(default);
+    fallback: u16,
+    first_error: &mut Option<ConfigError>,
+) -> u16 {
+    let Some(entry) = entry else {
+        return default;
     };
-    let width = *value.get_ref();
-    if !(i64::from(SIDEBAR_WIDTH_MIN)..=i64::from(SIDEBAR_WIDTH_MAX)).contains(&width) {
-        return Err(ConfigError::new(
-            Some(line_number(source, value.span().start)),
-            format!(
-                "layout.sidebar_width must be between {SIDEBAR_WIDTH_MIN} and {SIDEBAR_WIDTH_MAX}, got {width}"
+    let line = Some(line_number(source, entry.span().start));
+    let Some(width) = entry.get_ref().as_integer() else {
+        record_error(
+            first_error,
+            ConfigError::new(
+                line,
+                format!(
+                    "invalid type for layout.sidebar_width: expected integer, got {}",
+                    value_type_name(entry.get_ref())
+                ),
             ),
-        ));
+        );
+        return fallback;
+    };
+    if !(i64::from(SIDEBAR_WIDTH_MIN)..=i64::from(SIDEBAR_WIDTH_MAX)).contains(&width) {
+        record_error(
+            first_error,
+            ConfigError::new(
+                line,
+                format!(
+                    "layout.sidebar_width must be between {SIDEBAR_WIDTH_MIN} and {SIDEBAR_WIDTH_MAX}, got {width}"
+                ),
+            ),
+        );
+        return fallback;
     }
-    Ok(width as u16)
+    width as u16
+}
+
+fn parse_bool_from_value(
+    field: &str,
+    entry: Option<&toml::Spanned<toml::Value>>,
+    source: &str,
+    default: bool,
+    fallback: bool,
+    first_error: &mut Option<ConfigError>,
+) -> bool {
+    let Some(entry) = entry else {
+        return default;
+    };
+    match entry.get_ref().as_bool() {
+        Some(value) => value,
+        None => {
+            record_error(
+                first_error,
+                ConfigError::new(
+                    Some(line_number(source, entry.span().start)),
+                    format!(
+                        "invalid type for {field}: expected boolean, got {}",
+                        value_type_name(entry.get_ref())
+                    ),
+                ),
+            );
+            fallback
+        }
+    }
+}
+
+fn parse_string_from_value(
+    field: &str,
+    entry: Option<&toml::Spanned<toml::Value>>,
+    source: &str,
+    default: String,
+    fallback: &str,
+    first_error: &mut Option<ConfigError>,
+) -> String {
+    let Some(entry) = entry else {
+        return default;
+    };
+    match entry.get_ref().as_str() {
+        Some(value) => value.to_string(),
+        None => {
+            record_error(
+                first_error,
+                ConfigError::new(
+                    Some(line_number(source, entry.span().start)),
+                    format!(
+                        "invalid type for {field}: expected string, got {}",
+                        value_type_name(entry.get_ref())
+                    ),
+                ),
+            );
+            fallback.to_string()
+        }
+    }
+}
+
+fn parse_string_list_from_value(
+    field: &str,
+    entry: Option<&toml::Spanned<toml::Value>>,
+    source: &str,
+    default: Vec<String>,
+    fallback: &[String],
+    first_error: &mut Option<ConfigError>,
+) -> Vec<String> {
+    let Some(entry) = entry else {
+        return default;
+    };
+    let line = Some(line_number(source, entry.span().start));
+    let Some(items) = entry.get_ref().as_array() else {
+        record_error(
+            first_error,
+            ConfigError::new(
+                line,
+                format!(
+                    "invalid type for {field}: expected array of strings, got {}",
+                    value_type_name(entry.get_ref())
+                ),
+            ),
+        );
+        return fallback.to_vec();
+    };
+    let mut parsed = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(text) = item.as_str() else {
+            record_error(
+                first_error,
+                ConfigError::new(
+                    line,
+                    format!(
+                        "invalid type for {field}: expected array of strings, got {}",
+                        value_type_name(item)
+                    ),
+                ),
+            );
+            return fallback.to_vec();
+        };
+        parsed.push(text.to_string());
+    }
+    parsed
 }
 
 /// All colour fields a custom theme file may set in `[colors]` (ThemeTokens
@@ -639,111 +856,262 @@ pub fn parse_theme_file(source: &str) -> Result<ThemeFileConfig, ConfigError> {
     })
 }
 
-/// Parses a Solene configuration file, filling in defaults for omitted
-/// sections and keys.
-pub fn parse_config(source: &str) -> Result<Config, ConfigError> {
-    let raw: RawConfig =
-        toml::from_str(source).map_err(|error| config_error_from_toml(source, &error))?;
+/// Parses a Solene configuration file leniently: unknown sections and unknown
+/// keys are ignored, omitted known keys use `Config::default()`, and any single
+/// invalid value records a line-numbered `ConfigError` while keeping only that
+/// field's `fallback` value so all other valid settings still apply.
+pub fn parse_config_lenient(source: &str, fallback: &Config) -> (Config, Option<ConfigError>) {
+    let raw: RawConfig = match toml::from_str(source) {
+        Ok(raw) => raw,
+        Err(error) => {
+            return (
+                fallback.clone(),
+                Some(config_error_from_toml(source, &error)),
+            );
+        }
+    };
     let defaults = Config::default();
+    let mut first_error = None;
 
-    let raw_layout = raw.layout.unwrap_or_default();
-    let layout = LayoutConfig {
-        tabs: parse_enum_value(
-            "layout.tabs",
-            raw_layout.tabs.as_ref(),
-            source,
-            defaults.layout.tabs,
-            &[
-                ("vertical", TabsLayout::Vertical),
-                ("horizontal", TabsLayout::Horizontal),
-            ],
-        )?,
-        sidebar_side: parse_enum_value(
-            "layout.sidebar_side",
-            raw_layout.sidebar_side.as_ref(),
-            source,
-            defaults.layout.sidebar_side,
-            &[("left", SidebarSide::Left), ("right", SidebarSide::Right)],
-        )?,
-        sidebar_width: parse_sidebar_width(
-            raw_layout.sidebar_width.as_ref(),
-            source,
-            defaults.layout.sidebar_width,
-        )?,
-        collapsed: raw_layout.collapsed.unwrap_or(defaults.layout.collapsed),
-        frameless: raw_layout.frameless.unwrap_or(defaults.layout.frameless),
-        page_card: raw_layout.page_card.unwrap_or(defaults.layout.page_card),
+    let layout = match section_table("layout", raw.layout.as_ref(), source, &mut first_error) {
+        Ok(Some(table)) => LayoutConfig {
+            tabs: parse_enum_from_value(
+                "layout.tabs",
+                table.get("tabs"),
+                source,
+                defaults.layout.tabs,
+                fallback.layout.tabs,
+                &[
+                    ("vertical", TabsLayout::Vertical),
+                    ("horizontal", TabsLayout::Horizontal),
+                ],
+                &mut first_error,
+            ),
+            sidebar_side: parse_enum_from_value(
+                "layout.sidebar_side",
+                table.get("sidebar_side"),
+                source,
+                defaults.layout.sidebar_side,
+                fallback.layout.sidebar_side,
+                &[("left", SidebarSide::Left), ("right", SidebarSide::Right)],
+                &mut first_error,
+            ),
+            sidebar_width: parse_sidebar_width_from_value(
+                table.get("sidebar_width"),
+                source,
+                defaults.layout.sidebar_width,
+                fallback.layout.sidebar_width,
+                &mut first_error,
+            ),
+            collapsed: parse_bool_from_value(
+                "layout.collapsed",
+                table.get("collapsed"),
+                source,
+                defaults.layout.collapsed,
+                fallback.layout.collapsed,
+                &mut first_error,
+            ),
+            frameless: parse_bool_from_value(
+                "layout.frameless",
+                table.get("frameless"),
+                source,
+                defaults.layout.frameless,
+                fallback.layout.frameless,
+                &mut first_error,
+            ),
+            page_card: parse_bool_from_value(
+                "layout.page_card",
+                table.get("page_card"),
+                source,
+                defaults.layout.page_card,
+                fallback.layout.page_card,
+                &mut first_error,
+            ),
+        },
+        Ok(None) => defaults.layout,
+        Err(()) => fallback.layout.clone(),
     };
 
-    let raw_toolbar = raw.toolbar.unwrap_or_default();
-    let toolbar = ToolbarConfig {
-        left: raw_toolbar.left.unwrap_or(defaults.toolbar.left),
-        right: raw_toolbar.right.unwrap_or(defaults.toolbar.right),
-        address_bar: parse_enum_value(
-            "toolbar.address_bar",
-            raw_toolbar.address_bar.as_ref(),
-            source,
-            defaults.toolbar.address_bar,
-            &[
-                ("centered", AddressBarLayout::Centered),
-                ("fill", AddressBarLayout::Fill),
-            ],
-        )?,
-        address_shows: parse_enum_value(
-            "toolbar.address_shows",
-            raw_toolbar.address_shows.as_ref(),
-            source,
-            defaults.toolbar.address_shows,
-            &[("host", AddressShows::Host), ("full", AddressShows::Full)],
-        )?,
+    let toolbar = match section_table("toolbar", raw.toolbar.as_ref(), source, &mut first_error) {
+        Ok(Some(table)) => ToolbarConfig {
+            left: parse_string_list_from_value(
+                "toolbar.left",
+                table.get("left"),
+                source,
+                defaults.toolbar.left,
+                &fallback.toolbar.left,
+                &mut first_error,
+            ),
+            right: parse_string_list_from_value(
+                "toolbar.right",
+                table.get("right"),
+                source,
+                defaults.toolbar.right,
+                &fallback.toolbar.right,
+                &mut first_error,
+            ),
+            address_bar: parse_enum_from_value(
+                "toolbar.address_bar",
+                table.get("address_bar"),
+                source,
+                defaults.toolbar.address_bar,
+                fallback.toolbar.address_bar,
+                &[
+                    ("centered", AddressBarLayout::Centered),
+                    ("fill", AddressBarLayout::Fill),
+                ],
+                &mut first_error,
+            ),
+            address_shows: parse_enum_from_value(
+                "toolbar.address_shows",
+                table.get("address_shows"),
+                source,
+                defaults.toolbar.address_shows,
+                fallback.toolbar.address_shows,
+                &[("host", AddressShows::Host), ("full", AddressShows::Full)],
+                &mut first_error,
+            ),
+        },
+        Ok(None) => defaults.toolbar,
+        Err(()) => fallback.toolbar.clone(),
     };
 
-    let raw_appearance = raw.appearance.unwrap_or_default();
-    let appearance = AppearanceConfig {
-        mode: parse_enum_value(
-            "appearance.mode",
-            raw_appearance.mode.as_ref(),
-            source,
-            defaults.appearance.mode,
-            &[
-                ("system", AppearanceMode::System),
-                ("light", AppearanceMode::Light),
-                ("dark", AppearanceMode::Dark),
-            ],
-        )?,
-        theme: raw_appearance.theme.unwrap_or(defaults.appearance.theme),
-        density: parse_enum_value(
-            "appearance.density",
-            raw_appearance.density.as_ref(),
-            source,
-            defaults.appearance.density,
-            &[
-                ("compact", Density::Compact),
-                ("normal", Density::Normal),
-                ("roomy", Density::Roomy),
-            ],
-        )?,
-        accent: raw_appearance.accent.unwrap_or(defaults.appearance.accent),
+    let appearance = match section_table(
+        "appearance",
+        raw.appearance.as_ref(),
+        source,
+        &mut first_error,
+    ) {
+        Ok(Some(table)) => AppearanceConfig {
+            mode: parse_enum_from_value(
+                "appearance.mode",
+                table.get("mode"),
+                source,
+                defaults.appearance.mode,
+                fallback.appearance.mode,
+                &[
+                    ("system", AppearanceMode::System),
+                    ("light", AppearanceMode::Light),
+                    ("dark", AppearanceMode::Dark),
+                ],
+                &mut first_error,
+            ),
+            theme: parse_string_from_value(
+                "appearance.theme",
+                table.get("theme"),
+                source,
+                defaults.appearance.theme,
+                &fallback.appearance.theme,
+                &mut first_error,
+            ),
+            density: parse_enum_from_value(
+                "appearance.density",
+                table.get("density"),
+                source,
+                defaults.appearance.density,
+                fallback.appearance.density,
+                &[
+                    ("compact", Density::Compact),
+                    ("normal", Density::Normal),
+                    ("roomy", Density::Roomy),
+                ],
+                &mut first_error,
+            ),
+            accent: parse_string_from_value(
+                "appearance.accent",
+                table.get("accent"),
+                source,
+                defaults.appearance.accent,
+                &fallback.appearance.accent,
+                &mut first_error,
+            ),
+        },
+        Ok(None) => defaults.appearance,
+        Err(()) => fallback.appearance.clone(),
     };
 
-    let raw_search = raw.search.unwrap_or_default();
-    let search = SearchConfig {
-        default: raw_search.default.unwrap_or(defaults.search.default),
-        bangs: raw_search.bangs.unwrap_or(defaults.search.bangs),
-        suggestions: raw_search
-            .suggestions
-            .unwrap_or(defaults.search.suggestions),
+    let search = match section_table("search", raw.search.as_ref(), source, &mut first_error) {
+        Ok(Some(table)) => SearchConfig {
+            default: parse_string_from_value(
+                "search.default",
+                table.get("default"),
+                source,
+                defaults.search.default,
+                &fallback.search.default,
+                &mut first_error,
+            ),
+            bangs: parse_bool_from_value(
+                "search.bangs",
+                table.get("bangs"),
+                source,
+                defaults.search.bangs,
+                fallback.search.bangs,
+                &mut first_error,
+            ),
+            suggestions: parse_bool_from_value(
+                "search.suggestions",
+                table.get("suggestions"),
+                source,
+                defaults.search.suggestions,
+                fallback.search.suggestions,
+                &mut first_error,
+            ),
+        },
+        Ok(None) => defaults.search,
+        Err(()) => fallback.search.clone(),
     };
 
-    let keys = raw.keys.unwrap_or(defaults.keys);
+    let keys = match section_table("keys", raw.keys.as_ref(), source, &mut first_error) {
+        Ok(Some(table)) => {
+            let mut parsed = BTreeMap::new();
+            for (chord, entry) in table {
+                match entry.get_ref().as_str() {
+                    Some(action) => {
+                        parsed.insert(chord.clone(), action.to_string());
+                    }
+                    None => {
+                        record_error(
+                            &mut first_error,
+                            ConfigError::new(
+                                Some(line_number(source, entry.span().start)),
+                                format!(
+                                    "invalid type for keys.{chord}: expected string, got {}",
+                                    value_type_name(entry.get_ref())
+                                ),
+                            ),
+                        );
+                        if let Some(prev) = fallback.keys.get(chord) {
+                            parsed.insert(chord.clone(), prev.clone());
+                        }
+                    }
+                }
+            }
+            parsed
+        }
+        Ok(None) => defaults.keys,
+        Err(()) => fallback.keys.clone(),
+    };
 
-    Ok(Config {
-        layout,
-        toolbar,
-        appearance,
-        search,
-        keys,
-    })
+    (
+        Config {
+            layout,
+            toolbar,
+            appearance,
+            search,
+            keys,
+        },
+        first_error,
+    )
+}
+
+/// Parses a Solene configuration file, filling in defaults for omitted
+/// sections and keys and ignoring unknown sections and keys.
+pub fn parse_config(source: &str) -> Result<Config, ConfigError> {
+    let (config, error) = parse_config_lenient(source, &Config::default());
+    match error {
+        Some(error) => Err(error),
+        None => Ok(config),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -815,15 +1183,15 @@ impl ConfigStore {
             return ReloadResult::Unchanged;
         }
 
-        match parse_config(&contents) {
-            Ok(config) => {
-                self.config = config;
-                self.last_contents = Some(contents);
+        let (config, error) = parse_config_lenient(&contents, &self.config);
+        self.config = config;
+        self.last_contents = Some(contents);
+        match error {
+            None => {
                 self.last_error = None;
                 ReloadResult::Reloaded
             }
-            Err(error) => {
-                self.last_contents = Some(contents);
+            Some(error) => {
                 self.last_error = Some(error.clone());
                 ReloadResult::Failed(error)
             }
@@ -1184,18 +1552,18 @@ page_card = false
     }
 
     #[test]
-    fn wrong_types_and_unknown_keys_report_line_numbers() {
+    fn wrong_types_report_line_numbers_and_unknown_keys_are_ignored() {
         let error = parse_config("[layout]\ncollapsed = \"yes\"\n").unwrap_err();
         assert_eq!(error.line, Some(2));
         assert!(error.message.contains("invalid type"), "{error}");
 
-        let error = parse_config("[layout]\ntabs = \"vertical\"\nbogus = 1\n").unwrap_err();
-        assert_eq!(error.line, Some(3));
-        assert!(error.message.contains("bogus"), "{error}");
-
-        let error = parse_config("[surprise]\nfoo = 1\n").unwrap_err();
-        assert_eq!(error.line, Some(1));
-        assert!(error.message.contains("surprise"), "{error}");
+        // Unknown keys in known sections and unknown top-level sections/keys are
+        // kept rather than rejected so forward-compatible / user-annotated files load.
+        let with_unknown = parse_config(
+            "top_extra = 42\n[layout]\ntabs = \"horizontal\"\nbogus = 1\n[surprise]\nfoo = 1\n",
+        )
+        .expect("unknown keys and sections should be accepted");
+        assert_eq!(with_unknown.layout.tabs, TabsLayout::Horizontal);
 
         let error = parse_config("[toolbar]\nleft = [\"sidebar\", 2]\n").unwrap_err();
         assert_eq!(error.line, Some(2));
@@ -1207,6 +1575,60 @@ page_card = false
 
         let error = parse_config("[layout]\ntabs = [\n").unwrap_err();
         assert_eq!(error.line, Some(2));
+    }
+
+    #[test]
+    fn one_bad_value_does_not_block_other_valid_settings() {
+        let dir = TempDir::new("partial-valid");
+        let path = dir.file("solene.toml");
+        std::fs::write(
+            &path,
+            "# keep comment\n[layout]\nsidebar_width = 240\nfuture_flag = true\n[appearance]\nmode = \"dark\"\n[future_section]\nalpha = 1\n",
+        )
+        .unwrap();
+        let mut store = ConfigStore::new(&path);
+        assert!(store.last_error().is_none());
+        assert_eq!(store.config().layout.sidebar_width, 240);
+        assert_eq!(store.config().appearance.mode, AppearanceMode::Dark);
+
+        // Now break only layout.sidebar_width while changing appearance.mode and search.default.
+        std::fs::write(
+            &path,
+            "# keep comment\n[layout]\nsidebar_width = 999\ncollapsed = true\nfuture_flag = true\n[appearance]\nmode = \"light\"\n[search]\ndefault = \"kagi\"\n[future_section]\nalpha = 1\n",
+        )
+        .unwrap();
+        match store.reload() {
+            ReloadResult::Failed(error) => {
+                assert_eq!(error.line, Some(3));
+                assert!(error.message.contains("sidebar_width"), "{error}");
+            }
+            other => panic!("expected Failed with partial apply, got {other:?}"),
+        }
+        // Only the invalid field keeps its last-good value; every valid field applies!
+        assert_eq!(store.config().layout.sidebar_width, 240);
+        assert!(store.config().layout.collapsed);
+        assert_eq!(store.config().appearance.mode, AppearanceMode::Light);
+        assert_eq!(store.config().search.default, "kagi");
+    }
+
+    #[test]
+    fn save_config_accepts_and_preserves_unknown_keys_and_sections() {
+        let dir = TempDir::new("preserve-unknown");
+        let path = dir.file("solene.toml");
+        let original = "# Header comment\n[layout]\nsidebar_width = 210 # inline\ncustom_key = \"keep\"\n\n[experimental]\nenabled = true\n";
+        std::fs::write(&path, original).unwrap();
+        let mut store = ConfigStore::new(&path);
+        assert!(store.last_error().is_none());
+        let mut updated = store.config().clone();
+        updated.layout.sidebar_width = 260;
+        store
+            .save_config(&updated)
+            .expect("save should succeed with unknown keys and sections");
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("# Header comment"), "{saved}");
+        assert!(saved.contains("sidebar_width = 260 # inline"), "{saved}");
+        assert!(saved.contains("custom_key = \"keep\""), "{saved}");
+        assert!(saved.contains("[experimental]\nenabled = true"), "{saved}");
     }
 
     #[test]

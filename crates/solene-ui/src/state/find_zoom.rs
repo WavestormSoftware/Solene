@@ -1,10 +1,8 @@
 //! Find in page, per-site zoom, context menus, search suggestions and private windows.
 //! Owned by the phase 3 find/zoom/menus/windows builder.
 
-#![allow(unused_imports)]
 use super::*;
 
-use std::path::Path;
 use std::process::Command;
 
 use rune::TextEdit;
@@ -26,7 +24,6 @@ const PRIVATE_WINDOW_SKIP_VALUE_FLAGS: &[&str] = &[
     "--scene",
     "--script",
     "--tree",
-    "--profile-dir",
     "--inspect-socket",
 ];
 
@@ -320,11 +317,7 @@ impl State {
     pub(crate) fn external_page_url(&self) -> Option<String> {
         let tab = self.browser.active_tab()?;
         let url = tab.url.trim();
-        if url.is_empty()
-            || is_new_tab_url(url)
-            || url.starts_with("solene://")
-            || url.starts_with("about:")
-        {
+        if !is_http_or_https(url) {
             return None;
         }
         Some(url.to_string())
@@ -403,7 +396,7 @@ impl State {
         let keys = crate::view::menu_item_keys(self, &request);
         self.find_zoom.context_menu = Some(request);
         if let Some(first) = keys.first() {
-            self.pending_focus = Some((*first).to_string());
+            self.pending_focus = Some(first.clone());
         }
         true
     }
@@ -420,13 +413,13 @@ impl State {
             .focused_key
             .as_deref()
             .or(self.pending_focus.as_deref())
-            .and_then(|key| keys.iter().position(|candidate| *candidate == key));
+            .and_then(|key| keys.iter().position(|candidate| candidate == key));
         let next = match current {
             Some(index) => ((index as isize + delta).rem_euclid(keys.len() as isize)) as usize,
             None if delta < 0 => keys.len() - 1,
             None => 0,
         };
-        self.pending_focus = Some(keys[next].to_string());
+        self.pending_focus = Some(keys[next].clone());
         true
     }
 
@@ -450,25 +443,37 @@ impl State {
         });
     }
 
+    pub(crate) fn extension_context_menu_click(&mut self, view_id: ViewId, item_id: u64) {
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::ExtensionContextMenuClick {
+            request_id,
+            view_id,
+            item_id,
+            modifiers: 0,
+        });
+    }
+
     pub(crate) fn context_download(&mut self, view_id: ViewId, url: String, prompt_for_path: bool) {
-        if url.trim().is_empty() {
+        let trimmed = url.trim();
+        if trimmed.is_empty() || is_solene_scheme(trimmed) {
             return;
         }
         let request_id = self.next_request();
         self.send_untracked(EngineCommand::DownloadUrl {
             request_id,
             view_id,
-            url,
+            url: trimmed.to_string(),
             prompt_for_path,
         });
     }
 
     pub(crate) fn open_url_in_new_tab(&mut self, url: &str) {
-        if url.trim().is_empty() {
+        let trimmed = url.trim();
+        if !is_page_context_navigable(trimmed) {
             return;
         }
         self.new_tab();
-        self.navigate_active(url.trim());
+        self.navigate_active(trimmed);
     }
 
     pub(crate) fn search_in_new_tab(&mut self, query: &str) {
@@ -488,7 +493,7 @@ impl State {
         if self.find_zoom.autocomplete_request != Some(request_id) {
             return false;
         }
-        let allow_search = self.config.search.suggestions;
+        let allow_search = self.config.search.suggestions && !self.private_window;
         let mut changed = false;
         for entry in entries {
             if !allow_search && entry.source == AutocompleteSource::Search {
@@ -518,11 +523,9 @@ impl State {
     }
 
     pub(crate) fn sync_search_engine(&mut self) -> bool {
-        let key = (
-            self.config.search.default.clone(),
-            self.config.search.suggestions,
-        );
-        if !self.config.search.suggestions {
+        let suggestions_enabled = self.config.search.suggestions && !self.private_window;
+        let key = (self.config.search.default.clone(), suggestions_enabled);
+        if !suggestions_enabled {
             // Turning remote suggestions off also makes any in-flight
             // autocomplete answer stale, so a late remote result cannot land.
             self.find_zoom.autocomplete_request = None;
@@ -534,7 +537,7 @@ impl State {
             .find_zoom
             .last_search_config
             .as_ref()
-            .is_some_and(|(_, old)| *old && !self.config.search.suggestions)
+            .is_some_and(|(_, old)| *old && !suggestions_enabled)
         {
             // Turning remote suggestions off also drops already-fetched search
             // rows; local history rows stay available.
@@ -748,6 +751,7 @@ mod tests {
             image_can_be_copied: false,
             image_mime_type: None,
             has_media: false,
+            extension_menus_json: None,
         };
         assert!(state.on_context_menu_requested(request.clone()));
         assert_eq!(state.find_zoom.context_menu, Some(request));
@@ -1048,6 +1052,7 @@ mod tests {
                 "--mock",
                 "--config",
                 "/tmp/solene.toml",
+                "--profile-dir=/tmp/profile",
                 "--theme-name",
                 "wavestorm",
                 "--private",
@@ -1061,10 +1066,22 @@ mod tests {
     fn external_url_is_none_for_internal_pages() {
         let (mut state, _commands, _events) = fake_state();
         let tab = state.browser.active_tab_id().unwrap();
-        if let Some(tab) = state.browser.tab_mut(tab) {
-            tab.url = "solene://history".to_string();
+        for blocked in [
+            "solene://history",
+            "SOLENE://settings",
+            "file:///tmp/evil.desktop",
+            "data:text/html,hi",
+            "javascript:alert(1)",
+            "about:blank",
+        ] {
+            if let Some(tab) = state.browser.tab_mut(tab) {
+                tab.url = blocked.to_string();
+            }
+            assert!(
+                state.external_page_url().is_none(),
+                "expected {blocked} to be rejected by external_page_url"
+            );
         }
-        assert!(state.external_page_url().is_none());
         if let Some(tab) = state.browser.tab_mut(tab) {
             tab.url = "https://example.com/path".to_string();
         }
@@ -1075,10 +1092,101 @@ mod tests {
     }
 
     #[test]
+    fn untrusted_paths_cannot_reach_solene_or_file_urls() {
+        let (mut state, commands, _events) = fake_state();
+        let initial_tabs = state.browser.tabs.len();
+        state.open_url_in_new_tab("solene://extensions");
+        state.open_url_in_new_tab("SOLENE://settings");
+        state.open_url_in_new_tab("file:///etc/passwd");
+        state.open_url_in_new_tab("javascript:alert(1)");
+        assert_eq!(state.browser.tabs.len(), initial_tabs);
+
+        let tab_id = state.browser.active_tab_id().unwrap();
+        state.browser.set_view(tab_id, Some(ViewId::new(42)));
+        if let Some(tab) = state.browser.tab_mut(tab_id) {
+            tab.url = "https://evil.example/".to_string();
+        }
+        // Engine events cannot hijack a live web view into a solene:// internal page.
+        assert!(!state.handle_engine_event(EngineEvent::UrlChanged {
+            view_id: ViewId::new(42),
+            url: "solene://extensions".to_string(),
+        }));
+        assert_eq!(
+            state.browser.tab(tab_id).unwrap().url,
+            "https://evil.example/"
+        );
+
+        // Popup requests targeting solene:// or file:// from an https opener are rejected.
+        state.mark_user_action();
+        let changed = state.on_popup_requested(
+            RequestId::new(10),
+            Some(ViewId::new(42)),
+            "solene://extensions".to_string(),
+            true,
+            true,
+        );
+        assert!(!changed);
+        assert!(state.current_prompt().is_none());
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|cmd| matches!(
+            cmd,
+            EngineCommand::AnswerPopup {
+                popup_id,
+                accept: false,
+                ..
+            } if *popup_id == RequestId::new(10)
+        )));
+
+        // Extension windows.create cannot open solene:// or file:// URLs.
+        let tabs_before = state.browser.tabs.len();
+        state.on_extension_window_request(
+            99,
+            r#"{"id":99,"kind":"create","urls":["solene://extensions"],"focused":true,"private":false}"#
+                .to_string(),
+        );
+        assert_eq!(state.browser.tabs.len(), tabs_before);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|cmd| matches!(
+            cmd,
+            EngineCommand::ExtensionWindowRequestDone {
+                window_request_id: 99,
+                error,
+                ..
+            } if !error.is_empty()
+        )));
+    }
+
+    #[test]
     fn zoom_label_formats_percentages() {
         assert_eq!(zoom_percent_label(1.0), None);
         assert_eq!(zoom_percent_label(1.1), Some(110));
         assert_eq!(zoom_percent_label(0.75), Some(75));
         assert_eq!(zoom_percent_label(f64::NAN), None);
+    }
+
+    #[test]
+    fn private_window_disables_remote_search_suggestions_even_when_configured_on() {
+        let (mut state, commands, _events) = fake_state();
+        state.private_window = true;
+        state.config.search.suggestions = true;
+        state.sync_search_engine();
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|cmd| matches!(
+            cmd,
+            EngineCommand::ConfigureSearch {
+                suggestions: false,
+                ..
+            }
+        )));
+        let req = RequestId::new(77);
+        state.find_zoom.autocomplete_request = Some(req);
+        let search = solene_engine::AutocompleteEntry {
+            url: "https://duckduckgo.com/?q=secret".to_string(),
+            title: "secret".to_string(),
+            subtitle: "DuckDuckGo".to_string(),
+            source: AutocompleteSource::Search,
+        };
+        assert!(!state.on_autocomplete_results(req, vec![search]));
+        assert!(state.find_zoom.autocomplete_entries.is_empty());
     }
 }

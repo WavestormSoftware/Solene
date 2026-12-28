@@ -209,7 +209,9 @@ pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> Option
         .tab_for_view(dialog.view_id)
         .and_then(|tab_id| s.browser.tab(tab_id))
         .map(|tab| host_of_url(&tab.url))
-        .filter(|host| !host.is_empty());
+        .filter(|host| !host.is_empty())
+        .map(|host| crate::state::sanitize_and_format_site(&host));
+    let visible_site = host.clone().unwrap_or_else(|| "This page".to_string());
     let accessible_label = match host {
         Some(host) => format!("{title} from {host}"),
         None => title.to_string(),
@@ -235,6 +237,23 @@ pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> Option
             12.0,
             32.0,
             Color::BLACK.alpha(if t.dark { 0.5 } else { 0.18 }),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    ui_text("PAGE DIALOG", t, 10.5, 650.0, t.text_muted)
+                        .grow(1.0)
+                        .a11y_hidden(),
+                )
+                .child(
+                    ui_text(visible_site, t, 11.5, 600.0, t.text_secondary)
+                        .key("dialog-site")
+                        .truncate()
+                        .a11y_hidden(),
+                ),
         )
         .child(
             ui_text(title, t, 16.0, 650.0, t.text)

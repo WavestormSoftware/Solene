@@ -1,12 +1,11 @@
 //! Page context menu overlay. Owned by the find/zoom/menus builder.
 
-#![allow(unused_imports)]
 use rune::{Color, Cx, El, Tx, col, el, row};
 
 use solene_core::{SidebarSide, ViewId};
 use solene_engine::{ContextMenuAction, ContextMenuKind, ContextMenuRequested};
 
-use crate::state::{State, TOOLBAR_HEIGHT, engine_search, search_url};
+use crate::state::{State, TOOLBAR_HEIGHT, engine_search};
 use crate::theme::ThemeTokens;
 use crate::view::widgets::{focus_border, ui_text};
 
@@ -29,10 +28,11 @@ enum Action {
     Paste,
     SearchSelection(String),
     OpenOtherBrowser,
+    ExtensionMenuClick(u64),
 }
 
 struct Entry {
-    key: &'static str,
+    key: String,
     label: String,
     enabled: bool,
     action: Action,
@@ -43,13 +43,97 @@ enum RowEntry {
     Separator,
 }
 
-fn item(key: &'static str, label: impl Into<String>, enabled: bool, action: Action) -> Entry {
+fn item(key: impl Into<String>, label: impl Into<String>, enabled: bool, action: Action) -> Entry {
     Entry {
-        key,
+        key: key.into(),
         label: label.into(),
         enabled,
         action,
     }
+}
+
+#[derive(Debug, Clone)]
+struct ParsedExtensionMenuItem {
+    id: u64,
+    parent_id: Option<u64>,
+    item_type: String,
+    title: String,
+    enabled: bool,
+    checked: bool,
+}
+
+#[derive(Debug, Clone)]
+struct ParsedExtensionMenu {
+    extension_name: String,
+    items: Vec<ParsedExtensionMenuItem>,
+}
+
+fn parse_extension_menus(json: &str) -> Vec<ParsedExtensionMenu> {
+    let Ok(serde_json::Value::Array(menus)) = serde_json::from_str::<serde_json::Value>(json)
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut total_items = 0usize;
+    for menu in menus.iter().take(32) {
+        let extension_name = menu
+            .get("extension_name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let Some(items_arr) = menu.get("items").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        let mut items = Vec::new();
+        for raw in items_arr {
+            if total_items >= 200 {
+                break;
+            }
+            let Some(id) = raw.get("id").and_then(serde_json::Value::as_u64) else {
+                continue;
+            };
+            if id == 0 {
+                continue;
+            }
+            let parent_id = raw.get("parent_id").and_then(serde_json::Value::as_u64);
+            let item_type = raw
+                .get("type")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("normal")
+                .to_string();
+            let title = raw
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let enabled = raw
+                .get("enabled")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true);
+            let checked = raw
+                .get("checked")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            items.push(ParsedExtensionMenuItem {
+                id,
+                parent_id,
+                item_type,
+                title,
+                enabled,
+                checked,
+            });
+            total_items += 1;
+        }
+        if !items.is_empty() {
+            out.push(ParsedExtensionMenu {
+                extension_name,
+                items,
+            });
+        }
+    }
+    out
 }
 
 fn push_group(rows: &mut Vec<RowEntry>, group: Vec<Entry>) {
@@ -294,6 +378,60 @@ fn menu_entries(s: &State, request: &ContextMenuRequested) -> Vec<RowEntry> {
         push_group(&mut rows, group);
     }
 
+    if let Some(raw_menus) = request.extension_menus_json.as_deref() {
+        for menu in parse_extension_menus(raw_menus) {
+            let parent_ids: std::collections::HashSet<u64> = menu
+                .items
+                .iter()
+                .filter_map(|item| item.parent_id)
+                .collect();
+            let mut started_group = false;
+            for ext_item in &menu.items {
+                if ext_item.item_type == "separator" {
+                    if started_group && !matches!(rows.last(), Some(RowEntry::Separator)) {
+                        rows.push(RowEntry::Separator);
+                    }
+                    continue;
+                }
+                if !started_group {
+                    if !rows.is_empty() && !matches!(rows.last(), Some(RowEntry::Separator)) {
+                        rows.push(RowEntry::Separator);
+                    }
+                    started_group = true;
+                }
+                let is_submenu_parent = parent_ids.contains(&ext_item.id);
+                let mut label = if ext_item.title.is_empty() {
+                    if menu.extension_name.is_empty() {
+                        "Extension action".to_string()
+                    } else {
+                        menu.extension_name.clone()
+                    }
+                } else {
+                    ext_item.title.clone()
+                };
+                if ext_item.checked
+                    && (ext_item.item_type == "checkbox" || ext_item.item_type == "radio")
+                {
+                    label = format!("✓ {label}");
+                }
+                if ext_item.parent_id.is_some() {
+                    label = format!("  {label}");
+                } else if !menu.extension_name.is_empty()
+                    && menu.items.len() == 1
+                    && !label.contains(&menu.extension_name)
+                {
+                    label = format!("{}: {label}", menu.extension_name);
+                }
+                rows.push(RowEntry::Item(item(
+                    format!("ctx-ext-{}", ext_item.id),
+                    label,
+                    ext_item.enabled && !is_submenu_parent,
+                    Action::ExtensionMenuClick(ext_item.id),
+                )));
+            }
+        }
+    }
+
     rows
 }
 
@@ -322,10 +460,11 @@ fn perform(s: &mut State, tx: &mut Tx, action: &Action, view_id: ViewId) {
         Action::Paste => s.request_page_paste(tx),
         Action::SearchSelection(text) => s.search_in_new_tab(text),
         Action::OpenOtherBrowser => s.open_in_other_browser(),
+        Action::ExtensionMenuClick(item_id) => s.extension_context_menu_click(view_id, *item_id),
     }
 }
 
-pub(crate) fn menu_item_keys(s: &State, request: &ContextMenuRequested) -> Vec<&'static str> {
+pub(crate) fn menu_item_keys(s: &State, request: &ContextMenuRequested) -> Vec<String> {
     menu_entries(s, request)
         .into_iter()
         .filter_map(|row| match row {
@@ -336,7 +475,7 @@ pub(crate) fn menu_item_keys(s: &State, request: &ContextMenuRequested) -> Vec<&
 }
 
 fn context_item(s: &State, t: &ThemeTokens, entry: Entry, view_id: ViewId) -> El {
-    let focused = s.focused_key.as_deref() == Some(entry.key);
+    let focused = s.focused_key.as_deref() == Some(entry.key.as_str());
     let enabled = entry.enabled;
     let color = if enabled { t.text } else { t.text_muted };
     let hover = if enabled {
@@ -537,6 +676,7 @@ mod tests {
             image_can_be_copied: false,
             image_mime_type: None,
             has_media: false,
+            extension_menus_json: None,
         }
     }
 
@@ -771,5 +911,69 @@ mod tests {
                     .label()
                     .is_some_and(|label| label.contains("Context menu"))
         }));
+    }
+
+    #[test]
+    fn extension_context_menu_items_render_and_dispatch_click() {
+        let (mut rt, commands) = setup();
+        let mut req = request(ContextMenuKind::Page);
+        req.page_url = Some("https://example.com/".to_string());
+        req.extension_menus_json = Some(
+            serde_json::json!([
+                {
+                    "extension_id": "demo@example",
+                    "extension_name": "Demo Ext",
+                    "items": [
+                        {
+                            "id": 77,
+                            "parent_id": null,
+                            "type": "checkbox",
+                            "title": "Pin this page",
+                            "enabled": true,
+                            "checked": true
+                        },
+                        {
+                            "id": 78,
+                            "parent_id": null,
+                            "type": "separator",
+                            "title": "",
+                            "enabled": true,
+                            "checked": false
+                        },
+                        {
+                            "id": 79,
+                            "parent_id": null,
+                            "type": "normal",
+                            "title": "Disabled action",
+                            "enabled": false,
+                            "checked": false
+                        }
+                    ]
+                }
+            ])
+            .to_string(),
+        );
+        show(&mut rt, req);
+        assert!(rt.find("ctx-ext-77").is_some());
+        assert!(rt.find("ctx-ext-79").is_some());
+        let tree = rt.accessibility_tree();
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.author_id() == Some("ctx-ext-77")
+                && node
+                    .label()
+                    .is_some_and(|label| label.contains("✓ Pin this page"))
+        }));
+        let _ = take_commands(&commands);
+        click(&mut rt, "ctx-ext-77");
+        let sent = take_commands(&commands);
+        assert!(matches!(
+            sent.as_slice(),
+            [EngineCommand::ExtensionContextMenuClick {
+                view_id,
+                item_id: 77,
+                modifiers: 0,
+                ..
+            }] if *view_id == ViewId::new(4)
+        ));
     }
 }

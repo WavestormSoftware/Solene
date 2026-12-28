@@ -70,6 +70,17 @@ void BridgeEngine::defer_or_release_backing_store(BridgeView& view, i32 bitmap_i
     view.release_backing_store_now(bitmap_id);
 }
 
+void BridgeEngine::clear_view_frame_accounting(solene_view_id view_id)
+{
+    m_bitmap_frame_refs.erase(view_id);
+    m_deferred_bitmap_releases.erase(view_id);
+    for (auto& [frame_id, info] : m_frame_info) {
+        (void)frame_id;
+        if (info.view_id == view_id)
+            info.bitmap_id.clear();
+    }
+}
+
 void BridgeView::emit_current_frame()
 {
     auto frame = backing_stores().displayed_frame();
@@ -92,6 +103,8 @@ void BridgeView::emit_current_frame()
 
 void BridgeView::did_accept_presented_backing_store(i32, Gfx::IntRect)
 {
+    if (m_suppress_bootstrap_frames)
+        return;
     if (!should_emit())
         return;
     emit_current_frame();
@@ -218,8 +231,11 @@ void BridgeEngine::emit_frame_ready_dmabuf(solene_view_id view_id, Gfx::LinuxDma
     event.u.frame_ready.frame_id = frame_id;
     event.u.frame_ready.frame_kind = SOLENE_FRAME_KIND_DMABUF;
     event.u.frame_ready.reserved = 0;
-    event.u.frame_ready.frame.dmabuf.width = static_cast<uint32_t>(painted_width);
-    event.u.frame_ready.frame.dmabuf.height = static_cast<uint32_t>(painted_height);
+    // Import MUST use the buffer's full allocated size because pitch and
+    // DRM format modifier belong to the allocation; pass painted_width/height
+    // separately so the UI crops to the painted viewport region when drawing.
+    event.u.frame_ready.frame.dmabuf.width = static_cast<uint32_t>(dmabuf.size.width());
+    event.u.frame_ready.frame.dmabuf.height = static_cast<uint32_t>(dmabuf.size.height());
     event.u.frame_ready.frame.dmabuf.drm_format = dmabuf.drm_format;
     event.u.frame_ready.frame.dmabuf.object_count = static_cast<uint32_t>(dmabuf.objects.size());
     event.u.frame_ready.frame.dmabuf.modifier = dmabuf.modifier;
@@ -227,6 +243,8 @@ void BridgeEngine::emit_frame_ready_dmabuf(solene_view_id view_id, Gfx::LinuxDma
     event.u.frame_ready.frame.dmabuf.planes = planes;
     event.u.frame_ready.frame.dmabuf.plane_count = static_cast<uint32_t>(dmabuf.planes.size());
     event.u.frame_ready.frame.dmabuf.reserved = 0;
+    event.u.frame_ready.frame.dmabuf.painted_width = static_cast<uint32_t>(painted_width);
+    event.u.frame_ready.frame.dmabuf.painted_height = static_cast<uint32_t>(painted_height);
     emit(event);
 }
 

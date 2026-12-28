@@ -748,11 +748,9 @@ value = "untouched" # unknown section comment
         assert!(updated.contains("[layout]"));
         assert!(updated.contains("[toolbar]"));
         assert!(updated.contains("[keys]"));
-        // Unknown lines stay, so the result is not parsed by the strict schema.
-        assert!(parse_config(&updated).is_err());
-        let err = parse_config(&updated).unwrap_err();
-        assert!(err.line.is_some(), "{err}");
-        assert!(err.message.contains("mystery") || err.message.contains("custom_key"));
+        // Unknown keys and sections stay and are tolerated by the config parser.
+        let reparsed = parse_config(&updated).expect("unknown keys and sections should parse");
+        assert_eq!(reparsed, config);
     }
 
     #[test]

@@ -177,6 +177,9 @@ void BridgeEngine::handle_command(Command const& command)
     case CommandKind::ContextMenuAction:
         handle_context_menu_action(command);
         break;
+    case CommandKind::ExtensionContextMenuClick:
+        handle_extension_context_menu_click(command);
+        break;
     case CommandKind::DownloadUrl:
         handle_download_url(command);
         break;
@@ -268,6 +271,8 @@ void BridgeEngine::handle_command(Command const& command)
         handle_extension_window_request_done(command);
         break;
     case CommandKind::Shutdown:
+        m_tearing_down = true;
+        shutdown_extensions();
         destroy_all_views(true);
         if (m_event_loop)
             m_event_loop->quit(0);
@@ -425,7 +430,26 @@ bool BridgeEngine::destroy_view(solene_view_id view_id, bool notify_closed, bool
             m_extension_popups.erase(popup_it);
         }
         m_extension_sidebars.erase(view_id);
+    } else if (view_id != 0) {
+        // An owner tab is closing: close any extension popup or sidebar tied
+        // to it first so auxiliary views never outlive their owner.
+        if (auto owner_popup = m_popup_by_owner.find(view_id); owner_popup != m_popup_by_owner.end()) {
+            auto popup_view_id = owner_popup->second;
+            destroy_view(popup_view_id, false, false);
+        }
+        Vector<solene_view_id> owned_sidebars;
+        for (auto const& [sidebar_view_id, record] : m_extension_sidebars) {
+            if (record.owner_bridge_view_id == view_id)
+                owned_sidebars.append(sidebar_view_id);
+        }
+        for (auto sidebar_view_id : owned_sidebars)
+            destroy_view(sidebar_view_id, false, false);
     }
+
+    // Re-lookup after any re-entrant callbacks into m_views.
+    it = m_views.find(view_id);
+    if (it == m_views.end())
+        return false;
 
     auto view = std::move(it->second);
     m_views.erase(it);

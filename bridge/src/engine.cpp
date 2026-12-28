@@ -78,7 +78,7 @@ static_assert(sizeof(solene_dmabuf_plane) == 12);
 static_assert(offsetof(solene_dmabuf_plane, object_index) == 0);
 static_assert(offsetof(solene_dmabuf_plane, offset) == 4);
 static_assert(offsetof(solene_dmabuf_plane, pitch) == 8);
-static_assert(sizeof(solene_dmabuf_frame) == 48);
+static_assert(sizeof(solene_dmabuf_frame) == 56);
 static_assert(offsetof(solene_dmabuf_frame, width) == 0);
 static_assert(offsetof(solene_dmabuf_frame, height) == 4);
 static_assert(offsetof(solene_dmabuf_frame, drm_format) == 8);
@@ -88,7 +88,9 @@ static_assert(offsetof(solene_dmabuf_frame, object_fds) == 24);
 static_assert(offsetof(solene_dmabuf_frame, planes) == 32);
 static_assert(offsetof(solene_dmabuf_frame, plane_count) == 40);
 static_assert(offsetof(solene_dmabuf_frame, reserved) == 44);
-static_assert(sizeof(solene_frame_ready_event) == 72);
+static_assert(offsetof(solene_dmabuf_frame, painted_width) == 48);
+static_assert(offsetof(solene_dmabuf_frame, painted_height) == 52);
+static_assert(sizeof(solene_frame_ready_event) == 80);
 static_assert(offsetof(solene_frame_ready_event, view_id) == 0);
 static_assert(offsetof(solene_frame_ready_event, frame_id) == 8);
 static_assert(offsetof(solene_frame_ready_event, frame_kind) == 16);
@@ -179,12 +181,13 @@ static_assert(offsetof(solene_find_in_page_event, reserved) == 20);
 static_assert(sizeof(solene_zoom_changed_event) == 16);
 static_assert(offsetof(solene_zoom_changed_event, view_id) == 0);
 static_assert(offsetof(solene_zoom_changed_event, zoom) == 8);
-static_assert(sizeof(solene_context_menu_requested_event) == 96);
+static_assert(sizeof(solene_context_menu_requested_event) == 112);
 static_assert(offsetof(solene_context_menu_requested_event, view_id) == 0);
 static_assert(offsetof(solene_context_menu_requested_event, link_url) == 32);
 static_assert(offsetof(solene_context_menu_requested_event, page_url) == 48);
 static_assert(offsetof(solene_context_menu_requested_event, selected_text) == 64);
 static_assert(offsetof(solene_context_menu_requested_event, image_mime_type) == 80);
+static_assert(offsetof(solene_context_menu_requested_event, extension_menus_json) == 96);
 static_assert(sizeof(solene_permission_requested_event) == 48);
 static_assert(offsetof(solene_permission_requested_event, permission_id) == 0);
 static_assert(offsetof(solene_permission_requested_event, view_id) == 8);
@@ -251,16 +254,21 @@ static_assert(sizeof(solene_extension_notice_event) == 32);
 static_assert(sizeof(solene_extension_window_request_event) == 24);
 static_assert(offsetof(solene_extension_window_request_event, request_id) == 0);
 static_assert(offsetof(solene_extension_window_request_event, json) == 8);
-static_assert(sizeof(solene_event) == 104);
+static_assert(sizeof(solene_event) == 120);
 static_assert(offsetof(solene_event, type) == 0);
 static_assert(offsetof(solene_event, u) == 8);
-static_assert(sizeof(solene_bridge_options) == 48);
+static_assert(sizeof(solene_bridge_options) == 72);
 static_assert(offsetof(solene_bridge_options, api_version) == 0);
 static_assert(offsetof(solene_bridge_options, flags) == 4);
 static_assert(offsetof(solene_bridge_options, sdk_directory) == 8);
 static_assert(offsetof(solene_bridge_options, profile_directory) == 24);
 static_assert(offsetof(solene_bridge_options, mode) == 40);
 static_assert(offsetof(solene_bridge_options, reserved) == 44);
+static_assert(offsetof(solene_bridge_options, presentation_gpu_enabled) == 48);
+static_assert(offsetof(solene_bridge_options, presentation_render_node_major) == 52);
+static_assert(offsetof(solene_bridge_options, presentation_render_node_minor) == 56);
+static_assert(offsetof(solene_bridge_options, presentation_modifier_count) == 60);
+static_assert(offsetof(solene_bridge_options, presentation_modifiers) == 64);
 #endif
 
 namespace solene {
@@ -278,6 +286,8 @@ public:
         , m_engine(engine)
     {
     }
+
+    void detach_engine() { m_engine = nullptr; }
 
     virtual NonnullRefPtr<Core::Promise<ByteString>> ask_user_for_download_path(ByteString const& file) const override
     {
@@ -648,6 +658,18 @@ BridgeEngine::BridgeEngine(solene_bridge_options const& options, solene_event_ca
         m_profile_directory.assign(options.profile_directory.data, options.profile_directory.len);
     m_mode = options.mode;
     m_private_profile = (options.flags & SOLENE_BRIDGE_FLAG_PRIVATE_PROFILE) != 0;
+    m_has_render_node = options.presentation_render_node_major != 0
+        || options.presentation_render_node_minor != 0;
+    m_render_node = {
+        options.presentation_render_node_major,
+        options.presentation_render_node_minor,
+    };
+    if (options.presentation_modifiers && options.presentation_modifier_count > 0) {
+        m_presentation_modifiers.ensure_capacity(options.presentation_modifier_count);
+        for (uint32_t i = 0; i < options.presentation_modifier_count; ++i)
+            m_presentation_modifiers.append(options.presentation_modifiers[i]);
+    }
+    m_gpu_enabled = options.presentation_gpu_enabled != 0 && !m_presentation_modifiers.is_empty();
 }
 
 BridgeEngine::~BridgeEngine()
@@ -865,6 +887,7 @@ void BridgeEngine::run()
                     }
                 }
             }
+            static_cast<BridgeApplication&>(*application).detach_engine();
         }
     }
 

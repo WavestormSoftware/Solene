@@ -1,7 +1,5 @@
 //! Browser UI state, engine event mapping, navigation helpers and snapshot scenes.
 
-#![allow(unused_imports)]
-
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,7 +20,7 @@ use solene_engine::{
 };
 
 use crate::input_map;
-use crate::theme::{ThemeTokens, resolve_theme};
+use crate::theme::ThemeTokens;
 
 pub(crate) const DEFAULT_WINDOW_WIDTH: f32 = 1280.0;
 pub(crate) const DEFAULT_WINDOW_HEIGHT: f32 = 800.0;
@@ -183,7 +181,6 @@ pub(crate) struct State {
     applied_appearance: (AppearanceMode, bool),
     pub viewport: ViewportSize,
     pub extensions: ExtensionsUi,
-    #[allow(dead_code)]
     pub(crate) dialogs: DialogsState,
     surfaces: HashMap<ViewId, NativeSurface>,
     buffer_recycler: Option<BufferRecycler>,
@@ -195,6 +192,9 @@ pub(crate) struct State {
     view_cursors: HashMap<ViewId, Cursor>,
     view_ime: HashMap<ViewId, PageImeState>,
     clipboard_primed: bool,
+    pending_initial_url: Option<String>,
+    defer_session_restore: bool,
+    startup_gpu_wait_ticks: u8,
     pub(crate) popup_allowlist: HashSet<String>,
     pub(crate) user_action_at: HashMap<TabId, std::time::Instant>,
     pub(crate) private_window: bool,
@@ -225,6 +225,24 @@ pub(crate) fn poll_state(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.sync_clipboard_from_system(tx);
     }
     let mut changed = s.sync_presentation_gpu();
+    let gpu_ready_for_startup = !s.engine.capabilities().dmabuf_frames
+        || s.gpu.configured
+        || s.startup_gpu_wait_ticks >= 10;
+    if !gpu_ready_for_startup {
+        s.startup_gpu_wait_ticks = s.startup_gpu_wait_ticks.saturating_add(1);
+        tx.wake_after(Duration::from_millis(16));
+    } else {
+        if s.defer_session_restore {
+            s.defer_session_restore = false;
+            s.restore_session_on_start();
+            s.sync_address_text_now();
+            changed = true;
+        }
+        if let Some(url) = s.pending_initial_url.take() {
+            s.navigate_active(&url);
+            changed = true;
+        }
+    }
     changed |= s.drain_frame_callbacks();
     changed |= s.drain_engine();
     if std::mem::take(&mut s.engine_drain_pending) {
@@ -251,10 +269,28 @@ impl State {
         Self::new_with_data_dir(engine, config_store, None)
     }
 
+    #[cfg(test)]
     pub(crate) fn new_with_data_dir(
         engine: Box<dyn Engine>,
         config_store: ConfigStore,
         data_dir: Option<std::path::PathBuf>,
+    ) -> Self {
+        Self::new_with_data_dir_options(engine, config_store, data_dir, false)
+    }
+
+    pub(crate) fn new_for_app(
+        engine: Box<dyn Engine>,
+        config_store: ConfigStore,
+        data_dir: Option<std::path::PathBuf>,
+    ) -> Self {
+        Self::new_with_data_dir_options(engine, config_store, data_dir, true)
+    }
+
+    fn new_with_data_dir_options(
+        engine: Box<dyn Engine>,
+        config_store: ConfigStore,
+        data_dir: Option<std::path::PathBuf>,
+        defer_session_restore: bool,
     ) -> Self {
         let config = config_store.config().clone();
         let config_error = config_store.last_error().cloned();
@@ -318,6 +354,9 @@ impl State {
             view_cursors: HashMap::new(),
             view_ime: HashMap::new(),
             clipboard_primed: false,
+            pending_initial_url: None,
+            defer_session_restore: false,
+            startup_gpu_wait_ticks: 0,
             popup_allowlist: HashSet::new(),
             user_action_at: HashMap::new(),
             private_window: false,
@@ -336,9 +375,17 @@ impl State {
             shutdown_requested: false,
             engine_drain_pending: false,
         };
-        state.restore_session_on_start();
+        if defer_session_restore {
+            state.defer_session_restore = true;
+        } else {
+            state.restore_session_on_start();
+        }
         state.sync_address_text_now();
         state
+    }
+
+    pub(crate) fn set_pending_initial_url(&mut self, url: String) {
+        self.pending_initial_url = Some(url);
     }
 
     pub(crate) fn set_private_window(&mut self, private: bool) {
@@ -413,12 +460,16 @@ impl State {
         self.view_cursors
             .retain(|view_id, _| current.contains(view_id));
         self.view_ime.retain(|view_id, _| current.contains(view_id));
+        self.surfaces.retain(|view_id, _| current.contains(view_id));
 
         for view_id in views {
             let want_visible = self.window_visible && active_view == Some(view_id);
             let previous_visible = self.view_visible.get(&view_id).copied();
             let visibility_changed = previous_visible != Some(want_visible);
             if visibility_changed {
+                if !want_visible && let Some(surface) = self.surfaces.get(&view_id) {
+                    surface.clear();
+                }
                 self.send_set_visible(view_id, want_visible);
                 self.view_visible.insert(view_id, want_visible);
             }
@@ -506,7 +557,11 @@ impl State {
         if !self.suggestions_open {
             return Vec::new();
         }
-        suggestions_for(&self.config, &self.address_edit.text)
+        suggestions_for_mode(
+            &self.config,
+            &self.address_edit.text,
+            !self.engine.capabilities().dmabuf_frames,
+        )
     }
 
     pub(crate) fn next_request(&mut self) -> RequestId {
@@ -560,6 +615,9 @@ impl State {
         match event {
             EngineEvent::Reply { request_id, reply } => self.handle_reply(request_id, reply),
             EngineEvent::LoadStarted { view_id, url } => {
+                if is_solene_scheme(&url) {
+                    return false;
+                }
                 let prompts_changed = self.prune_view_prompts(view_id);
                 if self
                     .find_zoom
@@ -595,6 +653,9 @@ impl State {
                 prompts_changed || true
             }
             EngineEvent::UrlChanged { view_id, url } => {
+                if is_solene_scheme(&url) {
+                    return false;
+                }
                 let Some(tab_id) = self.tab_for_view(view_id) else {
                     return false;
                 };
@@ -648,6 +709,9 @@ impl State {
                     .set_history_flags(tab_id, can_go_back, can_go_forward)
             }
             EngineEvent::LoadFinished { view_id, url } => {
+                if is_solene_scheme(&url) {
+                    return false;
+                }
                 let Some(tab_id) = self.tab_for_view(view_id) else {
                     return false;
                 };
@@ -686,6 +750,8 @@ impl State {
                 {
                     self.find_zoom.context_menu = None;
                 }
+                self.surfaces.remove(&view_id);
+                self.gpu.fallback_views.remove(&view_id);
                 self.find_zoom.zoom_by_view.remove(&view_id);
                 self.view_ime.remove(&view_id);
                 self.view_cursors.remove(&view_id);
@@ -953,7 +1019,11 @@ impl State {
                         }
                     }
                     EngineEvent::ViewClosed { view_id } | EngineEvent::Crashed { view_id, .. } => {
-                        seen_later_frame.remove(view_id);
+                        // Earlier frames in the same batch belong to a view that
+                        // closed or crashed later in the batch; mark them
+                        // superseded so they are released immediately without
+                        // uploading to Rune.
+                        seen_later_frame.insert(*view_id);
                     }
                     _ => {}
                 }

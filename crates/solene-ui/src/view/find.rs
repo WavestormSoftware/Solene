@@ -1,7 +1,6 @@
 //! Find-in-page bar. Owned by the find/zoom/menus builder.
 
-#![allow(unused_imports)]
-use rune::{Align, Color, Cx, El, Key, KeyEvent, Tx, col, icon, row, text_input};
+use rune::{Align, Color, Cx, El, Key, KeyEvent, Tx, icon, row, text_input};
 
 use crate::icons::{ARROW_LEFT, ARROW_RIGHT, SEARCH, X};
 use crate::state::{State, TOOLBAR_HEIGHT, find_count_text};

@@ -62,8 +62,14 @@ pub struct DmaBufPlane {
 
 #[derive(Debug)]
 pub struct DmaBufFrame {
+    /// Full allocated buffer width (matches plane pitches and DRM modifier).
     pub width: u32,
+    /// Full allocated buffer height (matches plane pitches and DRM modifier).
     pub height: u32,
+    /// Painted viewport width inside `0..=width` for clean-aperture cropping.
+    pub painted_width: u32,
+    /// Painted viewport height inside `0..=height` for clean-aperture cropping.
+    pub painted_height: u32,
     pub drm_format: u32,
     pub modifier: u64,
     pub objects: Vec<OwnedFd>,
@@ -80,7 +86,7 @@ impl FrameData {
     pub fn dimensions(&self) -> (u32, u32) {
         match self {
             Self::Cpu(frame) => (frame.width, frame.height),
-            Self::DmaBuf(frame) => (frame.width, frame.height),
+            Self::DmaBuf(frame) => (frame.painted_width, frame.painted_height),
         }
     }
 }
@@ -338,6 +344,7 @@ pub struct ContextMenuRequested {
     pub image_can_be_copied: bool,
     pub image_mime_type: Option<String>,
     pub has_media: bool,
+    pub extension_menus_json: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -616,6 +623,12 @@ pub enum EngineCommand {
         request_id: RequestId,
         view_id: ViewId,
         action: ContextMenuAction,
+    },
+    ExtensionContextMenuClick {
+        request_id: RequestId,
+        view_id: ViewId,
+        item_id: u64,
+        modifiers: u32,
     },
     DownloadUrl {
         request_id: RequestId,
