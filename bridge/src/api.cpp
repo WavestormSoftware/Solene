@@ -28,6 +28,8 @@ solene_status solene_bridge_create(solene_bridge_options const* options, solene_
         return SOLENE_STATUS_INVALID_REQUEST;
     if (options->reserved != 0)
         return SOLENE_STATUS_INVALID_REQUEST;
+    if (options->presentation_modifier_count > 0 && !options->presentation_modifiers)
+        return SOLENE_STATUS_INVALID_REQUEST;
     if (options->mode != SOLENE_BRIDGE_MODE_NORMAL && options->mode != SOLENE_BRIDGE_MODE_SMOKE_TEST)
         return SOLENE_STATUS_INVALID_REQUEST;
     if (options->mode == SOLENE_BRIDGE_MODE_NORMAL) {

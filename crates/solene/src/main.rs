@@ -5,12 +5,22 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "real")]
+use std::collections::VecDeque;
 use std::path::PathBuf;
+#[cfg(feature = "real")]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "real")]
+use std::sync::{Arc, Mutex};
 
 #[cfg(feature = "real")]
 use solene_core::default_profile_dir;
 use solene_core::{ConfigStore, default_config_path};
 use solene_engine::Engine;
+#[cfg(feature = "real")]
+use solene_engine::{
+    BufferRecycler, EngineCapabilities, EngineCommand, EngineError, EngineEvent, WakeCallback,
+};
 
 #[cfg(any(feature = "mock", not(feature = "real")))]
 use solene_engine::mock::MockEngine;
@@ -426,10 +436,7 @@ fn copy_private_profile_extensions(
         {
             let filtered: Vec<serde_json::Value> = unpinned
                 .into_iter()
-                .filter(|item| {
-                    item.as_str()
-                        .is_some_and(|id| allowed_ids.contains(id))
-                })
+                .filter(|item| item.as_str().is_some_and(|id| allowed_ids.contains(id)))
                 .collect();
             obj.insert("unpinned".to_string(), serde_json::Value::Array(filtered));
         }
@@ -448,8 +455,8 @@ fn copy_private_profile_extensions(
     {
         let source_root =
             std::fs::canonicalize(source_profile).unwrap_or_else(|_| source_profile.to_path_buf());
-        let dest_root =
-            std::fs::canonicalize(private_profile).unwrap_or_else(|_| private_profile.to_path_buf());
+        let dest_root = std::fs::canonicalize(private_profile)
+            .unwrap_or_else(|_| private_profile.to_path_buf());
         let source_str = source_root.to_string_lossy().into_owned();
         let dest_str = dest_root.to_string_lossy().into_owned();
         let mut filtered_map = serde_json::Map::new();
@@ -553,10 +560,270 @@ fn profile_dir() -> PathBuf {
     )
 }
 
+/// Starts `RealEngine` lazily once Rune's GPU device publishes its DRM render
+/// node and `ARGB8888` format modifiers via `ConfigurePresentationGpu` (or on
+/// the first `CreateView` when running without GPU presentation). This ensures
+/// `WebView::Application` sees the exact modifiers before spawning `ladybird-gpu`
+/// instead of racing with post-startup configuration.
+#[cfg(feature = "real")]
+struct DeferredRealEngine {
+    state: Arc<Mutex<DeferredRealState>>,
+    starter_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    recycler_target: Arc<Mutex<Option<BufferRecycler>>>,
+    start_failed: Arc<AtomicBool>,
+}
+
+#[cfg(feature = "real")]
+struct DeferredRealState {
+    options: Option<RealEngineOptions>,
+    starting: bool,
+    inner: Option<Arc<RealEngine>>,
+    closed: bool,
+    failed: Option<String>,
+    wake: Option<Arc<dyn Fn() + Send + Sync + 'static>>,
+    pending: Vec<EngineCommand>,
+    fallback_events: VecDeque<EngineEvent>,
+}
+
+#[cfg(feature = "real")]
+struct InitialGpuConfig {
+    enabled: bool,
+    render_node: Option<(u32, u32)>,
+    modifiers: Vec<u64>,
+}
+
+#[cfg(feature = "real")]
+impl DeferredRealEngine {
+    fn new(options: RealEngineOptions, start_failed: Arc<AtomicBool>) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(DeferredRealState {
+                options: Some(options),
+                starting: false,
+                inner: None,
+                closed: false,
+                failed: None,
+                wake: None,
+                pending: Vec::new(),
+                fallback_events: VecDeque::new(),
+            })),
+            starter_thread: Mutex::new(None),
+            recycler_target: Arc::new(Mutex::new(None)),
+            start_failed,
+        }
+    }
+
+    fn spawn_start_locked(
+        &self,
+        guard: &mut DeferredRealState,
+        gpu_config: Option<InitialGpuConfig>,
+    ) {
+        if guard.starting || guard.inner.is_some() || guard.closed || guard.failed.is_some() {
+            return;
+        }
+        guard.starting = true;
+        let mut options = guard.options.take().unwrap_or_default();
+        if let Some(gpu) = gpu_config {
+            options.presentation_gpu_enabled = gpu.enabled;
+            options.presentation_render_node = gpu.render_node;
+            options.presentation_modifiers = gpu.modifiers;
+        }
+        let state = Arc::clone(&self.state);
+        let recycler_target = Arc::clone(&self.recycler_target);
+        let start_failed = Arc::clone(&self.start_failed);
+        if let Ok(handle) = std::thread::Builder::new()
+            .name("solene-engine-start".to_string())
+            .spawn(move || match RealEngine::with_options(options) {
+                Ok(engine) => {
+                    let engine = Arc::new(engine);
+                    loop {
+                        let batch = {
+                            let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                            if guard.closed {
+                                guard.starting = false;
+                                guard.pending.clear();
+                                break;
+                            }
+                            if guard.pending.is_empty() {
+                                let wake = guard.wake.clone();
+                                if let Some(cb) = &wake {
+                                    let cb = Arc::clone(cb);
+                                    engine.set_wake_callback(Some(Box::new(move || cb())));
+                                }
+                                if let Some(recycler) = engine.cpu_buffer_recycler() {
+                                    *recycler_target.lock().unwrap_or_else(|e| e.into_inner()) =
+                                        Some(recycler);
+                                }
+                                guard.inner = Some(Arc::clone(&engine));
+                                guard.starting = false;
+                                drop(guard);
+                                if let Some(cb) = wake {
+                                    cb();
+                                }
+                                return;
+                            }
+                            std::mem::take(&mut guard.pending)
+                        };
+                        for queued in batch {
+                            let _ = engine.send(queued);
+                        }
+                    }
+                    let _ = engine.shutdown();
+                }
+                Err(error) => {
+                    let message = format!("failed to start the real engine: {error}");
+                    eprintln!("solene: {message}");
+                    start_failed.store(true, Ordering::SeqCst);
+                    let wake = {
+                        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.starting = false;
+                        guard.failed = Some(message);
+                        guard.pending.clear();
+                        guard
+                            .fallback_events
+                            .push_back(EngineEvent::ShutdownRequested);
+                        guard.wake.clone()
+                    };
+                    if let Some(cb) = wake {
+                        cb();
+                    }
+                }
+            })
+        {
+            *self
+                .starter_thread
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(handle);
+        }
+    }
+}
+
+#[cfg(feature = "real")]
+impl Engine for DeferredRealEngine {
+    fn capabilities(&self) -> EngineCapabilities {
+        EngineCapabilities {
+            cpu_frames: true,
+            dmabuf_frames: true,
+            popups: true,
+            crash_events: true,
+        }
+    }
+
+    fn send(&self, command: EngineCommand) -> Result<(), EngineError> {
+        let engine = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(engine) = &guard.inner {
+                Some(Arc::clone(engine))
+            } else if guard.closed {
+                return Err(EngineError::Closed);
+            } else if let Some(message) = &guard.failed {
+                return Err(EngineError::Backend(message.clone()));
+            } else {
+                let trigger = match &command {
+                    EngineCommand::ConfigurePresentationGpu {
+                        render_node,
+                        modifiers,
+                        enable,
+                        ..
+                    } => Some(Some(InitialGpuConfig {
+                        enabled: *enable,
+                        render_node: *render_node,
+                        modifiers: modifiers.clone(),
+                    })),
+                    EngineCommand::CreateView { .. } => Some(None),
+                    _ => None,
+                };
+                guard.pending.push(command);
+                if let Some(gpu_config) = trigger {
+                    self.spawn_start_locked(&mut guard, gpu_config);
+                }
+                return Ok(());
+            }
+        };
+        engine.expect("engine started").send(command)
+    }
+
+    fn poll_event(&self) -> Option<EngineEvent> {
+        let engine = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(event) = guard.fallback_events.pop_front() {
+                return Some(event);
+            }
+            guard.inner.as_ref().map(Arc::clone)
+        };
+        engine.and_then(|engine| engine.poll_event())
+    }
+
+    fn drain_events(&self, max: usize) -> Vec<EngineEvent> {
+        let (mut events, engine) = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let count = guard.fallback_events.len().min(max);
+            let events: Vec<_> = guard.fallback_events.drain(..count).collect();
+            (events, guard.inner.as_ref().map(Arc::clone))
+        };
+        if let Some(engine) = engine
+            && events.len() < max
+        {
+            events.extend(engine.drain_events(max - events.len()));
+        }
+        events
+    }
+
+    fn set_wake_callback(&self, callback: Option<WakeCallback>) {
+        let wrapped: Option<Arc<dyn Fn() + Send + Sync + 'static>> = callback.map(Arc::from);
+        let engine = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.wake = wrapped.clone();
+            guard.inner.as_ref().map(Arc::clone)
+        };
+        if let Some(engine) = engine {
+            engine.set_wake_callback(wrapped.map(|cb| -> WakeCallback { Box::new(move || cb()) }));
+        }
+    }
+
+    fn cpu_buffer_recycler(&self) -> Option<BufferRecycler> {
+        let target = Arc::clone(&self.recycler_target);
+        Some(Arc::new(move |buffer| {
+            let recycler = target.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(recycler) = recycler {
+                recycler(buffer);
+            }
+        }))
+    }
+
+    fn shutdown(&self) -> Result<(), EngineError> {
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.closed = true;
+            guard.pending.clear();
+        }
+        let starter = self
+            .starter_thread
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(handle) = starter {
+            let _ = handle.join();
+        }
+        let engine = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .inner
+            .as_ref()
+            .map(Arc::clone);
+        if let Some(engine) = engine {
+            engine.shutdown()
+        } else {
+            Ok(())
+        }
+    }
+}
+
 fn build_engine(
     use_mock: bool,
     profile_override: &Option<PathBuf>,
     private_profile: bool,
+    #[cfg(feature = "real")] start_failed: Arc<AtomicBool>,
 ) -> Result<Box<dyn Engine>, String> {
     let _ = profile_override;
     let _ = private_profile;
@@ -569,11 +836,9 @@ fn build_engine(
                 profile_directory: Some(profile),
                 mode: RealEngineMode::Normal,
                 private_profile,
+                ..Default::default()
             };
-            match RealEngine::with_options(options) {
-                Ok(engine) => return Ok(Box::new(engine)),
-                Err(error) => return Err(format!("failed to start the real engine: {error}")),
-            }
+            return Ok(Box::new(DeferredRealEngine::new(options, start_failed)));
         }
     }
     #[cfg(feature = "mock")]
@@ -612,7 +877,15 @@ fn main() {
             eprintln!("solene: could not prepare extensions for the private window: {error}");
         }
     }
-    let engine = match build_engine(mock_requested(), &private_profile, private_window) {
+    #[cfg(feature = "real")]
+    let start_failed = Arc::new(AtomicBool::new(false));
+    let engine = match build_engine(
+        mock_requested(),
+        &private_profile,
+        private_window,
+        #[cfg(feature = "real")]
+        Arc::clone(&start_failed),
+    ) {
         Ok(engine) => engine,
         Err(error) => {
             if let Some(path) = &private_profile {
@@ -632,6 +905,10 @@ fn main() {
     if let Some(path) = private_profile {
         drop(_private_profile_lock);
         cleanup_private_profile_dir(&path);
+    }
+    #[cfg(feature = "real")]
+    if start_failed.load(Ordering::SeqCst) {
+        std::process::exit(1);
     }
 }
 

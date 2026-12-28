@@ -236,27 +236,17 @@ impl State {
                 let mut release_immediately = true;
                 let in_cpu_fallback = self.gpu.fallback_views.contains(&view_id);
                 if !superseded && allowed && !in_cpu_fallback {
-                    match Self::convert_dmabuf_frame(dmabuf) {
-                        Ok(gpu_frame) => {
-                            let gpu_frame =
-                                self.attach_dmabuf_release(gpu_frame, view_id, frame_id);
-                            // The GpuFrame owns release from here on, whether
-                            // push succeeds, fails validation, or is later
-                            // skipped by the renderer.
+                    match self.build_dmabuf_video_frame(dmabuf, view_id, frame_id) {
+                        Ok(video_frame) => {
+                            // The VideoFrame owns release from here on until
+                            // both NativeSurface and any in-flight GPU work
+                            // drop their strong reference.
                             release_immediately = false;
                             let surface = self.surface_for_view(view_id);
-                            match surface.push_gpu_frame(gpu_frame, frame_id.get()) {
-                                Ok(()) => {
-                                    changed = true;
-                                    if let Some(error) = surface.last_error() {
-                                        self.gpu.last_error = Some(error);
-                                    }
-                                }
-                                Err(error) => {
-                                    eprintln!("solene: failed to import dma-buf frame: {error}");
-                                    self.gpu.last_error = Some(error);
-                                    self.request_cpu_fallback(view_id);
-                                }
+                            surface.push_video_frame(&video_frame);
+                            changed = true;
+                            if let Some(error) = surface.last_error() {
+                                self.gpu.last_error = Some(error);
                             }
                         }
                         Err(error) => {
@@ -285,21 +275,31 @@ impl State {
     }
 
     #[cfg(target_os = "linux")]
-    fn convert_dmabuf_frame(
+    fn build_dmabuf_video_frame(
+        &self,
         frame: solene_engine::DmaBufFrame,
-    ) -> Result<rune::native_surface::GpuFrame, String> {
+        view_id: ViewId,
+        frame_id: solene_core::FrameId,
+    ) -> Result<rune::VideoFrame, String> {
         use rune::native_surface::linux::{Dmabuf, DmabufBuffer, DmabufPlane as RuneDmabufPlane};
 
         let solene_engine::DmaBufFrame {
             width,
             height,
+            painted_width,
+            painted_height,
             drm_format,
             modifier,
             objects,
             planes,
         } = frame;
-        if width == 0 || height == 0 {
+        if width == 0 || height == 0 || painted_width == 0 || painted_height == 0 {
             return Err("empty dma-buf frame".to_string());
+        }
+        if painted_width > width || painted_height > height {
+            return Err(format!(
+                "dma-buf painted size {painted_width}x{painted_height} exceeds buffer {width}x{height}"
+            ));
         }
         if planes.is_empty() {
             return Err("dma-buf frame has no planes".to_string());
@@ -319,33 +319,40 @@ impl State {
                 modifier,
             });
         }
+        // Import at the buffer's full allocated size so pitch and DRM modifier
+        // always match the backing allocation, then attach a clean-aperture crop
+        // when the painted viewport is smaller than the allocated buffer.
         let buffer = DmabufBuffer::from_planes(rune_planes, [width, height], drm_format)?;
-        Ok(rune::native_surface::GpuFrame::from_dmabuf(Dmabuf::new(
-            Arc::new(buffer),
-        )))
+        let gpu_frame = rune::native_surface::GpuFrame::from_dmabuf(Dmabuf::new(Arc::new(buffer)));
+        let mut builder = rune::VideoFrame::builder_from_gpu(gpu_frame, frame_id.get())
+            .map_err(|error| error.to_string())?;
+        if painted_width < width || painted_height < height {
+            let right_inset = width - painted_width;
+            let bottom_inset = height - painted_height;
+            builder = builder
+                .crop_insets(0, 0, right_inset, bottom_inset)
+                .map_err(|error| error.to_string())?;
+        }
+        let queue = Arc::clone(&self.frame_callbacks);
+        let waker = self.render_waker.clone();
+        Ok(builder
+            .on_release(move || {
+                queue.push_release(view_id, frame_id);
+                if let Some(waker) = &waker {
+                    waker();
+                }
+            })
+            .build())
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn convert_dmabuf_frame(
-        _frame: solene_engine::DmaBufFrame,
-    ) -> Result<rune::native_surface::GpuFrame, String> {
-        Err("dma-buf frames are only supported on Linux".to_string())
-    }
-
-    fn attach_dmabuf_release(
+    fn build_dmabuf_video_frame(
         &self,
-        gpu_frame: rune::native_surface::GpuFrame,
-        view_id: ViewId,
-        frame_id: solene_core::FrameId,
-    ) -> rune::native_surface::GpuFrame {
-        let queue = Arc::clone(&self.frame_callbacks);
-        let waker = self.render_waker.clone();
-        gpu_frame.on_release(move || {
-            queue.push_release(view_id, frame_id);
-            if let Some(waker) = &waker {
-                waker();
-            }
-        })
+        _frame: solene_engine::DmaBufFrame,
+        _view_id: ViewId,
+        _frame_id: solene_core::FrameId,
+    ) -> Result<rune::VideoFrame, String> {
+        Err("dma-buf frames are only supported on Linux".to_string())
     }
 
     pub(crate) fn drain_frame_callbacks(&mut self) -> bool {
@@ -460,10 +467,18 @@ impl State {
 
     #[cfg(target_os = "linux")]
     fn runtime_gpu_signature() -> Option<GpuSignature> {
+        // Ladybird exports VK_FORMAT_B8G8R8A8_UNORM backing stores as
+        // DRM_FORMAT_ARGB8888 ('AR24'). Only advertise modifiers that Rune's
+        // Vulkan device supports for ARGB8888 so the compositor never picks a
+        // modifier valid only for another format.
+        const DRM_FORMAT_ARGB8888: u32 = 0x3432_5241;
         let target = rune::native_surface::linux::import_target()?;
         let mut modifiers = Vec::new();
-        for (_, modifier) in rune::native_surface::linux::import_formats() {
-            if modifier == u64::MAX || modifiers.contains(&modifier) {
+        for (fourcc, modifier) in rune::native_surface::linux::import_formats() {
+            if fourcc != DRM_FORMAT_ARGB8888
+                || modifier == u64::MAX
+                || modifiers.contains(&modifier)
+            {
                 continue;
             }
             modifiers.push(modifier);

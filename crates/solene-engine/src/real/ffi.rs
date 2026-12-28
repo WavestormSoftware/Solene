@@ -8,7 +8,7 @@ use solene_core::{RequestId, ViewId};
 use std::ffi::{c_char, c_void};
 use std::ptr;
 
-pub(super) const BRIDGE_API_VERSION: u32 = 6;
+pub(super) const BRIDGE_API_VERSION: u32 = 7;
 
 pub(super) const SOLENE_BRIDGE_FLAG_PRIVATE_PROFILE: u32 = 1;
 
@@ -88,6 +88,11 @@ pub(super) struct SoleneBridgeOptions {
     pub(super) profile_directory: SoleneStr,
     pub(super) mode: i32,
     pub(super) reserved: i32,
+    pub(super) presentation_gpu_enabled: u32,
+    pub(super) presentation_render_node_major: u32,
+    pub(super) presentation_render_node_minor: u32,
+    pub(super) presentation_modifier_count: u32,
+    pub(super) presentation_modifiers: *const u64,
 }
 
 #[repr(C)]
@@ -169,6 +174,8 @@ pub(super) struct SoleneDmabufFrame {
     pub(super) planes: *const SoleneDmabufPlane,
     pub(super) plane_count: u32,
     pub(super) reserved: u32,
+    pub(super) painted_width: u32,
+    pub(super) painted_height: u32,
 }
 
 #[repr(C)]

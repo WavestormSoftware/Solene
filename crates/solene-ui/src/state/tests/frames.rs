@@ -559,6 +559,8 @@ fn invalid_dmabuf_frame_requests_cpu_fallback_and_releases() {
     let frame = DmaBufFrame {
         width: 64,
         height: 64,
+        painted_width: 64,
+        painted_height: 64,
         drm_format: 0x3432_5241,
         modifier: 0,
         objects: vec![fd],
@@ -589,6 +591,75 @@ fn invalid_dmabuf_frame_requests_cpu_fallback_and_releases() {
         command,
         EngineCommand::SetViewCpuFrames { view_id, use_cpu: true, .. }
             if *view_id == ViewId::new(21)
+    )));
+}
+
+#[test]
+fn dmabuf_overallocated_buffer_imports_at_full_size_and_attaches_clean_crop() {
+    use solene_engine::{DmaBufFrame, DmaBufPlane};
+    use std::os::fd::OwnedFd;
+
+    // Create a real temp file backed fd large enough for a 1024x768 BGRA linear buffer
+    // while painting only a 768x512 viewport region (simulating Ladybird's +256 over-allocation).
+    let tmp = std::env::temp_dir().join(format!("solene-dmabuf-crop-{}.bin", std::process::id()));
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .read(true)
+        .write(true)
+        .open(&tmp)
+        .expect("create temp backing");
+    file.set_len(1024 * 768 * 4).expect("size backing");
+    let fd: OwnedFd = file.into();
+    let _ = std::fs::remove_file(&tmp);
+
+    let (mut state, commands, events) = state_with_active_view(ViewId::new(22), true);
+    let _ = take_commands(&commands);
+    let frame = DmaBufFrame {
+        width: 1024,
+        height: 768,
+        painted_width: 768,
+        painted_height: 512,
+        drm_format: 0x3432_5241, // DRM_FORMAT_ARGB8888
+        modifier: 0,             // DRM_FORMAT_MOD_LINEAR
+        objects: vec![fd],
+        planes: vec![DmaBufPlane {
+            object_index: 0,
+            offset: 0,
+            pitch: 1024 * 4,
+        }],
+    };
+    queue(
+        &events,
+        EngineEvent::FrameReady {
+            view_id: ViewId::new(22),
+            frame_id: FrameId::new(88),
+            frame: FrameData::DmaBuf(frame),
+        },
+    );
+    assert!(state.drain_engine());
+    assert!(state.gpu.last_error.is_none());
+    assert!(!state.gpu.fallback_views.contains(&ViewId::new(22)));
+
+    let vf = state
+        .surfaces
+        .get(&ViewId::new(22))
+        .and_then(|s| s.latest_video_frame())
+        .expect("video frame latched");
+    // Coded buffer size is the full 1024x768 allocation; display size is the cropped 768x512!
+    assert_eq!(vf.display().coded_size(), [1024, 768]);
+    assert_eq!(vf.display().crop().width, 768);
+    assert_eq!(vf.display().crop().height, 512);
+
+    // Dropping the surface releases the VideoFrame and queues ReleaseFrame once.
+    drop(vf);
+    state.surfaces.remove(&ViewId::new(22));
+    assert!(state.drain_frame_callbacks());
+    let sent = take_commands(&commands);
+    assert!(sent.iter().any(|cmd| matches!(
+        cmd,
+        EngineCommand::ReleaseFrame { view_id, frame_id, .. }
+            if *view_id == ViewId::new(22) && *frame_id == FrameId::new(88)
     )));
 }
 
@@ -673,7 +744,12 @@ fn crash_tab_switch_and_batch_close_release_frames_and_clear_surfaces() {
     // 3. A FrameReady followed by ViewClosed in the same batch skips upload and
     //    still releases the frame once.
     queue(&events, frame_event(ViewId::new(42), 20, 8));
-    queue(&events, EngineEvent::ViewClosed { view_id: ViewId::new(42) });
+    queue(
+        &events,
+        EngineEvent::ViewClosed {
+            view_id: ViewId::new(42),
+        },
+    );
     assert!(state.drain_engine());
     assert!(!state.surfaces.contains_key(&ViewId::new(42)));
     let sent = take_commands(&commands);

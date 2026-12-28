@@ -150,7 +150,7 @@ pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, opti
     } else {
         Some(solene_core::default_data_dir())
     };
-    let mut state = State::new_with_data_dir(engine, config_store, data_dir);
+    let mut state = State::new_for_app(engine, config_store, data_dir);
     if let Some(theme) = options
         .theme
         .as_deref()
@@ -162,7 +162,7 @@ pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, opti
         state.set_private_window(true);
     }
     if let Some(url) = options.initial_url.as_deref() {
-        state.navigate_active(url);
+        state.set_pending_initial_url(url.to_string());
     }
     let initial_scheme = desired_color_scheme(&state.config);
     if options.private_window {

@@ -184,6 +184,10 @@ pub(super) unsafe fn convert_event(
                     let dmabuf = payload.frame.dmabuf;
                     if dmabuf.width == 0
                         || dmabuf.height == 0
+                        || dmabuf.painted_width == 0
+                        || dmabuf.painted_height == 0
+                        || dmabuf.painted_width > dmabuf.width
+                        || dmabuf.painted_height > dmabuf.height
                         || dmabuf.object_count == 0
                         || dmabuf.object_count > 4
                         || dmabuf.plane_count == 0
@@ -227,6 +231,8 @@ pub(super) unsafe fn convert_event(
                         frame: FrameData::DmaBuf(DmaBufFrame {
                             width: dmabuf.width,
                             height: dmabuf.height,
+                            painted_width: dmabuf.painted_width,
+                            painted_height: dmabuf.painted_height,
                             drm_format: dmabuf.drm_format,
                             modifier: dmabuf.modifier,
                             objects,
