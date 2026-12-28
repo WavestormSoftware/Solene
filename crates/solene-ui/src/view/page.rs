@@ -9,6 +9,7 @@ use solene_core::{Density, LoadState, TabState};
 use crate::icons::{GLOBE, LOCK, SOLENE_LOGO};
 use crate::state::{PageKind, State, host_of_url};
 use crate::theme::ThemeTokens;
+use crate::view::extension_popup;
 use crate::view::widgets::{
     letter_badge, radius_for, skeleton_block, skeleton_line, tab_initial, ui_font, ui_text,
 };
@@ -22,12 +23,21 @@ fn page_padding(density: Density) -> f32 {
 }
 
 pub(crate) fn page_area(s: &State, t: &ThemeTokens, cx: &mut Cx<State>) -> El {
-    el().key("page-area")
+    let scale = cx.env().scale;
+    let card = page_card(s, t, cx);
+    let sidebar = extension_popup::sidebar_panel(s, t, scale);
+    let mut area = row()
+        .key("page-area")
         .grow(1.0)
         .min_w(0.0)
         .h_full()
-        .fill(t.page_bg)
-        .child(page_card(s, t, cx))
+        .fill(t.page_bg);
+    match sidebar {
+        Some(panel) if extension_popup::sidebar_on_left(s) => area = area.child(panel).child(card),
+        Some(panel) => area = area.child(card).child(panel),
+        None => area = area.child(card),
+    }
+    area
 }
 
 fn page_card(s: &State, t: &ThemeTokens, cx: &mut Cx<State>) -> El {
@@ -38,7 +48,8 @@ fn page_card(s: &State, t: &ThemeTokens, cx: &mut Cx<State>) -> El {
             .key("page-card")
             .role("tabpanel")
             .label("Page")
-            .w_full()
+            .grow(1.0)
+            .min_w(0.0)
             .h_full()
             .fill(t.page_card_bg)
             .radius(t.radius_card)
@@ -50,7 +61,8 @@ fn page_card(s: &State, t: &ThemeTokens, cx: &mut Cx<State>) -> El {
             .key("page-card")
             .role("tabpanel")
             .label("Page")
-            .w_full()
+            .grow(1.0)
+            .min_w(0.0)
             .h_full()
             .fill(t.page_card_bg)
     };
@@ -123,6 +135,10 @@ fn page_content(s: &State, t: &ThemeTokens, scale: f32) -> El {
                 crate::view::downloads::downloads_page(s, t, tab)
             } else if tab.url.starts_with("solene://diagnostics") {
                 crate::view::diagnostics::diagnostics_page(s, t, tab)
+            } else if tab.url.starts_with("solene://settings") {
+                crate::view::settings::settings_page(s, t, tab)
+            } else if tab.url.starts_with("solene://extensions") {
+                crate::view::extensions::manager_page(s, t, tab)
             } else {
                 match &tab.navigation.load {
                     LoadState::NewTab => new_tab_page(t, pad),

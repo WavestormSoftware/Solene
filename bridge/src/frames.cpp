@@ -77,7 +77,7 @@ void BridgeView::emit_current_frame()
         return;
 
 #ifdef USE_VULKAN_DMABUF_IMAGES
-    if (m_engine.gpu_frames_enabled()) {
+    if (m_engine.gpu_frames_enabled() && !m_presents_from_cpu_memory) {
         if (auto const* dmabuf = frame->shared_image_buffer->linux_dmabuf_handle()) {
             m_engine.emit_frame_ready_dmabuf(m_bridge_id, *dmabuf, frame->size, frame->bitmap_id);
             return;
@@ -266,6 +266,9 @@ void BridgeEngine::handle_set_view_cpu_frames(Command const& command)
     }
     bool use_cpu = command.flag != 0 || !m_gpu_enabled;
     view->set_presents_from_cpu_memory(use_cpu);
+    view->request_repaint_from_host();
+    if (view->should_emit())
+        view->emit_current_frame();
     emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
 }
 

@@ -2,19 +2,19 @@
 
 use rune::{
     Align, AutoComplete, Color, Cx, El, HasPopup, Key, KeyEvent, Side, Tx, col, el, icon, row,
-    text_input,
+    text, text_input,
 };
 use solene_core::AddressBarLayout;
 
 use crate::icons::{
     ARROW_LEFT, ARROW_RIGHT, CLOCK, COPY, ELLIPSIS, GLOBE, LOCK, MINUS, PANEL_LEFT, PUZZLE,
-    ROTATE_CW, SEARCH, SHIELD, SQUARE, STAR, USER, X,
+    ROTATE_CW, SEARCH, SQUARE, STAR, USER, X,
 };
 use crate::state::{MenuKind, State, TOOLBAR_HEIGHT};
 use crate::theme::ThemeTokens;
 use crate::view::widgets::{
     ADDRESS_HEIGHT, CONTROL_SIZE, IconButtonSpec, action_button, focus_border, input_font,
-    ui_label, ui_text,
+    radius_for, ui_font, ui_label, ui_text,
 };
 
 pub(crate) struct ToolbarMetrics {
@@ -68,7 +68,7 @@ pub(crate) fn toolbar_metrics(
     } else {
         0.0
     };
-    let right_count = right_config + s.extensions.len() + window_buttons;
+    let right_count = right_config + s.extensions.toolbar.len() + window_buttons;
     let side_slot = group_width(left_count).max(group_width(right_count) + zoom_extra);
     let available = (win_w - pad_l - pad_r - 2.0 * side_slot - 16.0).max(120.0);
     let address_w = match s.config.toolbar.address_bar {
@@ -96,14 +96,80 @@ pub(crate) fn toolbar(s: &State, t: &ThemeTokens, cx: &mut Cx<State>, win_w: f32
     if let Some(percent) = s.active_zoom_percent() {
         right_buttons.push(zoom_indicator(s, t, percent));
     }
-    for extension in &s.extensions {
-        let key = format!("tb-ext-{extension}");
+    for (index, item) in s.extensions.toolbar.iter().enumerate() {
+        let key = format!("tb-ext-action-{index}");
         let focused = s.focused_key.as_deref() == Some(key.as_str());
-        let spec = IconButtonSpec::new(key, format!("Extension: {extension}"), &SHIELD, focused)
-            .description("Extension placeholder; extensions arrive in phase 4");
-        right_buttons.push(action_button(t, spec, |s, tx| {
-            s.toggle_menu(MenuKind::Extensions, Some(tx));
-        }));
+        let enabled = item.action.enabled;
+        let title = item.title();
+        let badge = item.action.badge_text.trim();
+        let label = if badge.is_empty() {
+            format!("Extension: {title}")
+        } else {
+            format!("Extension: {title} ({badge})")
+        };
+        let description = if item.name.trim().is_empty() {
+            "Extension action".to_string()
+        } else {
+            format!("{} extension action", item.name.trim())
+        };
+        let (badge_bg, badge_fg) = crate::view::extensions::badge_colors(&item.action, t);
+        let mut button = el()
+            .key(key.clone())
+            .role("button")
+            .label(label)
+            .description(description)
+            .size(CONTROL_SIZE, CONTROL_SIZE)
+            .center()
+            .radius(t.radius_button)
+            .fill(Color::TRANSPARENT)
+            .hover(if enabled {
+                t.control_hover
+            } else {
+                Color::TRANSPARENT
+            })
+            .press(if enabled {
+                t.control_pressed
+            } else {
+                Color::TRANSPARENT
+            })
+            .focusable(enabled)
+            .disabled(!enabled)
+            .press_on_return()
+            .child(
+                icon(&PUZZLE, 16.0)
+                    .color(if enabled {
+                        t.text_secondary
+                    } else {
+                        t.text_muted
+                    })
+                    .a11y_hidden(),
+            );
+        if enabled {
+            let extension_id = item.extension_id.clone();
+            button = button.on_press(move |s: &mut State, _tx: &mut Tx| {
+                s.extension_click_action(&extension_id);
+            });
+        }
+        if !badge.is_empty() {
+            button = button.child(
+                row()
+                    .key(format!("tb-ext-badge-{index}"))
+                    .absolute(15.0, 1.0)
+                    .min_w(13.0)
+                    .h(14.0)
+                    .px(3.0)
+                    .center()
+                    .radius(radius_for(t, 7.0))
+                    .fill(badge_bg)
+                    .child(
+                        text(badge.to_string())
+                            .font(ui_font(t, 9.0, 700.0))
+                            .color(badge_fg)
+                            .a11y_hidden(),
+                    ),
+            );
+        }
+        right_buttons.push(focus_border(button, t, focused, None));
     }
     for name in &s.config.toolbar.right {
         if let Some(button) = toolbar_item_button(s, t, name) {
@@ -337,7 +403,10 @@ fn window_close_button(s: &State, t: &ThemeTokens) -> El {
     action_button(
         t,
         IconButtonSpec::new(key, "Close", &X, focused),
-        |_s, tx| tx.quit(),
+        |s, tx| {
+            s.send_closing_extension_window_report();
+            tx.quit();
+        },
     )
 }
 

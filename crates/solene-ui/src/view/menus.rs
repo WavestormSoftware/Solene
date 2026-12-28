@@ -3,7 +3,7 @@
 use rune::{Color, El, Icon, Side, Tx, col, el, icon, row, text};
 use solene_core::{AddressShows, action_label};
 
-use crate::icons::{INFO, PIN, PIN_OFF, PLUS, ROTATE_CW, SETTINGS, SHIELD, X};
+use crate::icons::{INFO, PIN, PIN_OFF, PLUS, PUZZLE, ROTATE_CW, SETTINGS, SHIELD, X};
 use crate::state::{MenuKind, State, host_of_url};
 use crate::theme::ThemeTokens;
 use crate::view::widgets::{focus_border, ui_font, ui_label, ui_text};
@@ -86,7 +86,7 @@ fn separator(t: &ThemeTokens) -> El {
 }
 
 struct MenuItem {
-    key: &'static str,
+    key: String,
     label: String,
     detail: Option<String>,
     glyph: Option<&'static Icon>,
@@ -95,14 +95,14 @@ struct MenuItem {
 
 impl MenuItem {
     fn new(
-        key: &'static str,
+        key: impl Into<String>,
         label: impl Into<String>,
         detail: Option<String>,
         glyph: Option<&'static Icon>,
         enabled: bool,
     ) -> Self {
         Self {
-            key,
+            key: key.into(),
             label: label.into(),
             detail,
             glyph,
@@ -125,7 +125,7 @@ fn menu_item(
         glyph,
         enabled,
     } = item_spec;
-    let focused = s.focused_key.as_deref() == Some(key);
+    let focused = s.focused_key.as_deref() == Some(key.as_str());
     let color = if enabled { t.text } else { t.text_muted };
     let hover = if enabled {
         t.control_hover
@@ -138,7 +138,7 @@ fn menu_item(
         Color::TRANSPARENT
     };
     let mut item = row()
-        .key(key)
+        .key(key.clone())
         .role("menuitem")
         .label(label.clone())
         .h(32.0)
@@ -349,16 +349,47 @@ fn profile_menu(s: &State, t: &ThemeTokens, mut panel: El) -> El {
 }
 
 fn extensions_menu(s: &State, t: &ThemeTokens, mut panel: El) -> El {
-    panel = panel.child(section_header(
-        "Extensions",
-        if s.extensions.is_empty() {
-            "No extensions installed."
-        } else {
-            "Installed extensions"
-        },
-        t,
-    ));
-    panel = panel.child(separator(t));
+    let count = s.extensions.installed.len();
+    let detail = match count {
+        0 => "No extensions installed.".to_string(),
+        1 => "1 installed extension".to_string(),
+        count => format!("{count} installed extensions"),
+    };
+    panel = panel.child(section_header("Extensions", detail, t));
+    if !s.extensions.installed.is_empty() {
+        for (index, extension) in s.extensions.installed.iter().enumerate() {
+            let name = if extension.name.trim().is_empty() {
+                extension.id.clone()
+            } else {
+                extension.name.clone()
+            };
+            let detail = if extension.version.trim().is_empty() {
+                extension.status_label().to_string()
+            } else {
+                format!(
+                    "v{} · {}",
+                    extension.version.trim(),
+                    extension.status_label()
+                )
+            };
+            panel = menu_item(
+                s,
+                t,
+                panel,
+                MenuItem::new(
+                    format!("extensions-item-ext-{index}"),
+                    name,
+                    Some(detail),
+                    Some(&PUZZLE),
+                    true,
+                ),
+                |s, tx| run_menu_action(s, tx, "extensions.manage"),
+            );
+        }
+        panel = panel.child(separator(t));
+    } else {
+        panel = panel.child(separator(t));
+    }
     for (key, action, label, glyph) in [
         (
             "extensions-item-install",

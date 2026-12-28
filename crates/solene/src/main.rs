@@ -166,6 +166,101 @@ fn cleanup_private_profile_dir(path: &std::path::Path) {
 }
 
 #[cfg(any(feature = "real", test))]
+fn copy_tree_skipping_locks(
+    source: &std::path::Path,
+    dest: &std::path::Path,
+) -> std::io::Result<()> {
+    if !source.is_dir() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dest)?;
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name_text = name.to_string_lossy();
+        if name_text.ends_with(".lock") {
+            continue;
+        }
+        let from = entry.path();
+        let to = dest.join(&name);
+        if from.is_dir() {
+            copy_tree_skipping_locks(&from, &to)?;
+        } else if from.is_file() {
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "real", test))]
+fn hex_encode(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+/// Ladybird binds an extension ID to the canonical package path stored in
+/// ExtensionUUIDs.json. The private copy rewrites those source-profile paths to
+/// its own ephemeral profile so packages load without touching the main profile.
+#[cfg(any(feature = "real", test))]
+fn rewrite_extension_uuid_paths(
+    uuids_file: &std::path::Path,
+    source_profile: &std::path::Path,
+    private_profile: &std::path::Path,
+) -> std::io::Result<()> {
+    let Ok(text) = std::fs::read_to_string(uuids_file) else {
+        return Ok(());
+    };
+    let source_root =
+        std::fs::canonicalize(source_profile).unwrap_or_else(|_| source_profile.to_path_buf());
+    let dest_root =
+        std::fs::canonicalize(private_profile).unwrap_or_else(|_| private_profile.to_path_buf());
+    let source_str = source_root.to_string_lossy().into_owned();
+    let dest_str = dest_root.to_string_lossy().into_owned();
+    let source_hex = hex_encode(source_str.as_bytes());
+    let dest_hex = hex_encode(dest_str.as_bytes());
+    let rewritten = text
+        .replace(&source_str, &dest_str)
+        .replace(&source_hex, &dest_hex);
+    if rewritten != text {
+        std::fs::write(uuids_file, rewritten)?;
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "real", test))]
+fn copy_private_profile_extensions(
+    source_profile: &std::path::Path,
+    private_profile: &std::path::Path,
+) -> std::io::Result<()> {
+    let source_extensions = source_profile.join("data").join("Extensions");
+    let dest_extensions = private_profile.join("data").join("Extensions");
+    if source_extensions.is_dir() {
+        copy_tree_skipping_locks(&source_extensions, &dest_extensions)?;
+        rewrite_extension_uuid_paths(
+            &dest_extensions.join("ExtensionUUIDs.json"),
+            source_profile,
+            private_profile,
+        )?;
+    }
+    let settings = source_profile.join("config").join("Settings.json");
+    if settings.is_file() {
+        let dest = private_profile.join("config").join("Settings.json");
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::copy(&settings, dest)?;
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "real", test))]
 fn profile_dir_from_args(mut args: impl Iterator<Item = String>) -> Option<PathBuf> {
     while let Some(arg) = args.next() {
         if let Some(value) = arg.strip_prefix("--profile-dir=") {
@@ -210,8 +305,10 @@ fn profile_dir() -> PathBuf {
 fn build_engine(
     use_mock: bool,
     profile_override: &Option<PathBuf>,
+    private_profile: bool,
 ) -> Result<Box<dyn Engine>, String> {
     let _ = profile_override;
+    let _ = private_profile;
     if !use_mock {
         #[cfg(feature = "real")]
         {
@@ -220,6 +317,7 @@ fn build_engine(
                 sdk_directory: None,
                 profile_directory: Some(profile),
                 mode: RealEngineMode::Normal,
+                private_profile,
             };
             match RealEngine::with_options(options) {
                 Ok(engine) => return Ok(Box::new(engine)),
@@ -252,7 +350,14 @@ fn main() {
     } else {
         None
     };
-    let engine = match build_engine(mock_requested(), &private_profile) {
+    #[cfg(feature = "real")]
+    if let Some(path) = &private_profile {
+        let source = profile_dir();
+        if let Err(error) = copy_private_profile_extensions(&source, path) {
+            eprintln!("solene: could not prepare extensions for the private window: {error}");
+        }
+    }
+    let engine = match build_engine(mock_requested(), &private_profile, private_window) {
         Ok(engine) => engine,
         Err(error) => {
             if let Some(path) = &private_profile {
@@ -412,5 +517,80 @@ mod tests {
         std::fs::write(created.join("Cookies"), b"private").unwrap();
         cleanup_private_profile_dir(&created);
         assert!(!created.exists());
+    }
+
+    #[test]
+    fn private_profile_copies_extensions_and_settings_without_locks() {
+        let base = std::env::temp_dir().join(format!(
+            "solene-private-ext-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        let source = base.join("source");
+        let dest = base.join("private");
+        std::fs::create_dir_all(source.join("data/Extensions/Installed")).unwrap();
+        std::fs::create_dir_all(source.join("data/Extensions/Storage")).unwrap();
+        std::fs::create_dir_all(source.join("config")).unwrap();
+        std::fs::write(
+            source.join("data/Extensions/InstalledExtensions.json"),
+            b"{}",
+        )
+        .unwrap();
+        std::fs::write(source.join("data/Extensions/Installed/a.xpi"), b"xpi").unwrap();
+        let source_root = std::fs::canonicalize(&source).unwrap();
+        let source_str = source_root.to_string_lossy().into_owned();
+        let source_hex = super::hex_encode(source_str.as_bytes());
+        std::fs::write(
+            source.join("data/Extensions/ExtensionUUIDs.json"),
+            format!(
+                r#"{{"id":{{"uuid":"u","directory":"{source_str}/data/Extensions/Installed/a.xpi","directoryBytes":"{}"}}}}"#,
+                super::hex_encode(format!("{source_str}/data/Extensions/Installed/a.xpi").as_bytes())
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            source.join("data/Extensions/InstalledExtensions.json.lock"),
+            b"lock",
+        )
+        .unwrap();
+        std::fs::write(source.join("config/Settings.json"), b"{}").unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+
+        copy_private_profile_extensions(&source, &dest).unwrap();
+
+        assert_eq!(
+            std::fs::read(dest.join("data/Extensions/Installed/a.xpi")).unwrap(),
+            b"xpi"
+        );
+        assert_eq!(
+            std::fs::read(dest.join("data/Extensions/InstalledExtensions.json")).unwrap(),
+            b"{}"
+        );
+        assert_eq!(
+            std::fs::read(dest.join("config/Settings.json")).unwrap(),
+            b"{}"
+        );
+        assert!(
+            !dest
+                .join("data/Extensions/InstalledExtensions.json.lock")
+                .exists()
+        );
+        let dest_root = std::fs::canonicalize(&dest).unwrap();
+        let dest_str = dest_root.to_string_lossy();
+        let uuids =
+            std::fs::read_to_string(dest.join("data/Extensions/ExtensionUUIDs.json")).unwrap();
+        assert!(uuids.contains(&format!("{dest_str}/data/Extensions/Installed/a.xpi")));
+        assert!(!uuids.contains(&format!("{source_str}/data/Extensions/Installed/a.xpi")));
+        assert!(!uuids.contains(&source_hex));
+        assert!(
+            !std::fs::symlink_metadata(dest.join("data/Extensions/Installed/a.xpi"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let _ = std::fs::remove_dir_all(base);
     }
 }

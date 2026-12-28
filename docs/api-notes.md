@@ -658,3 +658,111 @@ Ladybird `839165a3e293f736395ac4268ce3c5ea1f489e99`:
 - Headless Rune (`--snap`/`--settle`) uses the mock engine and supports
   `--scene`; new scenes in `state/scenes.rs` populate internal pages/prompts/
   downloads/diagnostics directly without touching the network or home dir.
+
+### Part C notes: phase 4 WebExtensions (28 Dec 2026)
+
+Ladybird `839165a3e293f736395ac4268ce3c5ea1f489e99`, SDK headers under
+`~/.cache/solene/engine/<pin>/include/LibWebView/`:
+
+- Initialization/ownership: `Application::initialize_extensions(ProfileOwnership)`
+  (`Application.h:692`, `Application.cpp:936-1004`) creates the
+  `ExtensionRegistry` at `<profile data>/Extensions/ExtensionUUIDs.json`,
+  reserves `browser_shortcuts()`, applies
+  `settings().config_variable_as_bool(ConfigVariableID::AllowUnsignedExtensions)`
+  (`Settings.h:190`), calls `prepare_installed_for_start()`, then loads each
+  installed extension before any tab opens. The `AllowUnsignedExtensions`
+  observer (`Application.cpp:219-223`) calls
+  `allow_unsigned_extensions_setting_changed()` (`Application.cpp:1458-1472`),
+  which updates the registry and unloads newly blocked unsigned extensions.
+  Solene sets that setting through `Application::settings().set_config_variable`
+  so the observer path runs.
+- Registry API (`ExtensionRegistry.h:119-239`): `installed()` returns
+  `InstalledExtension` records (`:96-114`: id/name/version/enabled/loaded/
+  load_error/can_review/blocked/private flags), `extensions()` returns loaded
+  `Extension` objects (`:243`), `installed_permissions(id)` returns
+  `ExtensionPermissionGroup` (`:29-32,220`), `set_installed_enabled` (`:221`),
+  `remove_installed` (`:222`), `set_installed_private_browsing_allowed` (`:226`),
+  `set_pinned_to_toolbar` (`:160`), `is_pinned_to_toolbar` (`:159`),
+  `begin_install(source, is_reapproval)` (`:203`), `answer_install` (`:204`),
+  `set_allow_unsigned` (`:196`), `reserve_browser_shortcuts` (`:138`),
+  `shortcuts()` / `command_target(shortcut)` (`:139-149`). Pin state and
+  installed metadata live in the engine; Solene mirrors them in the UI state
+  JSON instead of storing duplicates.
+- Application hooks (`Application.h:290-305`, overridden by
+  `BridgeApplication` in `bridge/src/engine.cpp`):
+  `create_extension_popup(owner_view, extension_id)` (`:291`),
+  `create_extension_sidebar(owner, window_id, extension_id)` (`:290`),
+  `extensions_did_change()` (`:294`),
+  `show_extension_install_prompt(ExtensionInstallPrompt const&)` (`:297`),
+  `show_extension_permission_prompt(ExtensionPermissionPrompt const&)` (`:300`),
+  `close_extension_permission_prompt(u64)` (`:302`),
+  `show_extension_notice(title,text)` (`:304`) and `browser_shortcuts()` (`:293`).
+  Prompt structs are `ExtensionRegistry.h:34-74` (`ExtensionInstallPrompt` has
+  request_id/is_update/title/version_line/intro/groups/kept_intro/kept_groups/
+  notice/is_signed/is_reapproval/replaces_folder_copy;
+  `ExtensionPermissionPrompt` has request_id/title/intro/groups).
+- Install/update flow: `Application::begin_extension_install` calls
+  `ExtensionRegistry::begin_install` and on error passes only
+  `ExtensionError::message` to `show_extension_notice`, while the useful detail
+  (for example the unsupported background service worker line) is only in
+  `ExtensionError::detail` and logged with `warnln`
+  (`Application.cpp:1213-1232`). The bridge therefore calls
+  `registry.begin_install()` itself in `handle_extension_install` and shows
+  `message + detail` in its notice so refused MV3 service-worker extensions
+  have a clear message. `Application::answer_extension_install`
+  (`Application.cpp:1350-1395`) runs the unload/load/notice state machine and
+  is still used for accepting/declining.
+- Actions/popups/sidebars: `ExtensionActions::click(tab, id)` opens a popup or
+  fires onClicked, `toggle_sidebar` toggles a sidebar/side-panel,
+  `open_options_page` opens the options page, `dispatch_command(view, shortcut)`
+  runs an extension command (`ExtensionActions.h:32-43`;
+  `ExtensionActions.cpp:414-455,215-216`). `ExtensionPopup`
+  (`ExtensionPopup.h:30-82`) is abstract: a host subclass implements `view()`,
+  `did_resize(Gfx::IntSize)` and `did_become_ready_to_show()`. The default
+  `Application::create_extension_popup` uses `HeadlessWebView`
+  (`ExtensionPopup.cpp:209-267`); Solene instead returns a
+  `BridgeExtensionPopup` wrapping a real `BridgeView` (with
+  `m_is_extension_popup=true`, `set_owner_view(owner)`,
+  `ViewImplementation.h:986,1562`) so popup frames and input flow through the
+  normal C ABI view path. `ExtensionPopup::attach_to_view()` installs its
+  callbacks (`ExtensionPopup.cpp:44-100`); `Application::open_extension_popup`
+  stores the object per owner view and calls `load(url)`
+  (`ExtensionPopup.cpp:279-300`). `close_extension_popup(owner_view_id)` removes
+  it; our destructor removes the auxiliary view.
+  `ExtensionSidebar` (`ExtensionSidebar.h:17-50`) is abstract with `view()` and
+  private `set_view_visible(bool)`; `attach()` installs page callbacks and
+  `Application::open_extension_sidebar` calls `attach()`, `set_visible(true)`
+  and `show(url)` (`ExtensionSidebar.cpp:150-205`). Because Solene reports
+  `ui_places_tabs_in_windows() == true`, the browser must call
+  `Application::extension_sidebar_opened(view_id)` when it presents the panel
+  (`ExtensionSidebar.cpp:203-208`); the bridge schedules that after creation
+  and emits a state change.
+- Toolbar action state: `Extension::toolbar_state(tab_id, sidebar)` returns
+  `ExtensionActionState` (`Extension.h:135-154,428`) with title, badge text and
+  RGBA colors, enabled, opens_sidebar, popup_url_path/popup_is_set, icon serial
+  and RGBA. `Extension::has_browser_action()` / `opens_sidebar_on_click()` /
+  `options_url()` / `has_sidebar()` (`Extension.h:404-419`). The bridge
+  serializes these fields and the decoded icon is not sent (UI shows the
+  title/badge; icon decoding is an honest limitation).
+  `Extension::may_load_resource...` and `ExtensionMenus` exist in the SDK but
+  extension context menus are not wired in this phase.
+- Tabs/windows model: Solene overrides `Application::ui_places_tabs_in_windows()`
+  (`Application.h:470`) to true, so each tab is not its own window. The UI
+  reports `WebView::WindowReport` values (`ExtensionTabs.h:33-60`) through
+  `ExtensionTabs::window_did_report()` (`ExtensionTabs.h:130`), and the bridge
+  installs `ExtensionTabs::set_ui_window_request_handler`
+  (`ExtensionTabs.h:134`) to forward `WindowRequest` (`ExtensionTabs.h:64-103`;
+  kinds MoveTabs/ActivateTab/SetTabPinned/OpenWindow/ChangeWindow/RemoveWindow)
+  to the Rust UI; the UI answers with `window_request_done(request_id, error,
+  window_key)` (`ExtensionTabs.cpp:721-737`). Window reports use Solene bridge
+  view ids over the C ABI; the bridge translates them to
+  `ViewImplementation::view_id()` values, because extension tab ids are the
+  engine view ids, not the bridge ids. `WindowReport` privacy validation is in
+  `ExtensionTabs.cpp:514-548`.
+- Private history: `Profile::is_temporary()` is only true for temporary test
+  profiles, so the bridge now passes an explicit
+  `SOLENE_BRIDGE_FLAG_PRIVATE_PROFILE` option bit for `--private` runs
+  (`solene_bridge.h:103-110`, `BridgeEngine::m_private_profile`); history and
+  favicons use `HistoryStore::create()` transient storage in that mode
+  (`bridge/src/history.cpp:25-31`).
+

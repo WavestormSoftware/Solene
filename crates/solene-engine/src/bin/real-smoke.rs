@@ -1692,7 +1692,7 @@ fn run(options: RealEngineOptions) -> Result<(), String> {
         if normal_mode {
             // No page may read the clipboard without an explicit answer: wait
             // for the prompt event, then allow this one read.
-            if let Err(error) = pump_until(
+            pump_until(
                 &engine,
                 &wake,
                 &mut context,
@@ -1705,9 +1705,7 @@ fn run(options: RealEngineOptions) -> Result<(), String> {
                         .iter()
                         .any(|(_, view)| *view == clipboard_view)
                 },
-            ) {
-                return Err(error);
-            }
+            )?;
             let read_id = context
                 .clipboard_read_requests
                 .iter()
@@ -2938,6 +2936,7 @@ fn test_drop_on_engine_thread() -> Result<(), String> {
             sdk_directory: None,
             profile_directory: None,
             mode: RealEngineMode::SmokeTest,
+            private_profile: false,
         })
         .map_err(|error| format!("drop-probe engine create failed: {error}"))?,
     );
@@ -3035,6 +3034,72 @@ fn test_drop_on_engine_thread() -> Result<(), String> {
     Ok(())
 }
 
+fn run_private_history_check(profile: &str) -> Result<(), String> {
+    let profile = std::path::PathBuf::from(profile);
+    std::fs::create_dir_all(&profile)
+        .map_err(|error| format!("create private history profile: {error}"))?;
+    let engine = RealEngine::with_options(RealEngineOptions {
+        sdk_directory: None,
+        profile_directory: Some(profile.clone()),
+        mode: RealEngineMode::Normal,
+        private_profile: true,
+    })
+    .map_err(|error| format!("private history engine create failed: {error}"))?;
+    let mut saw_reply = false;
+    let request_id = RequestId::new(9_000_001);
+    engine
+        .send(EngineCommand::ExtensionsList {
+            request_id,
+            view_id: None,
+        })
+        .map_err(|error| format!("private history list send failed: {error}"))?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && !saw_reply {
+        for event in engine.drain_events(128) {
+            if matches!(event, EngineEvent::Reply { request_id: id, .. } if id == request_id) {
+                saw_reply = true;
+            }
+        }
+        if !saw_reply {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    let _ = engine.shutdown();
+    fn has_history_file(dir: &std::path::Path) -> bool {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if has_history_file(&path) {
+                    return true;
+                }
+            } else if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    name == "History.db" || name == "History.db-wal" || name == "History.db-shm"
+                })
+            {
+                return true;
+            }
+        }
+        false
+    }
+    if has_history_file(&profile) {
+        return Err("private profile wrote History.db to disk".to_string());
+    }
+    if !profile.join("data").exists() {
+        return Err("private profile was not initialized".to_string());
+    }
+    println!(
+        "private history check passed: no History.db in {}",
+        profile.display()
+    );
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let options = match args.as_slice() {
@@ -3042,12 +3107,24 @@ fn main() {
             sdk_directory: None,
             profile_directory: None,
             mode: RealEngineMode::SmokeTest,
+            private_profile: false,
         },
         [flag, profile] if flag == "--normal" => RealEngineOptions {
             sdk_directory: None,
             profile_directory: Some(profile.into()),
             mode: RealEngineMode::Normal,
+            private_profile: false,
         },
+        [flag, profile] if flag == "--private-history" => {
+            match run_private_history_check(profile) {
+                Ok(()) => {}
+                Err(error) => {
+                    eprintln!("private history check failed: {error}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
         [flag] if flag == "--drop-on-engine-thread" => {
             match test_drop_on_engine_thread() {
                 Ok(()) => println!("engine-thread drop probe passed"),
@@ -3060,7 +3137,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: real-smoke [--normal <absolute-profile-dir> | --drop-on-engine-thread]"
+                "usage: real-smoke [--normal <absolute-profile-dir> | --private-history <absolute-profile-dir> | --drop-on-engine-thread]"
             );
             std::process::exit(2);
         }

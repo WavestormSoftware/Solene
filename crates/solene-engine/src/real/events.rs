@@ -80,12 +80,12 @@ pub(super) fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     }
 }
 
-/// Copy a bridge string.
+/// Decode one bridge event.
 ///
 /// # Safety
-/// `value.data` must be null with `value.len == 0`, or point to `value.len`
-/// initialized bytes valid for reads for the duration of this call.
-
+/// `event` must point to a valid bridge-populated `SoleneEvent`; its
+/// `event_type` must match the active union member, and any string pointer in
+/// that payload must point to initialized bytes valid for this call.
 pub(super) unsafe fn convert_event(
     event: &SoleneEvent,
     pool: &CpuBufferPool,
@@ -571,6 +571,60 @@ pub(super) unsafe fn convert_event(
                 })
             }
             SOLENE_EVENT_SHUTDOWN_REQUESTED => Some(EngineEvent::ShutdownRequested),
+            SOLENE_EVENT_EXTENSIONS_CHANGED => {
+                // SAFETY: The union holds `extensions_changed` for this event type.
+                let payload = event.data.extensions_changed;
+                Some(EngineEvent::ExtensionsChanged {
+                    change: payload.change,
+                })
+            }
+            SOLENE_EVENT_EXTENSIONS_STATE => {
+                // SAFETY: The union holds `extensions_state` for this event type.
+                let payload = event.data.extensions_state;
+                Some(EngineEvent::ExtensionsState {
+                    request_id: RequestId::new(payload.request_id),
+                    json: copy_solene_str(payload.json),
+                })
+            }
+            SOLENE_EVENT_EXTENSION_INSTALL_PROMPT => {
+                // SAFETY: The union holds `extension_install_prompt` for this event type.
+                let payload = event.data.extension_install_prompt;
+                Some(EngineEvent::ExtensionInstallPrompt {
+                    prompt_id: payload.prompt_id,
+                    json: copy_solene_str(payload.json),
+                })
+            }
+            SOLENE_EVENT_EXTENSION_PERMISSION_PROMPT => {
+                // SAFETY: The union holds `extension_permission_prompt` for this event type.
+                let payload = event.data.extension_permission_prompt;
+                Some(EngineEvent::ExtensionPermissionPrompt {
+                    prompt_id: payload.prompt_id,
+                    json: copy_solene_str(payload.json),
+                })
+            }
+            SOLENE_EVENT_EXTENSION_PERMISSION_CLOSED => {
+                // SAFETY: The union holds `extension_permission_closed` for this event type.
+                let payload = event.data.extension_permission_closed;
+                Some(EngineEvent::ExtensionPermissionClosed {
+                    prompt_id: payload.prompt_id,
+                })
+            }
+            SOLENE_EVENT_EXTENSION_NOTICE => {
+                // SAFETY: The union holds `extension_notice` for this event type.
+                let payload = event.data.extension_notice;
+                Some(EngineEvent::ExtensionNotice {
+                    title: copy_solene_str(payload.title),
+                    text: copy_solene_str(payload.text),
+                })
+            }
+            SOLENE_EVENT_EXTENSION_WINDOW_REQUEST => {
+                // SAFETY: The union holds `extension_window_request` for this event type.
+                let payload = event.data.extension_window_request;
+                Some(EngineEvent::ExtensionWindowRequest {
+                    request_id: payload.request_id,
+                    json: copy_solene_str(payload.json),
+                })
+            }
             _ => None,
         }
     }

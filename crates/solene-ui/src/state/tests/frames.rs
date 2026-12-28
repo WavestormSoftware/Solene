@@ -591,3 +591,35 @@ fn invalid_dmabuf_frame_requests_cpu_fallback_and_releases() {
             if *view_id == ViewId::new(21)
     )));
 }
+
+#[test]
+fn surface_error_fallback_clears_error_once_and_keeps_later_cpu_frames() {
+    let (mut state, commands, events) = state_with_active_view(ViewId::new(23), true);
+    let _ = take_commands(&commands);
+    state.gpu.enabled = true;
+    let _ = state.surface_for_view(ViewId::new(23));
+    state
+        .surfaces
+        .get(&ViewId::new(23))
+        .expect("surface")
+        .set_error(Some("bad dma-buf import".to_string()));
+
+    assert!(state.drain_frame_callbacks());
+    assert!(state.gpu.fallback_views.contains(&ViewId::new(23)));
+    let sent = take_commands(&commands);
+    assert!(sent.iter().any(|command| matches!(
+        command,
+        EngineCommand::SetViewCpuFrames { view_id, use_cpu: true, .. }
+            if *view_id == ViewId::new(23)
+    )));
+    {
+        let surface = state.surfaces.get(&ViewId::new(23)).expect("surface");
+        assert_eq!(surface.last_error(), None);
+    }
+
+    queue(&events, frame_event(ViewId::new(23), 90, 9));
+    assert!(state.drain_engine());
+    let _ = state.drain_frame_callbacks();
+    let surface = state.surfaces.get(&ViewId::new(23)).expect("surface");
+    assert!(surface.latest().is_some());
+}

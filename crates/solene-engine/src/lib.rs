@@ -684,6 +684,86 @@ pub enum EngineCommand {
         view_id: ViewId,
         use_cpu: bool,
     },
+    ExtensionsList {
+        request_id: RequestId,
+        view_id: Option<ViewId>,
+    },
+    ExtensionInstall {
+        request_id: RequestId,
+        path: String,
+    },
+    AnswerExtensionInstall {
+        request_id: RequestId,
+        prompt_id: u64,
+        accept: bool,
+    },
+    AnswerExtensionPermission {
+        request_id: RequestId,
+        prompt_id: u64,
+        accept: bool,
+    },
+    ExtensionSetEnabled {
+        request_id: RequestId,
+        extension_id: String,
+        enabled: bool,
+    },
+    ExtensionRemove {
+        request_id: RequestId,
+        extension_id: String,
+    },
+    ExtensionSetPrivateAllowed {
+        request_id: RequestId,
+        extension_id: String,
+        allowed: bool,
+    },
+    ExtensionSetPinned {
+        request_id: RequestId,
+        extension_id: String,
+        pinned: bool,
+    },
+    ExtensionSetAllowUnsigned {
+        request_id: RequestId,
+        enabled: bool,
+    },
+    ExtensionClickAction {
+        request_id: RequestId,
+        view_id: ViewId,
+        extension_id: String,
+    },
+    ExtensionOpenOptions {
+        request_id: RequestId,
+        view_id: ViewId,
+        extension_id: String,
+    },
+    ExtensionToggleSidebar {
+        request_id: RequestId,
+        view_id: ViewId,
+        extension_id: String,
+    },
+    ExtensionDispatchShortcut {
+        request_id: RequestId,
+        view_id: ViewId,
+        shortcut: String,
+    },
+    ExtensionReserveShortcuts {
+        request_id: RequestId,
+        shortcuts_json: String,
+    },
+    ExtensionClosePopup {
+        request_id: RequestId,
+        view_id: ViewId,
+    },
+    ExtensionWindowReport {
+        request_id: RequestId,
+        json: String,
+    },
+    ExtensionWindowRequestDone {
+        request_id: RequestId,
+        window_request_id: u64,
+        error: String,
+        window_key: u64,
+        has_window_key: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -806,6 +886,32 @@ pub enum EngineEvent {
     AutocompleteResults {
         request_id: RequestId,
         entries: Vec<AutocompleteEntry>,
+    },
+    ExtensionsChanged {
+        change: u32,
+    },
+    ExtensionsState {
+        request_id: RequestId,
+        json: String,
+    },
+    ExtensionInstallPrompt {
+        prompt_id: u64,
+        json: String,
+    },
+    ExtensionPermissionPrompt {
+        prompt_id: u64,
+        json: String,
+    },
+    ExtensionPermissionClosed {
+        prompt_id: u64,
+    },
+    ExtensionNotice {
+        title: String,
+        text: String,
+    },
+    ExtensionWindowRequest {
+        request_id: u64,
+        json: String,
     },
     /// The engine host received a process termination signal (SIGINT/SIGTERM).
     /// The host should shut the application down through its normal quit path.

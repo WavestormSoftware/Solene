@@ -75,7 +75,13 @@ pub(crate) fn action_for_key(state: &State, ev: &KeyEvent) -> Option<String> {
     if let Some(action) = state.config.keys.get(&chord) {
         return Some(action.clone());
     }
-    if chord == "escape" && (state.menu.is_some() || state.suggestions_open) {
+    if chord == "escape"
+        && (state.menu.is_some()
+            || state.suggestions_open
+            || state.extensions.popup_is_open()
+            || state.extensions.install_prompt.is_some()
+            || state.extensions.permission_prompt.is_some())
+    {
         return Some("ui.dismiss".to_string());
     }
     // Defaults come from the same action list as menus and the command palette.
@@ -172,12 +178,18 @@ pub(crate) fn run_action(
             true
         }
         "ui.dismiss" | "dismiss" => {
-            if state.find_zoom.context_menu.is_some() {
+            if state.extensions.install_prompt.is_some()
+                || state.extensions.permission_prompt.is_some()
+            {
+                state.dismiss_extension_overlay();
+            } else if state.find_zoom.context_menu.is_some() {
                 state.close_context_menu();
             } else if state.current_prompt().is_some() {
                 state.dismiss_current_prompt(tx);
             } else if state.dialogs.current_dialog().is_some() {
                 state.dismiss_current_dialog(tx);
+            } else if state.extensions.popup_is_open() {
+                state.close_extension_popup();
             } else if state.menu.is_some() {
                 state.close_menu(Some(tx));
             } else if state.suggestions_open {
@@ -191,6 +203,7 @@ pub(crate) fn run_action(
             true
         }
         "window.quit" => {
+            state.send_closing_extension_window_report();
             tx.quit();
             true
         }
@@ -246,9 +259,19 @@ pub(crate) fn run_action(
             state.open_private_window();
             true
         }
-        "palette.open" | "extensions.manage" | "extensions.install" | "settings.open"
-        | "window.new" => {
-            // Feature handlers are wired by the corresponding phase builders.
+        "settings.open" => {
+            state.open_settings_page();
+            true
+        }
+        "extensions.manage" => {
+            state.open_extensions_page();
+            true
+        }
+        "extensions.install" => {
+            state.open_extensions_install();
+            true
+        }
+        "palette.open" | "window.new" => {
             let _ = ev;
             false
         }
@@ -260,7 +283,11 @@ pub(crate) fn run_action(
 }
 
 pub(crate) fn on_app_key(state: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if state.current_prompt().is_some() || state.dialogs.current_dialog().is_some() {
+    if state.current_prompt().is_some()
+        || state.dialogs.current_dialog().is_some()
+        || state.extensions.install_prompt.is_some()
+        || state.extensions.permission_prompt.is_some()
+    {
         // A modal prompt/dialog owns keyboard focus; do not run global
         // tab/window shortcuts that could prune it behind its own handlers.
         return false;
@@ -291,8 +318,8 @@ pub(crate) fn on_app_key(state: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool 
             return true;
         }
     }
-    let Some(action) = action_for_key(state, ev) else {
-        return false;
-    };
-    run_action(state, &action, Some(ev), tx)
+    if let Some(action) = action_for_key(state, ev) {
+        return run_action(state, &action, Some(ev), tx);
+    }
+    state.dispatch_extension_shortcut(ev, tx)
 }

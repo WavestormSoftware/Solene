@@ -34,6 +34,7 @@ impl State {
         self.suggestions_open = false;
         self.sync_address_after_tab_switch();
         self.sync_view_state();
+        self.maybe_send_extension_window_report();
     }
 
     pub(crate) fn select_tab(&mut self, id: TabId) {
@@ -83,6 +84,7 @@ impl State {
                 }
             }
             self.sync_view_state();
+            self.maybe_send_extension_window_report();
         }
     }
 
@@ -115,6 +117,7 @@ impl State {
                 self.page_buttons = MouseButtons::default();
                 self.page_pointer_view = None;
             }
+            self.send_extension_window_report_before_close_tab(id);
             let request_id = self.next_request();
             self.send_tracked(
                 request_id,
@@ -140,6 +143,7 @@ impl State {
         self.suggestions_open = false;
         self.sync_address_after_tab_switch();
         self.sync_view_state();
+        self.maybe_send_extension_window_report();
     }
 
     pub(crate) fn close_active_tab(&mut self) {
@@ -167,6 +171,7 @@ impl State {
 
     pub(crate) fn set_pinned(&mut self, id: TabId, pinned: bool) {
         self.browser.set_pinned(id, pinned);
+        self.force_extension_window_report();
     }
 
     pub(crate) fn toggle_pin_active(&mut self) {
@@ -175,6 +180,7 @@ impl State {
         };
         let (id, pinned) = (tab.id, tab.pinned);
         self.browser.set_pinned(id, !pinned);
+        self.force_extension_window_report();
     }
 
     pub(crate) fn toggle_sidebar(&mut self) {
@@ -258,6 +264,7 @@ impl State {
                     self.page_buttons = MouseButtons::default();
                     self.page_pointer_view = None;
                 }
+                self.send_extension_window_report_before_close_view(view_id);
                 let request_id = self.next_request();
                 self.send_tracked(
                     request_id,
@@ -282,6 +289,7 @@ impl State {
                 tab.navigation.load = LoadState::Loaded;
             }
             self.sync_view_state();
+            self.maybe_send_extension_window_report();
             self.refresh_address_if_idle();
             if self.browser.active_tab_id() == Some(tab_id) {
                 self.prepare_internal_page(&url);
@@ -468,6 +476,8 @@ pub(crate) fn internal_page_title(url: &str) -> Option<&'static str> {
         "bookmarks" => Some("Bookmarks"),
         "downloads" => Some("Downloads"),
         "diagnostics" => Some("Diagnostics"),
+        "settings" => Some("Settings"),
+        "extensions" => Some("Extensions"),
         _ => None,
     }
 }

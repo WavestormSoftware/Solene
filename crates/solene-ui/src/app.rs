@@ -12,6 +12,7 @@ use crate::state::{
 use crate::view::view;
 
 fn on_close(state: &mut State, _tx: &mut Tx) {
+    state.send_closing_extension_window_report();
     state.save_session_on_exit();
     let _ = state.engine.shutdown();
 }
@@ -20,6 +21,7 @@ fn on_quit(state: &mut State, _tx: &mut Tx) {
     // Rune's programmatic quit (inspect `quit`, Ctrl+Q/Quit menu) runs `on_quit`
     // without `on_close`; shut the engine down here too so the profile database
     // flushes and helpers are reaped. `Engine::shutdown` is idempotent.
+    state.send_closing_extension_window_report();
     state.save_session_on_exit();
     let _ = state.engine.shutdown();
 }

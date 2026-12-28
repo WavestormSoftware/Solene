@@ -36,7 +36,9 @@ from Ladybird.
   zygote on, normal painting) or `SOLENE_BRIDGE_MODE_SMOKE_TEST`
   (`HeadlessMode::Test` + `IsTestMode::Yes`, temporary profile, CPU-only; only
   for smoke tests). Preflight validation rejects mismatched API version or
-  nonzero flags with `BACKEND_ERROR` and rejects nonzero reserved fields,
+  unknown flags bits with `BACKEND_ERROR` (`SOLENE_BRIDGE_FLAG_PRIVATE_PROFILE`
+  is the only accepted bit, keeping history/favicons in memory for private
+  runs) and rejects nonzero reserved fields,
   unknown modes, relative/non-UTF-8/embedded-NUL normal profile paths and
   embedded-NUL SDK paths with `INVALID_REQUEST`. Normal mode requires an
   absolute well-formed UTF-8, NUL-free `profile_directory`. The bridge never
@@ -83,9 +85,10 @@ from Ladybird.
   engine thread is rejected as above. Smoke/test mode does not install those
   session signal handlers (LibWebView headless/test mode sets
   `m_persists_sessions = false`).
-- Frames: API version 2 emits CPU frames only (`SOLENE_FRAME_KIND_CPU`);
-  dma-buf payload structs are declared in the header for a later version and
-  are not emitted yet. `BGRA8888` is premultiplied, `RGBA8888` premultiplied,
+- Frames: API version 6 emits CPU frames (`SOLENE_FRAME_KIND_CPU`) by default
+  and dma-buf frames (`SOLENE_FRAME_KIND_DMABUF`) after
+  `ConfigurePresentationGpu` + `SetViewCpuFrames(use_cpu=false)`.
+  `BGRA8888` is premultiplied, `RGBA8888` premultiplied,
   and `BGRx8888`/`RGBx8888` are reported with their own opaque format codes
   (unused x byte ignored). Emitted dimensions use the painted
   `PageBackingStores::Frame::size` clamped to the bitmap (with the bitmap's

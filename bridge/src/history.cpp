@@ -29,9 +29,9 @@ void BridgeEngine::initialize_history()
     m_history_initialized = true;
 
     auto const& profile = WebView::Application::the().profile();
-    if (profile.is_temporary() || profile.paths().data.is_empty()) {
-        // Temporary profiles (headless smoke runs and private runs) keep history
-        // in memory only so nothing reaches disk.
+    if (m_private_profile || profile.is_temporary() || profile.paths().data.is_empty()) {
+        // Temporary profiles (headless smoke runs) and private runs keep
+        // history in memory only so nothing reaches disk.
         m_history_store = WebView::HistoryStore::create();
         return;
     }

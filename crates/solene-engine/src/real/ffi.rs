@@ -8,7 +8,9 @@ use solene_core::{RequestId, ViewId};
 use std::ffi::{c_char, c_void};
 use std::ptr;
 
-pub(super) const BRIDGE_API_VERSION: u32 = 5;
+pub(super) const BRIDGE_API_VERSION: u32 = 6;
+
+pub(super) const SOLENE_BRIDGE_FLAG_PRIVATE_PROFILE: u32 = 1;
 
 pub(super) const SOLENE_STATUS_OK: i32 = 0;
 pub(super) const SOLENE_STATUS_NOT_RUNNING: i32 = 1;
@@ -48,6 +50,13 @@ pub(super) const SOLENE_EVENT_DOWNLOAD_PATH_REQUESTED: i32 = 27;
 pub(super) const SOLENE_EVENT_DOWNLOAD_CHANGED: i32 = 28;
 pub(super) const SOLENE_EVENT_HISTORY_LIST: i32 = 29;
 pub(super) const SOLENE_EVENT_AUTOCOMPLETE_RESULTS: i32 = 30;
+pub(super) const SOLENE_EVENT_EXTENSIONS_CHANGED: i32 = 31;
+pub(super) const SOLENE_EVENT_EXTENSIONS_STATE: i32 = 32;
+pub(super) const SOLENE_EVENT_EXTENSION_INSTALL_PROMPT: i32 = 33;
+pub(super) const SOLENE_EVENT_EXTENSION_PERMISSION_PROMPT: i32 = 34;
+pub(super) const SOLENE_EVENT_EXTENSION_PERMISSION_CLOSED: i32 = 35;
+pub(super) const SOLENE_EVENT_EXTENSION_NOTICE: i32 = 36;
+pub(super) const SOLENE_EVENT_EXTENSION_WINDOW_REQUEST: i32 = 37;
 
 pub(super) const SOLENE_FRAME_KIND_CPU: i32 = 1;
 pub(super) const SOLENE_FRAME_KIND_DMABUF: i32 = 2;
@@ -441,6 +450,48 @@ pub(super) struct SoleneAutocompleteResultsEvent {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(super) struct SoleneExtensionsChangedEvent {
+    pub(super) change: u32,
+    pub(super) reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneExtensionsStateEvent {
+    pub(super) request_id: u64,
+    pub(super) json: SoleneStr,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneExtensionPromptEvent {
+    pub(super) prompt_id: u64,
+    pub(super) json: SoleneStr,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneExtensionPermissionClosedEvent {
+    pub(super) prompt_id: u64,
+    pub(super) reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneExtensionNoticeEvent {
+    pub(super) title: SoleneStr,
+    pub(super) text: SoleneStr,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SoleneExtensionWindowRequestEvent {
+    pub(super) request_id: u64,
+    pub(super) json: SoleneStr,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(super) union SoleneEventData {
     pub(super) reply: SoleneReplyEvent,
     pub(super) load_started: SoleneViewUrlEvent,
@@ -471,6 +522,13 @@ pub(super) union SoleneEventData {
     pub(super) download_changed: SoleneDownloadEvent,
     pub(super) history_list: SoleneHistoryListEvent,
     pub(super) autocomplete_results: SoleneAutocompleteResultsEvent,
+    pub(super) extensions_changed: SoleneExtensionsChangedEvent,
+    pub(super) extensions_state: SoleneExtensionsStateEvent,
+    pub(super) extension_install_prompt: SoleneExtensionPromptEvent,
+    pub(super) extension_permission_prompt: SoleneExtensionPromptEvent,
+    pub(super) extension_permission_closed: SoleneExtensionPermissionClosedEvent,
+    pub(super) extension_notice: SoleneExtensionNoticeEvent,
+    pub(super) extension_window_request: SoleneExtensionWindowRequestEvent,
 }
 
 #[repr(C)]
@@ -745,9 +803,111 @@ unsafe extern "C" {
         view_id: u64,
         use_cpu: i32,
     ) -> i32;
+
+    pub(super) fn solene_bridge_extensions_list(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+    ) -> i32;
+    pub(super) fn solene_bridge_extension_install(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        path: SoleneStr,
+    ) -> i32;
+    pub(super) fn solene_bridge_answer_extension_install(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        prompt_id: u64,
+        accept: i32,
+    ) -> i32;
+    pub(super) fn solene_bridge_answer_extension_permission(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        prompt_id: u64,
+        accept: i32,
+    ) -> i32;
+    pub(super) fn solene_bridge_extension_set_enabled(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        extension_id: SoleneStr,
+        enabled: i32,
+    ) -> i32;
+    pub(super) fn solene_bridge_extension_remove(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        extension_id: SoleneStr,
+    ) -> i32;
+    pub(super) fn solene_bridge_extension_set_private_allowed(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        extension_id: SoleneStr,
+        allowed: i32,
+    ) -> i32;
+    pub(super) fn solene_bridge_extension_set_pinned(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        extension_id: SoleneStr,
+        pinned: i32,
+    ) -> i32;
+    pub(super) fn solene_bridge_extension_set_allow_unsigned(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        enabled: i32,
+    ) -> i32;
+    pub(super) fn solene_bridge_extension_click_action(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+        extension_id: SoleneStr,
+    ) -> i32;
+    pub(super) fn solene_bridge_extension_open_options(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+        extension_id: SoleneStr,
+    ) -> i32;
+    pub(super) fn solene_bridge_extension_toggle_sidebar(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+        extension_id: SoleneStr,
+    ) -> i32;
+    pub(super) fn solene_bridge_extension_dispatch_shortcut(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+        shortcut: SoleneStr,
+    ) -> i32;
+    pub(super) fn solene_bridge_extension_reserve_shortcuts(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        shortcuts_json: SoleneStr,
+    ) -> i32;
+    pub(super) fn solene_bridge_extension_close_popup(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+    ) -> i32;
+    pub(super) fn solene_bridge_extension_window_report(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        report_json: SoleneStr,
+    ) -> i32;
+    pub(super) fn solene_bridge_extension_window_request_done(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        window_request_id: u64,
+        error: SoleneStr,
+        window_key: u64,
+        has_window_key: i32,
+    ) -> i32;
 }
 
-/// Host mode for [`RealEngine`]. The app uses [`RealEngineMode::Normal`];
+/// Copy a bridge string.
+///
+/// # Safety
+/// `value.data` must be null with `value.len == 0`, or point to `value.len`
+/// initialized bytes valid for reads for the duration of this call.
 pub(super) unsafe fn copy_solene_str(value: SoleneStr) -> String {
     if value.data.is_null() || value.len == 0 {
         return String::new();
@@ -898,13 +1058,7 @@ pub(super) fn error_from_status(
     }
 }
 
-/// Decode one bridge event.
-///
-/// # Safety
-/// `event` must point to a valid bridge-populated `SoleneEvent`; its
-/// `event_type` must match the active union member, and any string pointer in
-/// that payload must point to initialized bytes valid for this call.
-
+/// Convert the status of a synchronous bridge call into an [`EngineError`].
 pub(super) fn check_sync(status: i32, view_id: u64, request_id: u64) -> Result<(), EngineError> {
     if status == SOLENE_STATUS_OK {
         Ok(())

@@ -216,6 +216,57 @@ void BridgeEngine::handle_command(Command const& command)
     case CommandKind::SetViewCpuFrames:
         handle_set_view_cpu_frames(command);
         break;
+    case CommandKind::ExtensionsList:
+        handle_extensions_list(command);
+        break;
+    case CommandKind::ExtensionInstall:
+        handle_extension_install(command);
+        break;
+    case CommandKind::AnswerExtensionInstall:
+        handle_answer_extension_install(command);
+        break;
+    case CommandKind::AnswerExtensionPermission:
+        handle_answer_extension_permission(command);
+        break;
+    case CommandKind::ExtensionSetEnabled:
+        handle_extension_set_enabled(command);
+        break;
+    case CommandKind::ExtensionRemove:
+        handle_extension_remove(command);
+        break;
+    case CommandKind::ExtensionSetPrivateAllowed:
+        handle_extension_set_private_allowed(command);
+        break;
+    case CommandKind::ExtensionSetPinned:
+        handle_extension_set_pinned(command);
+        break;
+    case CommandKind::ExtensionSetAllowUnsigned:
+        handle_extension_set_allow_unsigned(command);
+        break;
+    case CommandKind::ExtensionClickAction:
+        handle_extension_click_action(command);
+        break;
+    case CommandKind::ExtensionOpenOptions:
+        handle_extension_open_options(command);
+        break;
+    case CommandKind::ExtensionToggleSidebar:
+        handle_extension_toggle_sidebar(command);
+        break;
+    case CommandKind::ExtensionDispatchShortcut:
+        handle_extension_dispatch_shortcut(command);
+        break;
+    case CommandKind::ExtensionReserveShortcuts:
+        handle_extension_reserve_shortcuts(command);
+        break;
+    case CommandKind::ExtensionClosePopup:
+        handle_extension_close_popup(command);
+        break;
+    case CommandKind::ExtensionWindowReport:
+        handle_extension_window_report(command);
+        break;
+    case CommandKind::ExtensionWindowRequestDone:
+        handle_extension_window_request_done(command);
+        break;
     case CommandKind::Shutdown:
         destroy_all_views(true);
         if (m_event_loop)
@@ -336,6 +387,45 @@ bool BridgeEngine::destroy_view(solene_view_id view_id, bool notify_closed, bool
     auto it = m_views.find(view_id);
     if (it == m_views.end())
         return false;
+
+    // Extension popup/sidebar views are owned by the WebView Application via the
+    // ExtensionPopup/ExtensionSidebar objects. Route destruction through those
+    // owners first so no object keeps a dangling BridgeView reference.
+    if (view_id != 0 && (m_extension_popups.contains(view_id) || m_extension_sidebars.contains(view_id))) {
+        bool is_popup = m_extension_popups.contains(view_id);
+        u64 internal_view_id = it->second ? it->second->view_id() : 0;
+        solene_view_id owner_bridge_id = 0;
+        u64 popup_owner_internal_id = 0;
+        if (is_popup) {
+            auto popup_it = m_extension_popups.find(view_id);
+            if (popup_it != m_extension_popups.end()) {
+                owner_bridge_id = popup_it->second.owner_bridge_view_id;
+                if (popup_it->second.popup)
+                    popup_owner_internal_id = popup_it->second.popup->owner_view_id();
+            }
+        }
+        auto previous_aux = m_destroying_aux_view;
+        m_destroying_aux_view = view_id;
+        if (WebView::Application::is_initialized() && WebView::Application::has_extension_registry()) {
+            auto& app = WebView::Application::the();
+            if (is_popup) {
+                auto* owner = find_bridge_view(owner_bridge_id);
+                auto owner_internal_id = owner ? owner->view_id() : popup_owner_internal_id;
+                if (owner_internal_id != 0)
+                    app.close_extension_popup(owner_internal_id);
+            } else if (internal_view_id != 0) {
+                app.close_extension_sidebar_view(internal_view_id);
+            }
+        }
+        m_destroying_aux_view = previous_aux;
+        // If Application did not own the object (for example during partial
+        // startup), drop stale bookkeeping before destroying the view.
+        if (auto popup_it = m_extension_popups.find(view_id); popup_it != m_extension_popups.end()) {
+            m_popup_by_owner.erase(popup_it->second.owner_bridge_view_id);
+            m_extension_popups.erase(popup_it);
+        }
+        m_extension_sidebars.erase(view_id);
+    }
 
     auto view = std::move(it->second);
     m_views.erase(it);

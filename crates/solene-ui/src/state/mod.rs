@@ -40,11 +40,13 @@ mod address;
 mod config;
 mod dialogs;
 mod downloads;
+mod extensions;
 mod find_zoom;
 mod frames;
 mod input;
 mod scenes;
 mod session;
+mod settings;
 mod tabs;
 
 #[cfg(test)]
@@ -55,11 +57,13 @@ pub(crate) use address::*;
 pub(crate) use config::*;
 pub(crate) use dialogs::*;
 pub(crate) use downloads::*;
+pub(crate) use extensions::*;
 pub(crate) use find_zoom::*;
 pub(crate) use frames::*;
 pub(crate) use input::*;
 pub(crate) use scenes::*;
 pub(crate) use session::*;
+pub(crate) use settings::*;
 pub(crate) use tabs::*;
 
 #[cfg(test)]
@@ -144,6 +148,7 @@ pub(crate) struct State {
     pub config: Config,
     pub config_store: ConfigStore,
     pub config_error: Option<ConfigError>,
+    pub(crate) theme_error: Option<String>,
     pub engine: Box<dyn Engine>,
     next_request_id: u64,
     pending: HashMap<RequestId, PendingRequest>,
@@ -175,7 +180,7 @@ pub(crate) struct State {
     next_config_check: f64,
     applied_appearance: (AppearanceMode, bool),
     pub viewport: ViewportSize,
-    pub extensions: Vec<&'static str>,
+    pub extensions: ExtensionsUi,
     #[allow(dead_code)]
     pub(crate) dialogs: DialogsState,
     surfaces: HashMap<ViewId, NativeSurface>,
@@ -194,6 +199,7 @@ pub(crate) struct State {
     pub(crate) session: SessionUi,
     pub(crate) downloads: DownloadsState,
     pub(crate) find_zoom: FindZoomState,
+    pub(crate) settings: SettingsUi,
     pub(crate) frame_callbacks: Arc<FrameCallbackQueue>,
     pub(crate) gpu: GpuDiagnostics,
     shutdown_requested: bool,
@@ -207,6 +213,7 @@ pub(crate) fn setup_state(s: &mut State, waker: Waker) {
     // Apply the configured search engine and the opt-in suggestions setting
     // once the real app starts; tests using Runtime directly do not send it.
     let _ = s.sync_search_engine();
+    s.start_extensions();
 }
 
 pub(crate) fn poll_state(s: &mut State, t: f64, tx: &mut Tx) -> bool {
@@ -264,6 +271,7 @@ impl State {
             config,
             config_store,
             config_error,
+            theme_error: None,
             engine,
             next_request_id: 1,
             pending: HashMap::new(),
@@ -295,7 +303,7 @@ impl State {
             last_address_sig: None,
             next_config_check: 0.0,
             viewport: initial_viewport,
-            extensions: Vec::new(),
+            extensions: ExtensionsUi::default(),
             dialogs: DialogsState::default(),
             surfaces: HashMap::new(),
             buffer_recycler,
@@ -318,6 +326,7 @@ impl State {
             ),
             downloads: DownloadsState::default(),
             find_zoom: FindZoomState::default(),
+            settings: SettingsUi::default(),
             frame_callbacks: Arc::new(FrameCallbackQueue::default()),
             gpu: GpuDiagnostics::default(),
             shutdown_requested: false,
@@ -351,7 +360,8 @@ impl State {
     }
 
     fn view_is_visible(&self, view_id: ViewId) -> bool {
-        self.window_visible && self.active_view() == Some(view_id)
+        self.window_visible
+            && (self.active_view() == Some(view_id) || self.extensions.is_aux_view(view_id))
     }
 
     fn views_in_tabs(&self) -> Vec<ViewId> {
@@ -386,7 +396,9 @@ impl State {
 
     pub(crate) fn sync_view_state(&mut self) {
         let views = self.views_in_tabs();
-        let current: BTreeSet<ViewId> = views.iter().copied().collect();
+        let aux_views = self.extensions.aux_view_ids();
+        let mut current: BTreeSet<ViewId> = views.iter().copied().collect();
+        current.extend(aux_views.iter().copied());
         let active_view = self.active_view();
         self.view_visible
             .retain(|view_id, _| current.contains(view_id));
@@ -422,6 +434,7 @@ impl State {
                 self.push_resize_to_view(view_id, self.viewport);
             }
         }
+        self.sync_extension_aux_focus();
     }
 
     pub(crate) fn page_kind(&self) -> PageKind {
@@ -702,9 +715,14 @@ impl State {
                 self.view_cursors.remove(&view_id);
                 self.view_ime.remove(&view_id);
                 self.held_page_keys.retain(|key| key.view_id != view_id);
+                self.extensions.aux_input.remove(&view_id);
+                if self.extensions.focused_aux_view == Some(view_id) {
+                    self.extensions.focused_aux_view = None;
+                }
                 let changed = if let Some(tab_id) = self.tab_for_view(view_id) {
                     let changed = self.browser.set_view(tab_id, None);
                     self.sync_view_state();
+                    self.maybe_send_extension_window_report();
                     changed
                 } else {
                     false
@@ -725,8 +743,9 @@ impl State {
             } => self.on_popup_requested(popup_id, opener, url, activate, is_popup),
             EngineEvent::CursorChanged { view_id, cursor } => {
                 let mapped = input_map::cursor_from_engine(cursor);
-                let changed = self.active_view().is_some_and(|active| active == view_id)
-                    && self.view_cursors.get(&view_id) != Some(&mapped);
+                let active = self.active_view() == Some(view_id)
+                    || self.extensions.focused_aux_view == Some(view_id);
+                let changed = active && self.view_cursors.get(&view_id) != Some(&mapped);
                 self.view_cursors.insert(view_id, mapped);
                 changed
             }
@@ -735,7 +754,8 @@ impl State {
                     enabled: state.enabled,
                     caret_rect: state.caret_rect,
                 };
-                let active = self.active_view() == Some(view_id);
+                let active = self.active_view() == Some(view_id)
+                    || self.extensions.focused_aux_view == Some(view_id);
                 let changed = active && self.view_ime.get(&view_id) != Some(&next);
                 self.view_ime.insert(view_id, next);
                 changed
@@ -787,7 +807,25 @@ impl State {
                 request_id,
                 entries,
             } => self.on_autocomplete_results(request_id, entries),
+            EngineEvent::ExtensionsChanged { .. } => self.on_extensions_changed(),
+            EngineEvent::ExtensionsState { request_id, json } => {
+                self.on_extensions_state(request_id, json)
+            }
+            EngineEvent::ExtensionInstallPrompt { prompt_id, json } => {
+                self.on_extension_install_prompt(prompt_id, json)
+            }
+            EngineEvent::ExtensionPermissionPrompt { prompt_id, json } => {
+                self.on_extension_permission_prompt(prompt_id, json)
+            }
+            EngineEvent::ExtensionPermissionClosed { prompt_id } => {
+                self.on_extension_permission_closed(prompt_id)
+            }
+            EngineEvent::ExtensionNotice { title, text } => self.on_extension_notice(title, text),
+            EngineEvent::ExtensionWindowRequest { request_id, json } => {
+                self.on_extension_window_request(request_id, json)
+            }
             EngineEvent::ShutdownRequested => {
+                self.send_closing_extension_window_report();
                 self.shutdown_requested = true;
                 true
             }
@@ -859,6 +897,7 @@ impl State {
                     self.view_viewports.insert(view_id, viewport);
                 }
                 self.sync_view_state();
+                self.maybe_send_extension_window_report();
                 changed
             }
             Err(error) => {
@@ -935,6 +974,7 @@ impl State {
                 break;
             }
         }
+        changed |= self.extensions_refresh_after_events();
         changed
     }
 
@@ -998,6 +1038,19 @@ impl State {
         if self.set_page_focused(page_focused) {
             changed = true;
         }
+        if self.sync_extension_aux_focus() {
+            changed = true;
+        }
+        if self.focused_key.as_deref() == Some(EXTENSION_INSTALL_PATH_KEY) {
+            self.extensions.install_focus = true;
+        } else if self.extensions.install_focus
+            && self
+                .focused_key
+                .as_deref()
+                .is_some_and(|key| key != EXTENSION_INSTALL_PATH_KEY)
+        {
+            self.extensions.install_focus = false;
+        }
         changed
     }
 
@@ -1043,6 +1096,7 @@ impl State {
             tx.wake_after(Duration::from_secs_f64(CONFIG_POLL_INTERVAL));
         }
         changed |= self.session_tick(t);
+        changed |= self.extensions_poll();
         changed
     }
 

@@ -676,5 +676,239 @@ pub(super) fn send_command(
             };
             check_sync(status, view_id.get(), request_id.get())
         }
+        EngineCommand::ExtensionsList {
+            request_id,
+            view_id,
+        } => {
+            // SAFETY: handle is live until Drop; IDs are plain values.
+            let status = unsafe {
+                solene_bridge_extensions_list(
+                    handle,
+                    request_id.get(),
+                    view_id.map_or(0, ViewId::get),
+                )
+            };
+            check_sync(status, 0, request_id.get())
+        }
+        EngineCommand::ExtensionInstall { request_id, path } => {
+            let path_c = solene_str_from_str(Some(path.as_str()));
+            // SAFETY: handle is live until Drop; path_c borrows path for this call.
+            let status =
+                unsafe { solene_bridge_extension_install(handle, request_id.get(), path_c) };
+            check_sync(status, 0, request_id.get())
+        }
+        EngineCommand::AnswerExtensionInstall {
+            request_id,
+            prompt_id,
+            accept,
+        } => {
+            // SAFETY: handle is live until Drop; values are plain.
+            let status = unsafe {
+                solene_bridge_answer_extension_install(
+                    handle,
+                    request_id.get(),
+                    prompt_id,
+                    i32::from(accept),
+                )
+            };
+            check_sync(status, 0, request_id.get())
+        }
+        EngineCommand::AnswerExtensionPermission {
+            request_id,
+            prompt_id,
+            accept,
+        } => {
+            // SAFETY: handle is live until Drop; values are plain.
+            let status = unsafe {
+                solene_bridge_answer_extension_permission(
+                    handle,
+                    request_id.get(),
+                    prompt_id,
+                    i32::from(accept),
+                )
+            };
+            check_sync(status, 0, request_id.get())
+        }
+        EngineCommand::ExtensionSetEnabled {
+            request_id,
+            extension_id,
+            enabled,
+        } => {
+            let id_c = solene_str_from_str(Some(extension_id.as_str()));
+            // SAFETY: handle is live until Drop; id_c borrows extension_id.
+            let status = unsafe {
+                solene_bridge_extension_set_enabled(
+                    handle,
+                    request_id.get(),
+                    id_c,
+                    i32::from(enabled),
+                )
+            };
+            check_sync(status, 0, request_id.get())
+        }
+        EngineCommand::ExtensionRemove {
+            request_id,
+            extension_id,
+        } => {
+            let id_c = solene_str_from_str(Some(extension_id.as_str()));
+            // SAFETY: handle is live until Drop; id_c borrows extension_id.
+            let status = unsafe { solene_bridge_extension_remove(handle, request_id.get(), id_c) };
+            check_sync(status, 0, request_id.get())
+        }
+        EngineCommand::ExtensionSetPrivateAllowed {
+            request_id,
+            extension_id,
+            allowed,
+        } => {
+            let id_c = solene_str_from_str(Some(extension_id.as_str()));
+            // SAFETY: handle is live until Drop; id_c borrows extension_id.
+            let status = unsafe {
+                solene_bridge_extension_set_private_allowed(
+                    handle,
+                    request_id.get(),
+                    id_c,
+                    i32::from(allowed),
+                )
+            };
+            check_sync(status, 0, request_id.get())
+        }
+        EngineCommand::ExtensionSetPinned {
+            request_id,
+            extension_id,
+            pinned,
+        } => {
+            let id_c = solene_str_from_str(Some(extension_id.as_str()));
+            // SAFETY: handle is live until Drop; id_c borrows extension_id.
+            let status = unsafe {
+                solene_bridge_extension_set_pinned(
+                    handle,
+                    request_id.get(),
+                    id_c,
+                    i32::from(pinned),
+                )
+            };
+            check_sync(status, 0, request_id.get())
+        }
+        EngineCommand::ExtensionSetAllowUnsigned {
+            request_id,
+            enabled,
+        } => {
+            // SAFETY: handle is live until Drop; values are plain.
+            let status = unsafe {
+                solene_bridge_extension_set_allow_unsigned(
+                    handle,
+                    request_id.get(),
+                    i32::from(enabled),
+                )
+            };
+            check_sync(status, 0, request_id.get())
+        }
+        EngineCommand::ExtensionClickAction {
+            request_id,
+            view_id,
+            extension_id,
+        } => {
+            let id_c = solene_str_from_str(Some(extension_id.as_str()));
+            // SAFETY: handle is live until Drop; id_c borrows extension_id.
+            let status = unsafe {
+                solene_bridge_extension_click_action(handle, request_id.get(), view_id.get(), id_c)
+            };
+            check_sync(status, view_id.get(), request_id.get())
+        }
+        EngineCommand::ExtensionOpenOptions {
+            request_id,
+            view_id,
+            extension_id,
+        } => {
+            let id_c = solene_str_from_str(Some(extension_id.as_str()));
+            // SAFETY: handle is live until Drop; id_c borrows extension_id.
+            let status = unsafe {
+                solene_bridge_extension_open_options(handle, request_id.get(), view_id.get(), id_c)
+            };
+            check_sync(status, view_id.get(), request_id.get())
+        }
+        EngineCommand::ExtensionToggleSidebar {
+            request_id,
+            view_id,
+            extension_id,
+        } => {
+            let id_c = solene_str_from_str(Some(extension_id.as_str()));
+            // SAFETY: handle is live until Drop; id_c borrows extension_id.
+            let status = unsafe {
+                solene_bridge_extension_toggle_sidebar(
+                    handle,
+                    request_id.get(),
+                    view_id.get(),
+                    id_c,
+                )
+            };
+            check_sync(status, view_id.get(), request_id.get())
+        }
+        EngineCommand::ExtensionDispatchShortcut {
+            request_id,
+            view_id,
+            shortcut,
+        } => {
+            let shortcut_c = solene_str_from_str(Some(shortcut.as_str()));
+            // SAFETY: handle is live until Drop; shortcut_c borrows shortcut.
+            let status = unsafe {
+                solene_bridge_extension_dispatch_shortcut(
+                    handle,
+                    request_id.get(),
+                    view_id.get(),
+                    shortcut_c,
+                )
+            };
+            check_sync(status, view_id.get(), request_id.get())
+        }
+        EngineCommand::ExtensionReserveShortcuts {
+            request_id,
+            shortcuts_json,
+        } => {
+            let json_c = solene_str_from_str(Some(shortcuts_json.as_str()));
+            // SAFETY: handle is live until Drop; json_c borrows shortcuts_json.
+            let status = unsafe {
+                solene_bridge_extension_reserve_shortcuts(handle, request_id.get(), json_c)
+            };
+            check_sync(status, 0, request_id.get())
+        }
+        EngineCommand::ExtensionClosePopup {
+            request_id,
+            view_id,
+        } => {
+            // SAFETY: handle is live until Drop; values are plain.
+            let status = unsafe {
+                solene_bridge_extension_close_popup(handle, request_id.get(), view_id.get())
+            };
+            check_sync(status, view_id.get(), request_id.get())
+        }
+        EngineCommand::ExtensionWindowReport { request_id, json } => {
+            let json_c = solene_str_from_str(Some(json.as_str()));
+            // SAFETY: handle is live until Drop; json_c borrows json.
+            let status =
+                unsafe { solene_bridge_extension_window_report(handle, request_id.get(), json_c) };
+            check_sync(status, 0, request_id.get())
+        }
+        EngineCommand::ExtensionWindowRequestDone {
+            request_id,
+            window_request_id,
+            error,
+            window_key,
+            has_window_key,
+        } => {
+            let error_c = solene_str_from_str(Some(error.as_str()));
+            // SAFETY: handle is live until Drop; error_c borrows error.
+            let status = unsafe {
+                solene_bridge_extension_window_request_done(
+                    handle,
+                    request_id.get(),
+                    window_request_id,
+                    error_c,
+                    window_key,
+                    i32::from(has_window_key),
+                )
+            };
+            check_sync(status, 0, request_id.get())
+        }
     }
 }

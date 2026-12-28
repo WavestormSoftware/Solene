@@ -746,3 +746,168 @@ time of writing this section; committed together with this note).
   covered by normal-mode smoke plus the real private graceful quit check.
 - Session restore stores one window's tabs; multi-window session persistence is
   deferred to phase 5. Closed-tab history keeps URLs/titles/pinned only.
+
+### Part C: phase 4 extensions
+
+State: implemented and verified live on `phase-3-5` (committed as the Part C
+commit; Phase 5 settings/theme work landed alongside as groundwork, with
+palette/horizontal-tab additions in Part D).
+
+#### What works
+
+- **Bridge API v6 (`SOLENE_BRIDGE_API_VERSION 6`):** extension list/state
+  queries, install/answer install, answer permission, enable/disable/remove,
+  pin/unpin, private-browsing-allowed toggle, allow-unsigned developer setting,
+  click action, open options page, toggle sidebar, dispatch command shortcut,
+  reserve browser shortcuts, close popup, window reports and window-request
+  acknowledgements. Events: `EXTENSIONS_CHANGED`, `EXTENSIONS_STATE`,
+  `EXTENSION_INSTALL_PROMPT`, `EXTENSION_PERMISSION_PROMPT`,
+  `EXTENSION_PERMISSION_CLOSED`, `EXTENSION_NOTICE`,
+  `EXTENSION_WINDOW_REQUEST`. Layout tests/static asserts cover all new
+  structs (event size remains 104) and `bridge-smoke` passes with API 6.
+- **Engine integration:** `BridgeApplication` overrides the extension hooks
+  and routes them to the Rust UI; `ExtensionRegistry`, `ExtensionActions`,
+  `ExtensionTabs` and `ExtensionToolbarIcons` are used directly (no duplicate
+  extension database in Rust). Installed-state JSON includes name/version/
+  enabled/loaded/blocked/load_error/private flags/pin state/permissions/
+  action title/badge text and RGBA colors/icons present/options/sidebar flags.
+  Toolbar items and action state are hidden for extensions that may not run in
+  the current (private) view. Install errors include the engine's detailed
+  message (e.g. unsupported MV3 background service worker) instead of the
+  generic “extension is damaged” sentence. Options pages open in a new tab via
+  the existing popup-request view path.
+- **Prompts:** install confirmation modal (permission groups, kept groups,
+  unsigned warning, notice/version/intro, Cancel focused safe default, Add),
+  optional-permission modal (Deny focused, Allow), and dismissible notice
+  toasts/banner. Prompt answers send `AnswerExtensionInstall` /
+  `AnswerExtensionPermission`; permission-closed events remove stale prompts.
+  Verified live with a popup that requested an optional `bookmarks` permission:
+  modal showed the permission group, Allow closed it and the popup changed to
+  `granted`.
+- **Toolbar and menus:** pinned extension buttons (`tb-ext-action-<index>`)
+  with title/badge text and badge colors (fallback theme colors), disabled state
+  and click actions; extensions menu lists installed extensions and wires
+  Install from file/Manage extensions. Unpinned extensions stay in the manager
+  and can be pinned/unpinned there.
+- **Manager page (`solene://extensions`):** native Rune page with honest limits
+  (MV3 background-service-worker-only extensions refused, preliminary support,
+  unsigned blocked by default with developer toggle, no Chrome Web Store
+  promise), absolute-path `.xpi` install field, Refresh, Allow unsigned
+  developer switch with warning, installed cards with loaded/disabled/blocked
+  status and load error, permissions list, pin/unpin, enable/disable, remove,
+  private-window toggle (disabled with explanation when `private_refused`),
+  Options when supported, and action badge preview. Works in neutral
+  light/dark and Wavestorm.
+- **Popups and side panel:** real `BridgeView`-backed `ExtensionPopup` and
+  `ExtensionSidebar` subclasses render extension pages through the normal
+  frame pipeline (CPU/dma-buf) with pointer, wheel, keyboard, clipboard and IME
+  forwarding. Popup panel is anchored to its toolbar button
+  (`El::anchored(...)`), closes on scrim/close button/Escape, sizes from the
+  extension page (clamped 25..800×600), and renders early frames that arrive
+  before the first extension state refresh. Side panel renders beside the page
+  (opposite vertical tab sidebar, right in horizontal layout), has a close
+  button, resizes its bridge view to the measured panel, and is opened by
+  `sidebar_action`/`_execute_sidebar_action` shortcuts. Optional sidebar
+  headers keep close controls reachable.
+- **Tabs/windows model:** bridge reports
+  `ui_places_tabs_in_windows() == true`, installs
+  `set_ui_window_request_handler`, validates/forwards `WindowReport`, and
+  translates bridge view ids to extension tab ids. UI sends single-window
+  reports (`window_key: 1`, bounds, view ids, current index, focused/private,
+  moved tab) after view creation/tab create-close-activate-pin-move/before close
+  and on shutdown, and handles window requests (activate, pin, move, create
+  tabs/urls, update acknowledge; close is refused with a clear single-window
+  message). Verified live with a probe extension whose badge became `1/1` from
+  `tabs.query({currentWindow:true})` and `windows.getAll()`.
+- **Shortcuts:** browser chords from config + action defaults are reserved via
+  `ExtensionReserveShortcuts` and re-sent when config keys change; extension
+  command chords from the state JSON are dispatched (case-insensitive chord
+  normalization) while browser shortcuts win. Verified live with Bitwarden
+  (`Alt+Shift+U` opened its side panel).
+- **Private windows and extensions:** `--private` copies the main profile's
+  extension metadata/storage/Settings into the 0700 ephemeral profile and
+  symlinks the read-only installed packages so Ladybird's ID-to-package-path
+  binding stays valid; nothing is written to the main profile and cleanup
+  removes all temp dirs on graceful quit. Extensions are loaded but do not run
+  in private views by default (`privateBrowsingAllowed=false` hides toolbar/
+  shortcuts). After enabling the manager's “Allow in private windows” toggle
+  for uBlock Origin, the private window showed its toolbar button and blocked
+  12 requests on The Verge; default-off private test showed no toolbar action
+  and the manager listed uBlock as loaded/unchecked. Private history remains
+  memory-only (`SOLENE_BRIDGE_FLAG_PRIVATE_PROFILE`), with a real-smoke
+  regression check (`--private-history`) and unit test.
+- **GPU fallback bug fixed while verifying Phase 4:** a `NativeSurface` error
+  was never cleared by `clear()`, so the error loop wiped every fresh CPU frame
+  after a GPU import failure (static pages/popups stayed blank). The UI now
+  clears the error once when requesting fallback, the bridge re-emits the
+  current frame as a CPU bitmap and requests a repaint after
+  `SetViewCpuFrames`, and `emit_current_frame` respects per-view CPU
+  presentation. Live auto-fallback now renders pages/popups; regression test
+  added (`surface_error_fallback_clears_error_once_and_keeps_later_cpu_frames`).
+  Diagnostics still reports the last import error for visibility.
+
+#### Extension test set results (live real engine)
+
+Fixtures were downloaded/build under `/tmp/opencode/ext-fixtures` (not in the
+repo): AMO current signed XPIs for uBlock Origin 1.78.2, Bitwarden Password
+Manager 2026.11.2 and Dark Reader 4.9.138; small test XPIs for a working MV3
+extension (action popup + content script, no service worker), a refused MV3
+service-worker-only extension, an MV2 sidebar/sidebar-action extension, a tabs/
+window probe, and an optional-permission probe.
+
+| Extension | Install / load | Popup / UI | Restart | Notes |
+|---|---|---|---|---|
+| uBlock Origin 1.78.2 (signed AMO) | Install prompt accepted via engine harness; pinned toolbar button live | Popup 252×394 live; The Verge showed badge 12 and popup “Blocked on this page 12 (3%)”, “Domains connected 13 out of 19”, “Blocked since install 18 (3%)” | Loaded after fresh process restart; live profile reopened | Private off by default; after Allow in private windows, private Verge badge 12 |
+| Bitwarden 2026.11.2 (signed AMO) | Install prompt accepted | Popup 480×600 rendered live; `Alt+Shift+U` opened 360 px side panel beside page | Loaded after fresh process restart | Has both browser_action and sidebar_action; shortcut dispatch verified live |
+| Dark Reader 4.9.138 (signed AMO) | Install prompt accepted | Popup 276×580 rendered live; page dark theme applied automatically | Loaded after fresh process restart | `Alt+Shift+D` shortcut present in state |
+| Working MV3 1.0.0 (unsigned fixture) | Blocked by default with clear notice; after Allow unsigned: install prompt with groups → Add → loaded | Popup 172×120 rendered; Tab+Enter clicked button and repainted “Clicked!”; manager card Loaded with Unpin/Disable/Remove/Private toggle | Loaded after app restart; toolbar popup worked again | Unsigned setting persisted in profile Settings.json |
+| Refused MV3 service-worker 1.0.0 (unsigned fixture) | Refused before prompt with notice: `Couldn’t install extension: The extension is damaged. Invalid manifest.json: background.service_worker: Background service workers are not supported: the background needs "scripts" or "page"` | No card added | — | Clear message includes engine detail |
+| Sidebar MV2 fixture | Loaded | Sidebar 360×600 rendered via extension harness; live Bitwarden sidebar also verified | — | Bridge toggle sidebar emits state + frames |
+| Tabs/window probe MV2 | Loaded | Badge `1/1` after one window report (tabs.query/windows.getAll) | — | Validates reports/events |
+| Permission probe MV2 | Loaded | Popup button → optional permission modal (“Read and change your bookmarks”, Deny safe); Allow changed popup to `granted` | — | Optional permission prompt verified live |
+
+- **AMO “Add to Solene”** was not added: file install works, but Mozilla's
+  Websites & Communications Terms of Use (`mozilla.org/about/legal/terms/mozilla/`,
+  section 3) restrict use of Mozilla content/trademarks without advance written
+  permission, and Solene has no AMO content-injection integration. The manager
+  page documents file install only; no Chrome Web Store promise.
+- **Bridge/engine/UI tests:** `cargo xtask check` passed; UI tests **179
+  passed** (extensions, palette, frames, settings, scenes); core **41 passed**;
+  engine workspace **17 passed**; `cargo test -p solene-engine --features real`
+  passed; `bridge-smoke` passed; `real-smoke` smoke and `--normal` passed;
+  `real-smoke --private-history` passed (no `History.db` in private profile).
+- **Screenshots:** 12 scenes updated/added in neutral-light, neutral-dark and
+  wavestorm at 1280×800 @2× (`target/ui-check/`): `horizontal-tabs`,
+  `layout-wide`, `palette`, `settings`, `theme-error`, `extensions`,
+  `extensions-manager`, `extensions-install-prompt`,
+  `extensions-permission-prompt`, `extensions-toolbar-popup`,
+  `extensions-sidebar`, `menu-extensions` (36 images; reviewed via contact
+  sheets plus full-size popup/manager/prompt checks).
+
+#### Known problems / limitations (Phase 4)
+
+- Icons are not drawn from extension RGBA: toolbar/manager use the puzzle
+  glyph plus title/badge (state exposes `has_icon`/icon serial but no bitmap
+  transfer). Many extensions still look identifiable by title/badge.
+- Support is preliminary: MV3 extensions whose only background is a service
+  worker are refused by Ladybird; some installed extensions may still
+  misbehave. Test set uses Firefox builds / MV2 where needed.
+- Unsigned extensions are blocked by default and only installable after the
+  developer setting is enabled; setting can be toggled in the manager (warning
+  shown). Signed AMO XPIs are the normal path.
+- Single-window model: extension `windows.create` opens tabs in the existing
+  window; `windows.update` bounds/state is acknowledged only; `windows.remove`
+  is refused with a clear error. A window report uses key `1`.
+- Popup/sidebar rendering has an app-added thin header with title/close; content
+  area is panel height minus 32 px. Popup input works (keyboard focused/forwarded;
+  live typing/Tab/Enter verified); synthetic mouse click on popup content was
+  less reliable in the inspector harness than keyboard activation.
+- Extension context menus (`ExtensionMenus`) and native messaging are not wired
+  to Solene menus. Extension icons decode is unused.
+- Options pages open in a new tab each time (no dedupe/show-existing focus).
+- Private windows use a copied ephemeral profile; toggling private allowed
+  inside a private window changes only that ephemeral copy (main profile toggle
+  persists for future private windows). README/Status notes the copy/symlink.
+- Test-fixture paths under `/tmp` and AMO downloads are not committed;
+  re-download/build for repeated test runs.
+

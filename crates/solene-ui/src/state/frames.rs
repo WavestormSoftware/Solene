@@ -179,12 +179,20 @@ impl State {
         frame: FrameData,
         superseded: bool,
     ) -> bool {
-        let known_tab = self.tab_for_view(view_id).is_some();
+        let is_tab = self.tab_for_view(view_id).is_some();
+        // Extension popup/sidebar views may paint before the ExtensionsState
+        // event names them; keep their frames so a static popup does not stay
+        // blank forever. Background tab frames still wait for their tab.
+        let allowed = if is_tab {
+            self.view_is_visible(view_id)
+        } else {
+            self.window_visible && (self.extensions.is_aux_view(view_id) || self.extensions.started)
+        };
         let mut changed = false;
         match frame {
             FrameData::Cpu(cpu) => {
                 self.gpu.frames_cpu += 1;
-                if !superseded && known_tab && self.view_is_visible(view_id) {
+                if !superseded && allowed {
                     let packed = cpu.width.saturating_mul(4) == cpu.stride;
                     let (byte_frame, stride) = cpu_frame_to_byte_frame(cpu);
                     let recycler = self.plane_recycler.clone();
@@ -220,7 +228,7 @@ impl State {
             FrameData::DmaBuf(dmabuf) => {
                 self.gpu.frames_dmabuf += 1;
                 let mut release_immediately = true;
-                if !superseded && known_tab && self.view_is_visible(view_id) {
+                if !superseded && allowed {
                     match Self::convert_dmabuf_frame(dmabuf) {
                         Ok(gpu_frame) => {
                             let gpu_frame =
@@ -354,11 +362,17 @@ impl State {
                 .collect();
             for (view_id, error) in errors {
                 self.gpu.last_error = Some(error);
-                if self.request_cpu_fallback(view_id) {
+                let newly_fallback = self.request_cpu_fallback(view_id);
+                if newly_fallback {
                     changed = true;
                 }
                 if let Some(surface) = self.surfaces.get(&view_id) {
-                    surface.clear();
+                    if newly_fallback {
+                        surface.clear();
+                    }
+                    // `clear()` does not reset `last_error`; without this the
+                    // error loop would clear every fresh CPU frame forever.
+                    surface.set_error(None);
                 }
             }
         }

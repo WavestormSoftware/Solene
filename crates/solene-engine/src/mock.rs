@@ -1065,8 +1065,39 @@ fn dispatch(state: &mut MockState, command: EngineCommand) {
         | EngineCommand::AnswerDialog { request_id, .. }
         | EngineCommand::AnswerClipboardRead { request_id, .. }
         | EngineCommand::ConfigurePresentationGpu { request_id, .. }
-        | EngineCommand::SetViewCpuFrames { request_id, .. } => {
+        | EngineCommand::SetViewCpuFrames { request_id, .. }
+        | EngineCommand::ExtensionInstall { request_id, .. }
+        | EngineCommand::AnswerExtensionInstall { request_id, .. }
+        | EngineCommand::AnswerExtensionPermission { request_id, .. }
+        | EngineCommand::ExtensionSetEnabled { request_id, .. }
+        | EngineCommand::ExtensionRemove { request_id, .. }
+        | EngineCommand::ExtensionSetPrivateAllowed { request_id, .. }
+        | EngineCommand::ExtensionSetPinned { request_id, .. }
+        | EngineCommand::ExtensionSetAllowUnsigned { request_id, .. }
+        | EngineCommand::ExtensionClickAction { request_id, .. }
+        | EngineCommand::ExtensionOpenOptions { request_id, .. }
+        | EngineCommand::ExtensionToggleSidebar { request_id, .. }
+        | EngineCommand::ExtensionDispatchShortcut { request_id, .. }
+        | EngineCommand::ExtensionReserveShortcuts { request_id, .. }
+        | EngineCommand::ExtensionClosePopup { request_id, .. }
+        | EngineCommand::ExtensionWindowReport { request_id, .. }
+        | EngineCommand::ExtensionWindowRequestDone { request_id, .. } => {
             enqueue_reply(state, request_id, Ok(EngineReply::Empty));
+        }
+        EngineCommand::ExtensionsList {
+            request_id,
+            view_id: _,
+        } => {
+            enqueue_reply(state, request_id, Ok(EngineReply::Empty));
+            enqueue(
+                state,
+                Instant::now(),
+                None,
+                EngineEvent::ExtensionsState {
+                    request_id,
+                    json: r#"{"allow_unsigned":false,"active_view":0,"extensions":[],"toolbar":[],"shortcuts":[],"sidebars":[],"popup":null,"sidebar":null}"#.to_string(),
+                },
+            );
         }
     }
 }

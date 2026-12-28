@@ -1,0 +1,2847 @@
+//! WebExtensions state: installed extensions, toolbar actions, prompts,
+//! popup/sidebar views, window reports and shortcut dispatch.
+
+#![allow(unused_imports)]
+
+use super::*;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+use solene_core::{RequestId, TabId, ViewId};
+use solene_engine::{
+    EngineCommand, EngineEvent, KeyEventType, KeyInput, MouseButton, MouseButtons, MouseEventType,
+    MouseInput, PointerType, ScrollGesturePhase, WheelPrecision,
+};
+
+pub(crate) const EXTENSIONS_URL: &str = "solene://extensions";
+pub(crate) const EXTENSION_INSTALL_PATH_KEY: &str = "extensions-install-path";
+pub(crate) const EXTENSION_POPUP_SURFACE_KEY: &str = "extension-popup-surface";
+pub(crate) const EXTENSION_SIDEBAR_SURFACE_KEY: &str = "extension-sidebar-surface";
+const MAX_INSTALL_PATH_LEN: usize = 4096;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ExtensionPermissionGroup {
+    pub(crate) heading: String,
+    pub(crate) lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ExtensionActionInfo {
+    pub(crate) title: String,
+    pub(crate) badge_text: String,
+    pub(crate) badge_background: Option<[u8; 4]>,
+    pub(crate) badge_text_color: Option<[u8; 4]>,
+    pub(crate) enabled: bool,
+    pub(crate) opens_sidebar: bool,
+    pub(crate) has_popup: bool,
+    pub(crate) has_icon: bool,
+}
+
+impl ExtensionActionInfo {
+    pub(crate) fn accessible_title(&self, fallback: &str) -> String {
+        let title = self.title.trim();
+        if title.is_empty() {
+            fallback.to_string()
+        } else {
+            title.to_string()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ExtensionInfo {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) version: String,
+    pub(crate) enabled: bool,
+    pub(crate) loaded: bool,
+    pub(crate) blocked: bool,
+    pub(crate) load_error: Option<String>,
+    pub(crate) pinned: bool,
+    pub(crate) has_options: bool,
+    pub(crate) has_sidebar: bool,
+    pub(crate) opens_sidebar: bool,
+    pub(crate) private_allowed: bool,
+    pub(crate) private_refused: bool,
+    pub(crate) is_update_pending: bool,
+    pub(crate) removed: bool,
+    pub(crate) can_review: bool,
+    pub(crate) permissions: Vec<ExtensionPermissionGroup>,
+    pub(crate) action: Option<ExtensionActionInfo>,
+}
+
+impl ExtensionInfo {
+    pub(crate) fn status_label(&self) -> &'static str {
+        if self.blocked {
+            "Blocked"
+        } else if !self.enabled {
+            "Disabled"
+        } else if self.loaded {
+            "Loaded"
+        } else {
+            "Not loaded"
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ExtensionToolbarItem {
+    pub(crate) extension_id: String,
+    pub(crate) name: String,
+    pub(crate) action: ExtensionActionInfo,
+    pub(crate) pinned: bool,
+}
+
+impl ExtensionToolbarItem {
+    pub(crate) fn title(&self) -> String {
+        self.action.accessible_title(&self.name)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ExtensionShortcut {
+    pub(crate) shortcut: String,
+    pub(crate) extension_id: String,
+    pub(crate) command: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ExtensionSidebarState {
+    pub(crate) view_id: ViewId,
+    pub(crate) owner_view_id: Option<ViewId>,
+    pub(crate) extension_id: String,
+    pub(crate) window_id: u64,
+    pub(crate) tab_id: Option<u64>,
+    pub(crate) visible: bool,
+    pub(crate) presented: bool,
+    pub(crate) follows_active_tab: bool,
+    pub(crate) url: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct ExtensionPopupState {
+    pub(crate) view_id: ViewId,
+    pub(crate) owner_view_id: Option<ViewId>,
+    pub(crate) extension_id: String,
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+    pub(crate) shown: bool,
+    pub(crate) title: String,
+    pub(crate) url: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ExtensionInstallPrompt {
+    pub(crate) prompt_id: u64,
+    pub(crate) is_update: bool,
+    pub(crate) title: String,
+    pub(crate) version_line: String,
+    pub(crate) intro: String,
+    pub(crate) groups: Vec<ExtensionPermissionGroup>,
+    pub(crate) kept_intro: Option<String>,
+    pub(crate) kept_groups: Vec<ExtensionPermissionGroup>,
+    pub(crate) notice: String,
+    pub(crate) is_signed: bool,
+    pub(crate) is_reapproval: bool,
+    pub(crate) replaces_folder_copy: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ExtensionPermissionPrompt {
+    pub(crate) prompt_id: u64,
+    pub(crate) title: String,
+    pub(crate) intro: String,
+    pub(crate) groups: Vec<ExtensionPermissionGroup>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ExtensionNotice {
+    pub(crate) title: String,
+    pub(crate) text: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct ParsedExtensionsState {
+    pub(crate) allow_unsigned: bool,
+    #[allow(dead_code)]
+    pub(crate) active_view: Option<ViewId>,
+    pub(crate) installed: Vec<ExtensionInfo>,
+    pub(crate) toolbar: Vec<ExtensionToolbarItem>,
+    pub(crate) shortcuts: Vec<ExtensionShortcut>,
+    pub(crate) sidebars: Vec<ExtensionSidebarState>,
+    pub(crate) sidebar: Option<ExtensionSidebarState>,
+    pub(crate) popup: Option<ExtensionPopupState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExtensionWindowReportKey {
+    view_ids: Vec<Option<u64>>,
+    current_index: Option<u64>,
+    focused: bool,
+    is_private: bool,
+    width: u32,
+    height: u32,
+    is_closing: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ExtensionAuxInput {
+    pub(crate) buttons: MouseButtons,
+    pub(crate) pointer: (f32, f32),
+    pub(crate) pointer_cancelled: bool,
+    pub(crate) press_view: Option<ViewId>,
+    pub(crate) wheel_gesture_active: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ExtensionWindowMove {
+    pub(crate) tab: Option<ViewId>,
+    pub(crate) window: u64,
+    pub(crate) index: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ExtensionWindowRequestData {
+    pub(crate) id: u64,
+    pub(crate) kind: String,
+    pub(crate) moves: Vec<ExtensionWindowMove>,
+    pub(crate) tab: Option<ViewId>,
+    pub(crate) window: u64,
+    pub(crate) pinned: bool,
+    pub(crate) urls: Vec<String>,
+    pub(crate) focused: Option<bool>,
+    pub(crate) state: Option<String>,
+    pub(crate) popup: bool,
+    pub(crate) private: bool,
+    pub(crate) extension: String,
+}
+
+#[derive(Default)]
+pub(crate) struct ExtensionsUi {
+    /// Set once the extension subsystem has been started (real app setup or
+    /// an ExtensionsChanged event). Tests that never start extensions keep
+    /// seeing only the commands their feature expects.
+    pub(crate) started: bool,
+    pub(crate) allow_unsigned: bool,
+    #[allow(dead_code)]
+    pub(crate) active_view: Option<ViewId>,
+    pub(crate) installed: Vec<ExtensionInfo>,
+    pub(crate) toolbar: Vec<ExtensionToolbarItem>,
+    pub(crate) shortcuts: Vec<ExtensionShortcut>,
+    pub(crate) sidebars: Vec<ExtensionSidebarState>,
+    pub(crate) sidebar: Option<ExtensionSidebarState>,
+    pub(crate) popup: Option<ExtensionPopupState>,
+    pub(crate) install_prompt: Option<ExtensionInstallPrompt>,
+    pub(crate) permission_prompt: Option<ExtensionPermissionPrompt>,
+    pub(crate) notice: Option<ExtensionNotice>,
+    pub(crate) install_path: TextEdit,
+    pub(crate) install_focus: bool,
+    pub(crate) install_error: Option<String>,
+    pub(crate) install_status: Option<String>,
+    pub(crate) install_pending: bool,
+    pub(crate) last_error: Option<String>,
+    pub(crate) refresh_dirty: bool,
+    pub(crate) list_request: Option<RequestId>,
+    pub(crate) last_requested_view: Option<Option<ViewId>>,
+    pub(crate) reserved_shortcuts_sig: Option<String>,
+    pub(crate) last_window_report: Option<ExtensionWindowReportKey>,
+    pub(crate) pending_moved_view: Option<ViewId>,
+    pub(crate) closing_reported: bool,
+    /// Snapshot scenes freeze sample state so mock-engine replies do not erase it.
+    pub(crate) frozen_for_scene: bool,
+    pub(crate) focused_aux_view: Option<ViewId>,
+    pub(crate) focus_before_modal: Option<String>,
+    pub(crate) aux_input: HashMap<ViewId, ExtensionAuxInput>,
+}
+
+impl ExtensionsUi {
+    pub(crate) fn is_aux_view(&self, view_id: ViewId) -> bool {
+        if self
+            .popup
+            .as_ref()
+            .is_some_and(|popup| popup.view_id == view_id)
+        {
+            return true;
+        }
+        if self
+            .sidebar
+            .as_ref()
+            .is_some_and(|sidebar| sidebar.view_id == view_id)
+        {
+            return true;
+        }
+        self.sidebars
+            .iter()
+            .any(|sidebar| sidebar.view_id == view_id)
+    }
+
+    pub(crate) fn aux_view_ids(&self) -> Vec<ViewId> {
+        let mut views = Vec::new();
+        if let Some(popup) = &self.popup {
+            views.push(popup.view_id);
+        }
+        if let Some(sidebar) = &self.sidebar
+            && !views.contains(&sidebar.view_id)
+        {
+            views.push(sidebar.view_id);
+        }
+        for sidebar in &self.sidebars {
+            if !views.contains(&sidebar.view_id) {
+                views.push(sidebar.view_id);
+            }
+        }
+        views
+    }
+
+    pub(crate) fn visible_sidebar(&self) -> Option<&ExtensionSidebarState> {
+        self.sidebar
+            .as_ref()
+            .filter(|sidebar| sidebar.visible)
+            .or_else(|| self.sidebars.iter().find(|sidebar| sidebar.visible))
+    }
+
+    pub(crate) fn popup_is_open(&self) -> bool {
+        self.popup.as_ref().is_some_and(|popup| popup.shown)
+    }
+
+    pub(crate) fn aux_view_render_visible(&self, view_id: ViewId) -> bool {
+        if self
+            .popup
+            .as_ref()
+            .is_some_and(|popup| popup.view_id == view_id && popup.shown)
+        {
+            return true;
+        }
+        self.visible_sidebar()
+            .is_some_and(|sidebar| sidebar.view_id == view_id)
+    }
+
+    pub(crate) fn aux_surface_view_for_key(&self, key: &str) -> Option<ViewId> {
+        match key {
+            EXTENSION_POPUP_SURFACE_KEY => self
+                .popup
+                .as_ref()
+                .filter(|popup| popup.shown)
+                .map(|popup| popup.view_id),
+            EXTENSION_SIDEBAR_SURFACE_KEY => self.visible_sidebar().map(|sidebar| sidebar.view_id),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn extension_name(&self, extension_id: &str) -> Option<&str> {
+        self.installed
+            .iter()
+            .find(|extension| extension.id == extension_id)
+            .map(|extension| extension.name.as_str())
+    }
+
+    pub(crate) fn aux_surface_key_for_view(&self, view_id: ViewId) -> Option<&'static str> {
+        if self
+            .popup
+            .as_ref()
+            .is_some_and(|popup| popup.view_id == view_id && popup.shown)
+        {
+            return Some(EXTENSION_POPUP_SURFACE_KEY);
+        }
+        if self
+            .visible_sidebar()
+            .is_some_and(|sidebar| sidebar.view_id == view_id)
+        {
+            return Some(EXTENSION_SIDEBAR_SURFACE_KEY);
+        }
+        None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// JSON parsing
+// ---------------------------------------------------------------------------
+
+fn value_str(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+fn value_bool(value: &Value, key: &str, default: bool) -> bool {
+    value.get(key).and_then(Value::as_bool).unwrap_or(default)
+}
+
+fn value_u64(value: &Value, key: &str) -> Option<u64> {
+    value.get(key).and_then(|item| {
+        item.as_u64()
+            .or_else(|| item.as_i64().and_then(|number| u64::try_from(number).ok()))
+    })
+}
+
+fn value_f64(value: &Value, key: &str) -> Option<f64> {
+    value.get(key).and_then(Value::as_f64)
+}
+
+fn value_view_id(value: Option<&Value>) -> Option<ViewId> {
+    let raw = value?.as_u64()?;
+    (raw != 0).then(|| ViewId::new(raw))
+}
+
+fn value_color(value: &Value, key: &str) -> Option<[u8; 4]> {
+    let items = value.get(key)?.as_array()?;
+    if items.len() < 3 {
+        return None;
+    }
+    let channel = |index: usize, default: u8| -> u8 {
+        items
+            .get(index)
+            .and_then(Value::as_u64)
+            .map(|value| value.min(255) as u8)
+            .unwrap_or(default)
+    };
+    Some([channel(0, 0), channel(1, 0), channel(2, 0), channel(3, 255)])
+}
+
+fn parse_groups_value(value: Option<&Value>) -> Vec<ExtensionPermissionGroup> {
+    let Some(array) = value.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut groups = Vec::new();
+    for item in array {
+        if !item.is_object() {
+            continue;
+        }
+        let heading = value_str(item, "heading").unwrap_or_default();
+        let lines = item
+            .get("lines")
+            .and_then(Value::as_array)
+            .map(|lines| {
+                lines
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        groups.push(ExtensionPermissionGroup { heading, lines });
+    }
+    groups
+}
+
+fn parse_action(value: &Value) -> ExtensionActionInfo {
+    ExtensionActionInfo {
+        title: value_str(value, "title").unwrap_or_default(),
+        badge_text: value_str(value, "badge_text").unwrap_or_default(),
+        badge_background: value_color(value, "badge_background_color"),
+        badge_text_color: value_color(value, "badge_text_color"),
+        enabled: value_bool(value, "enabled", true),
+        opens_sidebar: value_bool(value, "opens_sidebar", false),
+        has_popup: value_bool(value, "has_popup", false),
+        has_icon: value_bool(value, "has_icon", false),
+    }
+}
+
+fn parse_extension(item: &Value) -> ExtensionInfo {
+    let load_error = item
+        .get("load_error")
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string);
+    let action = item
+        .get("action")
+        .filter(|action| action.is_object())
+        .map(parse_action);
+    ExtensionInfo {
+        id: value_str(item, "id").unwrap_or_default(),
+        name: value_str(item, "name").unwrap_or_default(),
+        version: value_str(item, "version").unwrap_or_default(),
+        enabled: value_bool(item, "enabled", true),
+        loaded: value_bool(item, "loaded", false),
+        blocked: value_bool(item, "blocked", false),
+        load_error,
+        pinned: value_bool(item, "pinned", false),
+        has_options: value_bool(item, "has_options", false),
+        has_sidebar: value_bool(item, "has_sidebar", false),
+        opens_sidebar: value_bool(item, "opens_sidebar", false),
+        private_allowed: value_bool(item, "private_allowed", false),
+        private_refused: value_bool(item, "private_refused", false),
+        is_update_pending: value_bool(item, "is_update_pending", false),
+        removed: value_bool(item, "removed", false),
+        can_review: value_bool(item, "can_review", false),
+        permissions: parse_groups_value(item.get("permissions")),
+        action,
+    }
+}
+
+fn parse_toolbar_item(item: &Value) -> ExtensionToolbarItem {
+    ExtensionToolbarItem {
+        extension_id: value_str(item, "extension_id").unwrap_or_default(),
+        name: value_str(item, "name").unwrap_or_default(),
+        action: parse_action(item),
+        pinned: value_bool(item, "pinned", true),
+    }
+}
+
+fn parse_sidebar(item: &Value) -> Option<ExtensionSidebarState> {
+    let view_id = value_view_id(item.get("view_id"))?;
+    let owner_view_id = value_view_id(item.get("owner_view_id"));
+    Some(ExtensionSidebarState {
+        view_id,
+        owner_view_id,
+        extension_id: value_str(item, "extension_id").unwrap_or_default(),
+        window_id: value_u64(item, "window_id").unwrap_or(0),
+        tab_id: item.get("tab_id").and_then(Value::as_u64),
+        visible: value_bool(item, "visible", false),
+        presented: value_bool(item, "presented", false),
+        follows_active_tab: value_bool(item, "follows_active_tab", false),
+        url: value_str(item, "url").unwrap_or_default(),
+    })
+}
+
+fn parse_popup(item: &Value) -> Option<ExtensionPopupState> {
+    let view_id = value_view_id(item.get("view_id"))?;
+    let width = value_f64(item, "width").unwrap_or(0.0).clamp(0.0, 800.0) as f32;
+    let height = value_f64(item, "height").unwrap_or(0.0).clamp(0.0, 600.0) as f32;
+    Some(ExtensionPopupState {
+        view_id,
+        owner_view_id: value_view_id(item.get("owner_view_id")),
+        extension_id: value_str(item, "extension_id").unwrap_or_default(),
+        width,
+        height,
+        shown: value_bool(item, "shown", false),
+        title: value_str(item, "title").unwrap_or_default(),
+        url: value_str(item, "url").unwrap_or_default(),
+    })
+}
+
+pub(crate) fn parse_extensions_state_json(json: &str) -> Option<ParsedExtensionsState> {
+    let root: Value = serde_json::from_str(json).ok()?;
+    if !root.is_object() {
+        return None;
+    }
+    let allow_unsigned = value_bool(&root, "allow_unsigned", false);
+    let active_view = value_view_id(root.get("active_view"));
+    let installed = root
+        .get("extensions")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter(|item| item.is_object())
+                .map(parse_extension)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let toolbar = root
+        .get("toolbar")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter(|item| item.is_object())
+                .map(parse_toolbar_item)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let shortcuts = root
+        .get("shortcuts")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter(|item| item.is_object())
+                .filter_map(|item| {
+                    let shortcut = value_str(item, "shortcut")?;
+                    if shortcut.is_empty() {
+                        return None;
+                    }
+                    Some(ExtensionShortcut {
+                        shortcut,
+                        extension_id: value_str(item, "extension_id").unwrap_or_default(),
+                        command: value_str(item, "command").unwrap_or_default(),
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let sidebars = root
+        .get("sidebars")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter(|item| item.is_object())
+                .filter_map(parse_sidebar)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let sidebar = root
+        .get("sidebar")
+        .filter(|item| item.is_object())
+        .and_then(parse_sidebar)
+        .filter(|sidebar| sidebar.visible)
+        .or_else(|| sidebars.iter().find(|sidebar| sidebar.visible).cloned());
+    let popup = root
+        .get("popup")
+        .filter(|item| item.is_object())
+        .and_then(parse_popup);
+    Some(ParsedExtensionsState {
+        allow_unsigned,
+        active_view,
+        installed,
+        toolbar,
+        shortcuts,
+        sidebars,
+        sidebar,
+        popup,
+    })
+}
+
+pub(crate) fn parse_extension_install_prompt(
+    prompt_id: u64,
+    json: &str,
+) -> Option<ExtensionInstallPrompt> {
+    let root: Value = serde_json::from_str(json).ok()?;
+    if !root.is_object() {
+        return None;
+    }
+    Some(ExtensionInstallPrompt {
+        prompt_id,
+        is_update: value_bool(&root, "is_update", false),
+        title: value_str(&root, "title").unwrap_or_else(|| "Install extension".to_string()),
+        version_line: value_str(&root, "version_line").unwrap_or_default(),
+        intro: value_str(&root, "intro").unwrap_or_default(),
+        groups: parse_groups_value(root.get("groups")),
+        kept_intro: value_str(&root, "kept_intro").filter(|text| !text.is_empty()),
+        kept_groups: parse_groups_value(root.get("kept_groups")),
+        notice: value_str(&root, "notice").unwrap_or_default(),
+        is_signed: value_bool(&root, "is_signed", false),
+        is_reapproval: value_bool(&root, "is_reapproval", false),
+        replaces_folder_copy: value_bool(&root, "replaces_folder_copy", false),
+    })
+}
+
+pub(crate) fn parse_extension_permission_prompt(
+    prompt_id: u64,
+    json: &str,
+) -> Option<ExtensionPermissionPrompt> {
+    let root: Value = serde_json::from_str(json).ok()?;
+    if !root.is_object() {
+        return None;
+    }
+    Some(ExtensionPermissionPrompt {
+        prompt_id,
+        title: value_str(&root, "title").unwrap_or_else(|| "Extension permissions".to_string()),
+        intro: value_str(&root, "intro").unwrap_or_default(),
+        groups: parse_groups_value(root.get("groups")),
+    })
+}
+
+fn parse_optional_view(value: &Value, key: &str) -> Option<ViewId> {
+    value_view_id(value.get(key))
+}
+
+pub(crate) fn parse_extension_window_request(json: &str) -> Option<ExtensionWindowRequestData> {
+    let root: Value = serde_json::from_str(json).ok()?;
+    if !root.is_object() {
+        return None;
+    }
+    let moves = root
+        .get("moves")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter(|item| item.is_object())
+                .map(|item| ExtensionWindowMove {
+                    tab: parse_optional_view(item, "tab"),
+                    window: value_u64(item, "window").unwrap_or(1),
+                    index: value_u64(item, "index").unwrap_or(0) as usize,
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let urls = root
+        .get("urls")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Some(ExtensionWindowRequestData {
+        id: value_u64(&root, "id").unwrap_or(0),
+        kind: value_str(&root, "kind").unwrap_or_default(),
+        moves,
+        tab: parse_optional_view(&root, "tab"),
+        window: value_u64(&root, "window").unwrap_or(0),
+        pinned: value_bool(&root, "pinned", false),
+        urls,
+        focused: root.get("focused").and_then(Value::as_bool),
+        state: value_str(&root, "state"),
+        popup: value_bool(&root, "popup", false),
+        private: value_bool(&root, "private", false),
+        extension: value_str(&root, "extension").unwrap_or_default(),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Shortcut helpers
+// ---------------------------------------------------------------------------
+
+/// Canonical form used to compare browser/config chords with extension
+/// shortcuts such as `Alt+Shift+U` or `Command+Shift+Y`.
+pub(crate) fn normalize_shortcut(chord: &str) -> String {
+    let trimmed = chord.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let mut parts = trimmed
+        .split('+')
+        .map(str::trim)
+        .filter(|part| !part.is_empty());
+    let mut modifiers: Vec<&'static str> = Vec::new();
+    let mut pieces: Vec<&str> = parts.by_ref().collect();
+    let key = if pieces.last().is_some_and(|part| {
+        matches!(
+            *part,
+            "ctrl" | "control" | "cmd" | "command" | "alt" | "option" | "shift" | "super" | "meta"
+        )
+    }) {
+        "+"
+    } else {
+        pieces.pop().unwrap_or("")
+    };
+    for part in pieces {
+        let modifier = match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" | "cmd" | "command" | "mod" => "ctrl",
+            "alt" | "option" => "alt",
+            "shift" => "shift",
+            "super" | "meta" | "logo" => "super",
+            _ => continue,
+        };
+        if !modifiers.contains(&modifier) {
+            modifiers.push(modifier);
+        }
+    }
+    let order = ["ctrl", "alt", "shift", "super"];
+    modifiers.sort_by_key(|modifier| order.iter().position(|item| item == modifier).unwrap_or(99));
+    let key = match key.to_ascii_lowercase().as_str() {
+        "escape" | "esc" => "escape".to_string(),
+        "return" => "enter".to_string(),
+        other => other.to_string(),
+    };
+    if modifiers.is_empty() {
+        key
+    } else {
+        format!("{}+{}", modifiers.join("+"), key)
+    }
+}
+
+pub(crate) fn reserved_browser_shortcuts(config: &Config) -> Vec<String> {
+    let mut chords = Vec::new();
+    let mut seen = BTreeSet::new();
+    for chord in config.keys.keys() {
+        let normalized = normalize_shortcut(chord);
+        if !normalized.is_empty() && seen.insert(normalized) {
+            chords.push(chord.clone());
+        }
+    }
+    for spec in solene_core::actions::ACTIONS {
+        for chord in spec.default_chords {
+            let normalized = normalize_shortcut(chord);
+            if !normalized.is_empty() && seen.insert(normalized) {
+                chords.push((*chord).to_string());
+            }
+        }
+    }
+    chords
+}
+
+fn reserved_shortcuts_signature(chords: &[String]) -> String {
+    chords.join("\u{1f}")
+}
+
+// ---------------------------------------------------------------------------
+// State methods: startup, polling, state application
+// ---------------------------------------------------------------------------
+
+impl State {
+    pub(crate) fn active_tab_view(&self) -> Option<ViewId> {
+        self.browser.active_tab().and_then(|tab| tab.view)
+    }
+
+    /// The active tab's view, or the first tab that has a view, for commands
+    /// that require a view id.
+    pub(crate) fn active_extension_view(&self) -> Option<ViewId> {
+        self.active_tab_view()
+            .or_else(|| self.browser.tabs.iter().find_map(|tab| tab.view))
+    }
+
+    pub(crate) fn start_extensions(&mut self) {
+        if self.extensions.started {
+            return;
+        }
+        self.extensions.started = true;
+        self.extensions.refresh_dirty = true;
+        self.extensions.reserved_shortcuts_sig = None;
+        self.sync_extension_shortcuts();
+        // Initial list query passes None even if a view is already pending; the
+        // poll hook follows up with the active view once it exists.
+        self.send_extensions_list_request(None);
+    }
+
+    pub(crate) fn extensions_poll(&mut self) -> bool {
+        if !self.extensions.started || self.extensions.frozen_for_scene {
+            return false;
+        }
+        let mut changed = false;
+        changed |= self.sync_extension_shortcuts();
+        changed |= self.extensions_refresh_after_events();
+        changed |= self.maybe_send_extension_window_report();
+        changed |= self.sync_extension_aux_focus();
+        changed
+    }
+
+    /// Request a coalesced extension list refresh without also emitting
+    /// window reports or focus updates (used as a drain batch settles).
+    pub(crate) fn extensions_refresh_after_events(&mut self) -> bool {
+        if !self.extensions.started {
+            return false;
+        }
+        let active_view = self.active_tab_view();
+        let view_changed = self.extensions.last_requested_view != Some(active_view);
+        if (self.extensions.refresh_dirty || view_changed) && self.extensions.list_request.is_none()
+        {
+            self.send_extensions_list_request(active_view);
+            return true;
+        }
+        false
+    }
+
+    fn sync_extension_shortcuts(&mut self) -> bool {
+        if !self.extensions.started {
+            return false;
+        }
+        let chords = reserved_browser_shortcuts(&self.config);
+        let signature = reserved_shortcuts_signature(&chords);
+        if self.extensions.reserved_shortcuts_sig.as_deref() == Some(signature.as_str()) {
+            return false;
+        }
+        let json = serde_json::to_string(&chords).unwrap_or_else(|_| "[]".to_string());
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::ExtensionReserveShortcuts {
+            request_id,
+            shortcuts_json: json,
+        });
+        self.extensions.reserved_shortcuts_sig = Some(signature);
+        true
+    }
+
+    fn send_extensions_list_request(&mut self, view_id: Option<ViewId>) -> RequestId {
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::ExtensionsList {
+            request_id,
+            view_id,
+        });
+        self.extensions.list_request = Some(request_id);
+        self.extensions.last_requested_view = Some(view_id);
+        self.extensions.refresh_dirty = false;
+        request_id
+    }
+
+    pub(crate) fn refresh_extensions_now(&mut self) -> bool {
+        self.extensions.refresh_dirty = true;
+        if self.extensions.list_request.is_none() {
+            let active_view = self.active_tab_view();
+            self.send_extensions_list_request(active_view);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn on_extensions_changed(&mut self) -> bool {
+        if !self.extensions.started {
+            self.extensions.started = true;
+            self.extensions.reserved_shortcuts_sig = None;
+        }
+        self.extensions.refresh_dirty = true;
+        true
+    }
+
+    pub(crate) fn on_extensions_state(&mut self, request_id: RequestId, json: String) -> bool {
+        if self.extensions.frozen_for_scene {
+            return false;
+        }
+        let Some(parsed) = parse_extensions_state_json(&json) else {
+            self.extensions.last_error = Some("Could not read extension state".to_string());
+            return false;
+        };
+        self.extensions.last_error = None;
+        let _ = request_id;
+        self.extensions.list_request = None;
+        self.apply_parsed_extensions_state(parsed)
+    }
+
+    /// Apply parsed extension state for scenes/tests without an events queue.
+    pub(crate) fn apply_extensions_state_json(&mut self, json: &str) -> bool {
+        let Some(parsed) = parse_extensions_state_json(json) else {
+            return false;
+        };
+        self.apply_parsed_extensions_state(parsed)
+    }
+
+    fn apply_parsed_extensions_state(&mut self, parsed: ParsedExtensionsState) -> bool {
+        let old_aux = self.extensions.aux_view_ids();
+        let old_popup = self.extensions.popup.clone();
+        let new_aux = {
+            let mut views = Vec::new();
+            if let Some(popup) = &parsed.popup {
+                views.push(popup.view_id);
+            }
+            if let Some(sidebar) = &parsed.sidebar
+                && !views.contains(&sidebar.view_id)
+            {
+                views.push(sidebar.view_id);
+            }
+            for sidebar in &parsed.sidebars {
+                if !views.contains(&sidebar.view_id) {
+                    views.push(sidebar.view_id);
+                }
+            }
+            views
+        };
+
+        // Remove surfaces and tracking for auxiliary views that vanished or
+        // changed kind; the bridge owns their lifetime and closes them itself.
+        for old_id in &old_aux {
+            if !new_aux.contains(old_id) {
+                self.extensions.aux_input.remove(old_id);
+                if self.extensions.focused_aux_view == Some(*old_id) {
+                    self.extensions.focused_aux_view = None;
+                }
+                self.surfaces.remove(old_id);
+                self.view_visible.remove(old_id);
+                self.view_focus.remove(old_id);
+                self.view_viewports.remove(old_id);
+                self.view_cursors.remove(old_id);
+                self.view_ime.remove(old_id);
+                self.held_page_keys.retain(|key| key.view_id != *old_id);
+            }
+        }
+        for new_id in &new_aux {
+            self.ensure_extension_aux_tracking(*new_id);
+        }
+
+        let previous = std::mem::take(&mut self.extensions);
+        let old_focused_aux = previous.focused_aux_view;
+        let old_popup_shown_view = old_popup
+            .as_ref()
+            .filter(|popup| popup.shown)
+            .map(|popup| popup.view_id);
+        let new_popup_shown_view = parsed
+            .popup
+            .as_ref()
+            .filter(|popup| popup.shown)
+            .map(|popup| popup.view_id);
+
+        self.extensions = ExtensionsUi {
+            started: previous.started,
+            allow_unsigned: parsed.allow_unsigned,
+            active_view: parsed.active_view,
+            installed: parsed.installed,
+            toolbar: parsed.toolbar,
+            shortcuts: parsed.shortcuts,
+            sidebars: parsed.sidebars,
+            sidebar: parsed.sidebar,
+            popup: parsed.popup,
+            install_prompt: previous.install_prompt,
+            permission_prompt: previous.permission_prompt,
+            notice: previous.notice,
+            install_path: previous.install_path,
+            install_focus: previous.install_focus,
+            install_error: previous.install_error,
+            install_status: previous.install_status,
+            install_pending: previous.install_pending,
+            last_error: previous.last_error,
+            refresh_dirty: previous.refresh_dirty,
+            list_request: previous.list_request,
+            last_requested_view: previous.last_requested_view,
+            reserved_shortcuts_sig: previous.reserved_shortcuts_sig,
+            last_window_report: previous.last_window_report,
+            pending_moved_view: previous.pending_moved_view,
+            closing_reported: previous.closing_reported,
+            frozen_for_scene: previous.frozen_for_scene,
+            focused_aux_view: old_focused_aux.filter(|id| new_aux.contains(id)),
+            focus_before_modal: previous.focus_before_modal,
+            aux_input: previous.aux_input,
+        };
+        self.extensions
+            .aux_input
+            .retain(|view_id, _| new_aux.contains(view_id));
+
+        // Drop frames/surfaces that belong neither to a tab nor to an aux view
+        // named by the new state (for example a popup closed before its first
+        // frame was processed).
+        let tab_views: HashSet<ViewId> = self
+            .browser
+            .tabs
+            .iter()
+            .filter_map(|tab| tab.view)
+            .collect();
+        self.surfaces
+            .retain(|view_id, _| tab_views.contains(view_id) || new_aux.contains(view_id));
+
+        // Keep only aux tracking entries with the new state.
+        for old_id in &old_aux {
+            if !new_aux.contains(old_id) {
+                self.view_visible.remove(old_id);
+                self.view_focus.remove(old_id);
+            }
+        }
+
+        // Popup shown transition false -> true (or a new popup view) focuses
+        // the popup surface. Existing states without a popup never do this.
+        if let Some(view_id) = new_popup_shown_view
+            && old_popup_shown_view != Some(view_id)
+        {
+            self.pending_focus = Some(EXTENSION_POPUP_SURFACE_KEY.to_string());
+            self.extensions.focused_aux_view = Some(view_id);
+            if self.window_visible && self.window_focused {
+                self.send_set_focus(view_id, true);
+                self.view_focus.insert(view_id, true);
+            }
+        }
+
+        // If the popup/sidebar that held focus vanished, return focus to the page.
+        if let Some(focused) = old_focused_aux
+            && !new_aux.contains(&focused)
+            && self.focused_key.as_deref() == Some(EXTENSION_POPUP_SURFACE_KEY)
+        {
+            self.pending_focus = Some("page-surface".to_string());
+        }
+
+        self.sync_view_state();
+        true
+    }
+
+    fn ensure_extension_aux_tracking(&mut self, view_id: ViewId) {
+        self.view_visible.insert(view_id, true);
+        self.view_focus.entry(view_id).or_insert(false);
+        self.view_viewports.entry(view_id).or_insert_with(|| {
+            ViewportSize::new(self.viewport.width.max(1), self.viewport.height.max(1), 1.0)
+        });
+        self.view_cursors.entry(view_id).or_default();
+        self.view_ime.entry(view_id).or_default();
+        let waker = self.render_waker.clone();
+        if !self.surfaces.contains_key(&view_id) {
+            let surface = self.surfaces.entry(view_id).or_default();
+            if let Some(waker) = waker {
+                surface.set_waker(waker);
+            }
+        }
+    }
+
+    /// Synchronise `SetFocus` for popup/sidebar views with whichever extension
+    /// surface holds Rune keyboard focus.
+    pub(crate) fn sync_extension_aux_focus(&mut self) -> bool {
+        let aux_ids = self.extensions.aux_view_ids();
+        if aux_ids.is_empty() {
+            self.extensions.focused_aux_view = None;
+            return false;
+        }
+        let target = self.extension_aux_focus_target();
+        let mut changed = false;
+        for view_id in &aux_ids {
+            let rendered = self.extensions.aux_view_render_visible(*view_id);
+            let want =
+                target == Some(*view_id) && rendered && self.window_visible && self.window_focused;
+            let had = self.view_focus.get(view_id).copied().unwrap_or(false);
+            if had != want {
+                self.send_set_focus(*view_id, want);
+                self.view_focus.insert(*view_id, want);
+                changed = true;
+            }
+        }
+        let logical = target.filter(|view_id| {
+            aux_ids.contains(view_id) && self.extensions.aux_view_render_visible(*view_id)
+        });
+        if self.extensions.focused_aux_view != logical {
+            self.extensions.focused_aux_view = logical;
+            changed = true;
+        }
+        changed
+    }
+
+    fn extension_aux_focus_target(&self) -> Option<ViewId> {
+        if let Some(view_id) = self
+            .focused_key
+            .as_deref()
+            .and_then(|key| self.extensions.aux_surface_view_for_key(key))
+        {
+            return Some(view_id);
+        }
+        if let Some(view_id) = self
+            .pending_focus
+            .as_deref()
+            .and_then(|key| self.extensions.aux_surface_view_for_key(key))
+        {
+            return Some(view_id);
+        }
+        None
+    }
+
+    pub(crate) fn extension_aux_surface(&self, view_id: ViewId) -> Option<&NativeSurface> {
+        self.surfaces.get(&view_id)
+    }
+
+    pub(crate) fn extension_aux_has_frame(&self, view_id: ViewId) -> bool {
+        self.surfaces
+            .get(&view_id)
+            .and_then(|surface| surface.latest())
+            .is_some()
+    }
+
+    pub(crate) fn resize_extension_sidebar_panel(
+        &mut self,
+        view_id: ViewId,
+        rect: [f32; 4],
+        scale: f32,
+    ) {
+        if !rect[2].is_finite() || !rect[3].is_finite() || rect[2] < 1.0 || rect[3] < 1.0 {
+            return;
+        }
+        let width = rect[2].round().max(1.0) as u32;
+        let height = rect[3].round().max(1.0) as u32;
+        let scale = if scale.is_finite() {
+            scale.clamp(1.0, 4.0)
+        } else {
+            1.0
+        };
+        let viewport = ViewportSize::new(width, height, scale);
+        if self.view_viewports.get(&view_id) == Some(&viewport) {
+            return;
+        }
+        self.push_resize_to_view(view_id, viewport);
+    }
+
+    // -----------------------------------------------------------------------
+    // Manager page and install actions
+    // -----------------------------------------------------------------------
+
+    pub(crate) fn open_extensions_page(&mut self) {
+        self.extensions.install_error = None;
+        self.navigate_active(EXTENSIONS_URL);
+        self.extensions.refresh_dirty = true;
+        if self.extensions.started && self.extensions.list_request.is_none() {
+            let active_view = self.active_tab_view();
+            self.send_extensions_list_request(active_view);
+        }
+    }
+
+    pub(crate) fn open_extensions_install(&mut self) {
+        self.open_extensions_page();
+        self.extensions.install_focus = true;
+        self.extensions.install_error = None;
+        self.pending_focus = Some(EXTENSION_INSTALL_PATH_KEY.to_string());
+    }
+
+    pub(crate) fn submit_extension_install(&mut self) -> bool {
+        let path = self.extensions.install_path.text.trim().to_string();
+        if path.is_empty() {
+            self.extensions.install_error =
+                Some("Enter the absolute path to an extension .xpi file.".to_string());
+            self.extensions.install_status = None;
+            return false;
+        }
+        if !path.starts_with('/') {
+            self.extensions.install_error =
+                Some("The extension path must be absolute (start with /).".to_string());
+            self.extensions.install_status = None;
+            return false;
+        }
+        if path.contains('\0') || path.len() > MAX_INSTALL_PATH_LEN {
+            self.extensions.install_error = Some("That extension path is not valid.".to_string());
+            self.extensions.install_status = None;
+            return false;
+        }
+        self.extensions.install_error = None;
+        self.extensions.install_pending = true;
+        self.extensions.install_status = Some(format!("Installing {path}…"));
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::ExtensionInstall { request_id, path });
+        true
+    }
+
+    pub(crate) fn extension_set_allow_unsigned(&mut self, enabled: bool) {
+        self.extensions.allow_unsigned = enabled;
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::ExtensionSetAllowUnsigned {
+            request_id,
+            enabled,
+        });
+    }
+
+    pub(crate) fn extension_set_enabled(&mut self, extension_id: &str, enabled: bool) {
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::ExtensionSetEnabled {
+            request_id,
+            extension_id: extension_id.to_string(),
+            enabled,
+        });
+    }
+
+    pub(crate) fn extension_remove(&mut self, extension_id: &str) {
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::ExtensionRemove {
+            request_id,
+            extension_id: extension_id.to_string(),
+        });
+    }
+
+    pub(crate) fn extension_set_private_allowed(&mut self, extension_id: &str, allowed: bool) {
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::ExtensionSetPrivateAllowed {
+            request_id,
+            extension_id: extension_id.to_string(),
+            allowed,
+        });
+    }
+
+    pub(crate) fn extension_set_pinned(&mut self, extension_id: &str, pinned: bool) {
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::ExtensionSetPinned {
+            request_id,
+            extension_id: extension_id.to_string(),
+            pinned,
+        });
+    }
+
+    pub(crate) fn extension_click_action(&mut self, extension_id: &str) {
+        let Some(view_id) = self.active_extension_view() else {
+            self.set_extension_notice("Extensions", "Open a web page to use extensions");
+            return;
+        };
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::ExtensionClickAction {
+            request_id,
+            view_id,
+            extension_id: extension_id.to_string(),
+        });
+    }
+
+    pub(crate) fn extension_open_options(&mut self, extension_id: &str) {
+        let Some(view_id) = self.active_extension_view() else {
+            self.set_extension_notice("Extensions", "Open a web page to use extensions");
+            return;
+        };
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::ExtensionOpenOptions {
+            request_id,
+            view_id,
+            extension_id: extension_id.to_string(),
+        });
+    }
+
+    pub(crate) fn extension_toggle_sidebar(&mut self, extension_id: &str) {
+        let Some(view_id) = self.active_extension_view() else {
+            self.set_extension_notice("Extensions", "Open a web page to use extensions");
+            return;
+        };
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::ExtensionToggleSidebar {
+            request_id,
+            view_id,
+            extension_id: extension_id.to_string(),
+        });
+        // Give immediate feedback; the refresh confirms the real state.
+        if let Some(sidebar) = self.extensions.visible_sidebar()
+            && sidebar.extension_id == extension_id
+        {
+            let sidebar_view = sidebar.view_id;
+            for item in &mut self.extensions.sidebars {
+                if item.view_id == sidebar_view {
+                    item.visible = false;
+                }
+            }
+            if self
+                .extensions
+                .sidebar
+                .as_ref()
+                .is_some_and(|item| item.view_id == sidebar_view)
+            {
+                self.extensions.sidebar = None;
+            }
+            self.release_extension_aux_input(sidebar_view);
+            if self.extensions.focused_aux_view == Some(sidebar_view) {
+                self.extensions.focused_aux_view = None;
+            }
+            self.sync_extension_aux_focus();
+        }
+    }
+
+    pub(crate) fn close_extension_sidebar(&mut self) {
+        if let Some(sidebar) = self.extensions.visible_sidebar() {
+            let extension_id = sidebar.extension_id.clone();
+            self.extension_toggle_sidebar(&extension_id);
+        }
+    }
+
+    pub(crate) fn close_extension_popup(&mut self) -> bool {
+        let Some(popup) = self
+            .extensions
+            .popup
+            .as_ref()
+            .filter(|popup| popup.shown)
+            .cloned()
+        else {
+            return false;
+        };
+        let owner = popup
+            .owner_view_id
+            .or_else(|| self.active_tab_view())
+            .unwrap_or(popup.view_id);
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::ExtensionClosePopup {
+            request_id,
+            view_id: owner,
+        });
+        if let Some(state) = self.extensions.popup.as_mut() {
+            state.shown = false;
+        }
+        self.release_extension_aux_input(popup.view_id);
+        if self.extensions.focused_aux_view == Some(popup.view_id) {
+            self.extensions.focused_aux_view = None;
+        }
+        if self.focused_key.as_deref() == Some(EXTENSION_POPUP_SURFACE_KEY)
+            || self.pending_focus.as_deref() == Some(EXTENSION_POPUP_SURFACE_KEY)
+        {
+            self.pending_focus = Some("page-surface".to_string());
+        }
+        self.sync_extension_aux_focus();
+        true
+    }
+
+    pub(crate) fn release_extension_aux_input(&mut self, view_id: ViewId) {
+        self.extensions.aux_input.remove(&view_id);
+        self.held_page_keys.retain(|key| key.view_id != view_id);
+    }
+
+    pub(crate) fn set_extension_notice(&mut self, title: &str, text: &str) {
+        self.extensions.notice = Some(ExtensionNotice {
+            title: title.to_string(),
+            text: text.to_string(),
+        });
+    }
+
+    pub(crate) fn dismiss_extension_notice(&mut self) {
+        self.extensions.notice = None;
+    }
+
+    pub(crate) fn dismiss_extension_overlay(&mut self) -> bool {
+        if self.extensions.install_prompt.is_some() {
+            return self.answer_extension_install(false);
+        }
+        if self.extensions.permission_prompt.is_some() {
+            return self.answer_extension_permission(false);
+        }
+        self.close_extension_popup()
+    }
+
+    // -----------------------------------------------------------------------
+    // Install / permission prompts
+    // -----------------------------------------------------------------------
+
+    fn focus_extension_modal(&mut self, key: &str) {
+        if self.extensions.install_prompt.is_none() && self.extensions.permission_prompt.is_none() {
+            let previous = self
+                .focused_key
+                .clone()
+                .or_else(|| self.address_focused.then(|| "address-input".to_string()));
+            self.extensions.focus_before_modal = previous;
+        }
+        self.pending_focus = Some(key.to_string());
+    }
+
+    fn restore_focus_after_extension_modal(&mut self) {
+        if self.extensions.install_prompt.is_some() || self.extensions.permission_prompt.is_some() {
+            let next = if self.extensions.permission_prompt.is_some() {
+                "ext-perm-deny"
+            } else {
+                "ext-install-cancel"
+            };
+            self.pending_focus = Some(next.to_string());
+            return;
+        }
+        let previous = self.extensions.focus_before_modal.take();
+        let key = match previous {
+            Some(key)
+                if !key.is_empty()
+                    && !key.starts_with("ext-")
+                    && !key.starts_with("prompt-")
+                    && !key.starts_with("dialog-") =>
+            {
+                key
+            }
+            _ => "page-surface".to_string(),
+        };
+        self.pending_focus = Some(key);
+    }
+
+    pub(crate) fn on_extension_install_prompt(&mut self, prompt_id: u64, json: String) -> bool {
+        let Some(prompt) = parse_extension_install_prompt(prompt_id, &json) else {
+            self.set_extension_notice("Extensions", "Could not read the install prompt.");
+            return true;
+        };
+        self.extensions.install_prompt = Some(prompt);
+        self.extensions.install_pending = false;
+        self.extensions.install_status = None;
+        self.focus_extension_modal("ext-install-cancel");
+        true
+    }
+
+    pub(crate) fn on_extension_permission_prompt(&mut self, prompt_id: u64, json: String) -> bool {
+        let Some(prompt) = parse_extension_permission_prompt(prompt_id, &json) else {
+            self.set_extension_notice("Extensions", "Could not read the permission prompt.");
+            return true;
+        };
+        self.extensions.permission_prompt = Some(prompt);
+        self.focus_extension_modal("ext-perm-deny");
+        true
+    }
+
+    pub(crate) fn on_extension_permission_closed(&mut self, prompt_id: u64) -> bool {
+        let matches = self
+            .extensions
+            .permission_prompt
+            .as_ref()
+            .is_some_and(|prompt| prompt.prompt_id == prompt_id);
+        if !matches {
+            return false;
+        }
+        self.extensions.permission_prompt = None;
+        self.restore_focus_after_extension_modal();
+        true
+    }
+
+    pub(crate) fn answer_extension_install(&mut self, accept: bool) -> bool {
+        let Some(prompt) = self.extensions.install_prompt.take() else {
+            return false;
+        };
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::AnswerExtensionInstall {
+            request_id,
+            prompt_id: prompt.prompt_id,
+            accept,
+        });
+        if !accept {
+            self.extensions.install_status = None;
+        }
+        self.restore_focus_after_extension_modal();
+        true
+    }
+
+    pub(crate) fn answer_extension_permission(&mut self, accept: bool) -> bool {
+        let Some(prompt) = self.extensions.permission_prompt.take() else {
+            return false;
+        };
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::AnswerExtensionPermission {
+            request_id,
+            prompt_id: prompt.prompt_id,
+            accept,
+        });
+        self.restore_focus_after_extension_modal();
+        true
+    }
+
+    pub(crate) fn on_extension_notice(&mut self, title: String, text: String) -> bool {
+        self.extensions.install_pending = false;
+        self.extensions.install_status = None;
+        self.extensions.notice = Some(ExtensionNotice { title, text });
+        true
+    }
+
+    // -----------------------------------------------------------------------
+    // Shortcut dispatch
+    // -----------------------------------------------------------------------
+
+    pub(crate) fn dispatch_extension_shortcut(&mut self, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+        if self.extensions.install_prompt.is_some()
+            || self.extensions.permission_prompt.is_some()
+            || self.current_prompt().is_some()
+            || self.dialogs.current_dialog().is_some()
+        {
+            return false;
+        }
+        let Some(chord) = super::chord_of(ev) else {
+            return false;
+        };
+        let normalized = normalize_shortcut(&chord);
+        let Some(shortcut) = self
+            .extensions
+            .shortcuts
+            .iter()
+            .find(|entry| normalize_shortcut(&entry.shortcut) == normalized)
+            .map(|entry| entry.shortcut.clone())
+        else {
+            return false;
+        };
+        if let Some(view_id) = self.active_extension_view() {
+            let request_id = self.next_request();
+            self.send_untracked(EngineCommand::ExtensionDispatchShortcut {
+                request_id,
+                view_id,
+                shortcut,
+            });
+        }
+        true
+    }
+
+    // -----------------------------------------------------------------------
+    // Window reports
+    // -----------------------------------------------------------------------
+
+    fn extension_window_report_key(
+        &self,
+        excluded_tab: Option<TabId>,
+        excluded_view: Option<ViewId>,
+        is_closing: bool,
+    ) -> ExtensionWindowReportKey {
+        let mut view_ids = Vec::new();
+        let mut included_ids = Vec::new();
+        for tab in &self.browser.tabs {
+            if Some(tab.id) == excluded_tab {
+                continue;
+            }
+            let view = if excluded_view.is_some() && tab.view == excluded_view {
+                None
+            } else {
+                tab.view
+            };
+            view_ids.push(view.map(ViewId::get));
+            included_ids.push((tab.id, view));
+        }
+        let active_id = self.browser.active_tab_id();
+        let current_index = active_id.and_then(|active| {
+            if let Some(index) = included_ids.iter().position(|(id, _)| *id == active) {
+                return Some(index as u64);
+            }
+            if Some(active) == excluded_tab && !included_ids.is_empty() {
+                let original = self
+                    .browser
+                    .tabs
+                    .iter()
+                    .position(|tab| tab.id == active)
+                    .unwrap_or(0);
+                let next = original.min(included_ids.len().saturating_sub(1));
+                return Some(next as u64);
+            }
+            None
+        });
+        ExtensionWindowReportKey {
+            view_ids,
+            current_index,
+            focused: self.window_focused,
+            is_private: self.private_window,
+            width: self.viewport.width,
+            height: self.viewport.height,
+            is_closing,
+        }
+    }
+
+    fn extension_window_report_json(
+        &self,
+        key: &ExtensionWindowReportKey,
+        moved_view_id: Option<ViewId>,
+    ) -> String {
+        let mut value = json!({
+            "window_key": 1,
+            "is_popup": false,
+            "state": "normal",
+            "focused": key.focused,
+            "is_closing": key.is_closing,
+            "bounds": {
+                "x": 0,
+                "y": 0,
+                "width": key.width,
+                "height": key.height,
+            },
+            "view_ids": key.view_ids,
+            "current_index": key.current_index,
+            "is_private": key.is_private,
+        });
+        if let Some(moved) = moved_view_id
+            && let Some(object) = value.as_object_mut()
+        {
+            object.insert("moved_view_id".to_string(), json!(moved.get()));
+        }
+        value.to_string()
+    }
+
+    fn send_extension_window_report_key(
+        &mut self,
+        key: ExtensionWindowReportKey,
+        moved_view_id: Option<ViewId>,
+    ) -> bool {
+        let json = self.extension_window_report_json(&key, moved_view_id);
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::ExtensionWindowReport { request_id, json });
+        self.extensions.last_window_report = Some(key);
+        true
+    }
+
+    pub(crate) fn maybe_send_extension_window_report(&mut self) -> bool {
+        if !self.extensions.started {
+            return false;
+        }
+        let key = self.extension_window_report_key(None, None, false);
+        let has_moved = self.extensions.pending_moved_view.is_some();
+        if self.extensions.last_window_report.as_ref() == Some(&key) && !has_moved {
+            return false;
+        }
+        let moved = self.extensions.pending_moved_view.take();
+        self.send_extension_window_report_key(key, moved)
+    }
+
+    pub(crate) fn force_extension_window_report(&mut self) -> bool {
+        if !self.extensions.started {
+            return false;
+        }
+        let key = self.extension_window_report_key(None, None, false);
+        let moved = self.extensions.pending_moved_view.take();
+        self.send_extension_window_report_key(key, moved)
+    }
+
+    pub(crate) fn send_extension_window_report_before_close_tab(&mut self, tab: TabId) -> bool {
+        if !self.extensions.started {
+            return false;
+        }
+        let key = self.extension_window_report_key(Some(tab), None, false);
+        self.send_extension_window_report_key(key, None)
+    }
+
+    pub(crate) fn send_extension_window_report_before_close_view(&mut self, view: ViewId) -> bool {
+        if !self.extensions.started {
+            return false;
+        }
+        let key = self.extension_window_report_key(None, Some(view), false);
+        self.send_extension_window_report_key(key, None)
+    }
+
+    pub(crate) fn send_closing_extension_window_report(&mut self) -> bool {
+        if !self.extensions.started || self.extensions.closing_reported {
+            return false;
+        }
+        self.extensions.closing_reported = true;
+        let key = self.extension_window_report_key(None, None, true);
+        self.send_extension_window_report_key(key, None)
+    }
+
+    // -----------------------------------------------------------------------
+    // Window requests
+    // -----------------------------------------------------------------------
+
+    fn reply_extension_window_request(
+        &mut self,
+        window_request_id: u64,
+        error: &str,
+        window_key: Option<u64>,
+    ) {
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::ExtensionWindowRequestDone {
+            request_id,
+            window_request_id,
+            error: error.to_string(),
+            window_key: window_key.unwrap_or(0),
+            has_window_key: window_key.is_some(),
+        });
+    }
+
+    pub(crate) fn on_extension_window_request(&mut self, request_id: u64, json: String) -> bool {
+        if !self.extensions.started {
+            self.extensions.started = true;
+        }
+        let Some(request) = parse_extension_window_request(&json) else {
+            self.reply_extension_window_request(request_id, "Invalid window request", None);
+            return false;
+        };
+        let window_request_id = if request.id != 0 {
+            request.id
+        } else {
+            request_id
+        };
+        let mut changed = false;
+        match request.kind.as_str() {
+            "activate" => {
+                if let Some(tab_id) = request.tab.and_then(|view_id| self.tab_for_view(view_id)) {
+                    self.select_tab(tab_id);
+                    changed = true;
+                    self.reply_extension_window_request(window_request_id, "", None);
+                } else {
+                    self.reply_extension_window_request(window_request_id, "Unknown tab", None);
+                }
+            }
+            "pin" => {
+                if let Some(tab_id) = request.tab.and_then(|view_id| self.tab_for_view(view_id)) {
+                    self.browser.set_pinned(tab_id, request.pinned);
+                    self.force_extension_window_report();
+                    changed = true;
+                    self.reply_extension_window_request(window_request_id, "", None);
+                } else {
+                    self.reply_extension_window_request(window_request_id, "Unknown tab", None);
+                }
+            }
+            "move" => {
+                let mut moved = None;
+                for step in &request.moves {
+                    if step.window != 0 && step.window != 1 {
+                        continue;
+                    }
+                    let Some(view_id) = step.tab else { continue };
+                    let Some(tab_id) = self.tab_for_view(view_id) else {
+                        continue;
+                    };
+                    let Some(position) = self.browser.tabs.iter().position(|tab| tab.id == tab_id)
+                    else {
+                        continue;
+                    };
+                    let tab = self.browser.tabs.remove(position);
+                    let index = step.index.min(self.browser.tabs.len());
+                    self.browser.tabs.insert(index, tab);
+                    moved = Some(view_id);
+                    changed = true;
+                }
+                if moved.is_none() {
+                    moved = request.tab;
+                }
+                if changed {
+                    self.extensions.pending_moved_view = moved;
+                    self.sync_address_after_tab_switch();
+                    self.sync_view_state();
+                    self.force_extension_window_report();
+                }
+                self.reply_extension_window_request(window_request_id, "", None);
+            }
+            "create" => {
+                if request.private && !self.private_window {
+                    self.reply_extension_window_request(
+                        window_request_id,
+                        "Extensions cannot open a private window from this window",
+                        None,
+                    );
+                    return false;
+                }
+                let urls = if request.urls.is_empty() {
+                    vec![String::new()]
+                } else {
+                    request.urls.clone()
+                };
+                let mut created = Vec::new();
+                for url in urls {
+                    let tab_id = self.browser.new_tab("", "New Tab");
+                    if (request.private || self.private_window)
+                        && let Some(tab) = self.browser.tab_mut(tab_id)
+                    {
+                        tab.private = true;
+                    }
+                    let trimmed = url.trim();
+                    if !trimmed.is_empty() && !is_new_tab_url(trimmed) {
+                        self.navigate_tab(tab_id, trimmed.to_string());
+                    }
+                    created.push(tab_id);
+                }
+                if request.focused == Some(true)
+                    && let Some(first) = created.first().copied()
+                {
+                    self.select_tab(first);
+                } else {
+                    self.sync_view_state();
+                }
+                self.maybe_send_extension_window_report();
+                self.reply_extension_window_request(window_request_id, "", Some(1));
+                changed = true;
+            }
+            "update" => {
+                // Single window; bounds/state updates are acknowledged only.
+                let _ = (&request.state, &request.extension, request.popup);
+                self.reply_extension_window_request(window_request_id, "", None);
+            }
+            "close" => {
+                self.reply_extension_window_request(
+                    window_request_id,
+                    "Solene has a single window and cannot close it from an extension",
+                    None,
+                );
+            }
+            _ => {
+                self.reply_extension_window_request(
+                    window_request_id,
+                    "Unsupported window request",
+                    None,
+                );
+            }
+        }
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use solene_core::{ConfigStore, FrameId, LoadState, RequestId};
+    use solene_engine::{
+        CpuFrame, Engine, EngineCapabilities, EngineEvent, FrameData, PixelFormat, WakeCallback,
+    };
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    type CommandLog = Arc<Mutex<Vec<EngineCommand>>>;
+    type EventQueue = Arc<Mutex<VecDeque<EngineEvent>>>;
+
+    struct FakeEngine {
+        commands: CommandLog,
+        events: EventQueue,
+    }
+
+    impl FakeEngine {
+        fn new() -> (Self, CommandLog, EventQueue) {
+            let commands: CommandLog = Arc::new(Mutex::new(Vec::new()));
+            let events: EventQueue = Arc::new(Mutex::new(VecDeque::new()));
+            (
+                Self {
+                    commands: Arc::clone(&commands),
+                    events: Arc::clone(&events),
+                },
+                commands,
+                events,
+            )
+        }
+    }
+
+    impl Engine for FakeEngine {
+        fn capabilities(&self) -> EngineCapabilities {
+            EngineCapabilities {
+                cpu_frames: true,
+                dmabuf_frames: false,
+                popups: true,
+                crash_events: true,
+            }
+        }
+
+        fn send(&self, command: EngineCommand) -> Result<(), EngineError> {
+            self.commands.lock().unwrap().push(command);
+            Ok(())
+        }
+
+        fn poll_event(&self) -> Option<EngineEvent> {
+            self.events.lock().unwrap().pop_front()
+        }
+
+        fn set_wake_callback(&self, _callback: Option<WakeCallback>) {}
+
+        fn shutdown(&self) -> Result<(), EngineError> {
+            Ok(())
+        }
+    }
+
+    fn fake_state() -> (State, CommandLog, EventQueue) {
+        let (engine, commands, events) = FakeEngine::new();
+        (State::for_test(Box::new(engine)), commands, events)
+    }
+
+    fn take_commands(commands: &CommandLog) -> Vec<EngineCommand> {
+        std::mem::take(&mut *commands.lock().unwrap())
+    }
+
+    fn sample_aux_json(popup: bool, sidebar: bool) -> String {
+        let sidebars = if sidebar {
+            r#"[{"view_id":22,"owner_view_id":4,"extension_id":"ext@example","window_id":1,"tab_id":null,"visible":true,"presented":true,"follows_active_tab":false,"url":"moz-extension://ext/sidebar.html"}]"#
+        } else {
+            "[]"
+        };
+        let sidebar_root = if sidebar {
+            r#"{"view_id":22,"owner_view_id":4,"extension_id":"ext@example","window_id":1,"tab_id":null,"visible":true,"presented":true,"follows_active_tab":false,"url":"moz-extension://ext/sidebar.html"}"#
+        } else {
+            "null"
+        };
+        let popup_root = if popup {
+            r#"{"view_id":21,"owner_view_id":4,"extension_id":"ext@example","width":320,"height":220,"shown":true,"title":"Sample Extension","url":"moz-extension://ext/popup.html"}"#
+        } else {
+            "null"
+        };
+        format!(
+            r#"{{
+                "allow_unsigned": true,
+                "active_view": 4,
+                "extensions": [
+                    {{
+                        "id": "ext@example",
+                        "name": "Sample Extension",
+                        "version": "1.2.3",
+                        "enabled": true,
+                        "loaded": true,
+                        "blocked": false,
+                        "load_error": null,
+                        "pinned": true,
+                        "has_options": true,
+                        "has_sidebar": true,
+                        "opens_sidebar": false,
+                        "private_allowed": false,
+                        "private_refused": true,
+                        "is_update_pending": false,
+                        "permissions": [{{"heading": "Permissions", "lines": ["Read pages", "Block requests"]}}],
+                        "action": {{
+                            "title": "Sample",
+                            "badge_text": "7",
+                            "badge_background_color": [10, 20, 30, 255],
+                            "badge_text_color": [240, 240, 240, 255],
+                            "enabled": true,
+                            "opens_sidebar": false,
+                            "has_popup": true,
+                            "has_icon": true
+                        }}
+                    }},
+                    {{
+                        "id": "blocked@example",
+                        "name": "Blocked One",
+                        "version": "0.1",
+                        "enabled": false,
+                        "loaded": false,
+                        "blocked": true,
+                        "load_error": "Manifest V3 service worker only",
+                        "pinned": false,
+                        "private_allowed": true,
+                        "private_refused": false
+                    }}
+                ],
+                "toolbar": [
+                    {{
+                        "extension_id": "ext@example",
+                        "name": "Sample Extension",
+                        "title": "Sample",
+                        "badge_text": "7",
+                        "badge_background_color": [10, 20, 30, 255],
+                        "badge_text_color": [240, 240, 240, 255],
+                        "enabled": true,
+                        "opens_sidebar": false,
+                        "has_popup": true,
+                        "has_icon": true,
+                        "pinned": true
+                    }}
+                ],
+                "shortcuts": [{{"shortcut": "Alt+Shift+U", "extension_id": "ext@example", "command": "toggle"}}],
+                "sidebars": {sidebars},
+                "sidebar": {sidebar_root},
+                "popup": {popup_root}
+            }}"#
+        )
+    }
+
+    #[test]
+    fn state_json_parses_all_fields_and_tolerates_missing_ones() {
+        let parsed = parse_extensions_state_json(&sample_aux_json(true, true)).expect("parse");
+        assert!(parsed.allow_unsigned);
+        assert_eq!(parsed.active_view, Some(ViewId::new(4)));
+        assert_eq!(parsed.installed.len(), 2);
+        assert_eq!(parsed.installed[0].id, "ext@example");
+        assert_eq!(parsed.installed[0].name, "Sample Extension");
+        assert_eq!(parsed.installed[0].version, "1.2.3");
+        assert!(parsed.installed[0].loaded);
+        assert!(parsed.installed[0].pinned);
+        assert!(parsed.installed[0].has_options);
+        assert!(parsed.installed[0].private_refused);
+        assert_eq!(parsed.installed[0].permissions.len(), 1);
+        assert_eq!(parsed.installed[0].permissions[0].lines.len(), 2);
+        let action = parsed.installed[0].action.as_ref().expect("action");
+        assert_eq!(action.badge_text, "7");
+        assert_eq!(action.badge_background, Some([10, 20, 30, 255]));
+        assert_eq!(action.badge_text_color, Some([240, 240, 240, 255]));
+        assert!(parsed.installed[1].blocked);
+        assert_eq!(
+            parsed.installed[1].load_error.as_deref(),
+            Some("Manifest V3 service worker only")
+        );
+        assert_eq!(parsed.toolbar.len(), 1);
+        assert_eq!(parsed.toolbar[0].extension_id, "ext@example");
+        assert_eq!(parsed.toolbar[0].action.badge_text, "7");
+        assert!(parsed.toolbar[0].pinned);
+        assert_eq!(parsed.shortcuts.len(), 1);
+        assert_eq!(parsed.shortcuts[0].shortcut, "Alt+Shift+U");
+        assert_eq!(parsed.sidebars.len(), 1);
+        assert_eq!(parsed.sidebar.as_ref().unwrap().view_id, ViewId::new(22));
+        let popup = parsed.popup.as_ref().expect("popup");
+        assert_eq!(popup.view_id, ViewId::new(21));
+        assert!(popup.shown);
+        assert_eq!(popup.width, 320.0);
+        assert_eq!(popup.height, 220.0);
+
+        let empty = parse_extensions_state_json("{}").expect("empty object");
+        assert!(!empty.allow_unsigned);
+        assert!(empty.installed.is_empty());
+        assert!(empty.toolbar.is_empty());
+        assert!(empty.shortcuts.is_empty());
+        assert!(empty.sidebar.is_none());
+        assert!(empty.popup.is_none());
+        assert!(parse_extensions_state_json("not json").is_none());
+        assert!(parse_extensions_state_json("[]").is_none());
+    }
+
+    #[test]
+    fn prompt_json_parses_groups_and_flags() {
+        let install = parse_extension_install_prompt(
+            9,
+            r#"{
+                "is_update": true,
+                "title": "Example",
+                "version_line": "1.0 → 1.1",
+                "intro": "Intro",
+                "groups": [{"heading": "New", "lines": ["Alpha", "Beta"]}],
+                "kept_intro": "Kept",
+                "kept_groups": [{"heading": "Old", "lines": ["Gamma"]}],
+                "notice": "Unsigned",
+                "is_signed": false,
+                "is_reapproval": true,
+                "replaces_folder_copy": true
+            }"#,
+        )
+        .expect("install prompt");
+        assert_eq!(install.prompt_id, 9);
+        assert!(install.is_update);
+        assert_eq!(install.title, "Example");
+        assert_eq!(install.version_line, "1.0 → 1.1");
+        assert_eq!(install.groups[0].heading, "New");
+        assert_eq!(install.groups[0].lines, ["Alpha", "Beta"]);
+        assert_eq!(install.kept_intro.as_deref(), Some("Kept"));
+        assert_eq!(install.kept_groups[0].lines, ["Gamma"]);
+        assert!(!install.is_signed);
+        assert!(install.is_reapproval);
+        assert!(install.replaces_folder_copy);
+        assert!(parse_extension_install_prompt(1, "{}").is_some());
+
+        let perm = parse_extension_permission_prompt(
+            4,
+            r#"{"title": "New permissions", "intro": "More", "groups": [{"heading": "Hosts", "lines": ["All sites"]}]}"#,
+        )
+        .expect("permission prompt");
+        assert_eq!(perm.prompt_id, 4);
+        assert_eq!(perm.title, "New permissions");
+        assert_eq!(perm.groups[0].lines, ["All sites"]);
+    }
+
+    #[test]
+    fn extension_json_parses_window_request_shapes() {
+        let request = parse_extension_window_request(
+            r#"{
+                "id": 44,
+                "kind": "move",
+                "moves": [{"tab": 8, "window": 1, "index": 0}],
+                "tab": 8,
+                "window": 1,
+                "pinned": true,
+                "urls": ["https://example.com/"],
+                "focused": true,
+                "state": "maximized",
+                "popup": false,
+                "private": true,
+                "extension": "Sample"
+            }"#,
+        )
+        .expect("window request");
+        assert_eq!(request.id, 44);
+        assert_eq!(request.kind, "move");
+        assert_eq!(request.moves.len(), 1);
+        assert_eq!(request.moves[0].tab, Some(ViewId::new(8)));
+        assert_eq!(request.moves[0].window, 1);
+        assert_eq!(request.moves[0].index, 0);
+        assert_eq!(request.tab, Some(ViewId::new(8)));
+        assert_eq!(request.urls, ["https://example.com/"]);
+        assert_eq!(request.focused, Some(true));
+        assert!(request.private);
+        assert!(request.pinned);
+        assert!(parse_extension_window_request("null").is_none());
+    }
+
+    #[test]
+    fn startup_reserves_shortcuts_and_coalesces_list_refresh() {
+        let (mut state, commands, events) = fake_state();
+        state.start_extensions();
+        let sent = take_commands(&commands);
+        let reserve = sent
+            .iter()
+            .find_map(|command| match command {
+                EngineCommand::ExtensionReserveShortcuts { shortcuts_json, .. } => {
+                    Some(shortcuts_json.clone())
+                }
+                _ => None,
+            })
+            .expect("reserve shortcuts command");
+        let chords: Vec<String> = serde_json::from_str(&reserve).expect("reserve JSON");
+        assert!(chords.iter().any(|chord| chord == "ctrl+t"));
+        assert!(chords.iter().any(|chord| chord == "ctrl+l"));
+        assert!(chords.iter().any(|chord| chord == "ctrl+s"));
+        assert!(chords.iter().any(|chord| chord == "ctrl+shift+t"));
+        assert!(chords.iter().any(|chord| chord == "f11"));
+        let list_request = sent
+            .iter()
+            .find_map(|command| match command {
+                EngineCommand::ExtensionsList {
+                    request_id,
+                    view_id,
+                } => {
+                    assert!(view_id.is_none(), "initial list request passes None");
+                    Some(*request_id)
+                }
+                _ => None,
+            })
+            .expect("initial ExtensionsList");
+
+        // An active view appearing while the first request is in flight does not
+        // trigger a duplicate list request.
+        let tab = state.browser.active_tab_id().unwrap();
+        state.browser.set_view(tab, Some(ViewId::new(4)));
+        state.sync_view_state();
+        let _ = take_commands(&commands);
+        state.handle_engine_event(EngineEvent::ExtensionsChanged { change: 0 });
+        state.extensions_poll();
+        assert!(
+            !take_commands(&commands)
+                .iter()
+                .any(|command| matches!(command, EngineCommand::ExtensionsList { .. })),
+            "request in flight coalesces refresh"
+        );
+
+        // The answer to request 1 clears it; the next poll asks once for the active view.
+        state.handle_engine_event(EngineEvent::ExtensionsState {
+            request_id: list_request,
+            json: "{}".to_string(),
+        });
+        state.extensions_poll();
+        let sent = take_commands(&commands);
+        let second_request = sent
+            .iter()
+            .find_map(|command| match command {
+                EngineCommand::ExtensionsList {
+                    request_id,
+                    view_id,
+                } => {
+                    assert_eq!(*view_id, Some(ViewId::new(4)));
+                    Some(*request_id)
+                }
+                _ => None,
+            })
+            .expect("active-view ExtensionsList");
+
+        // Several changes while request 2 is pending coalesce into one follow-up.
+        state.handle_engine_event(EngineEvent::ExtensionsChanged { change: 1 });
+        state.handle_engine_event(EngineEvent::ExtensionsChanged { change: 2 });
+        state.extensions_poll();
+        assert!(
+            !take_commands(&commands)
+                .iter()
+                .any(|command| matches!(command, EngineCommand::ExtensionsList { .. }))
+        );
+        state.handle_engine_event(EngineEvent::ExtensionsState {
+            request_id: second_request,
+            json: "{}".to_string(),
+        });
+        state.extensions_poll();
+        let sent = take_commands(&commands);
+        let list_count = sent
+            .iter()
+            .filter(|command| matches!(command, EngineCommand::ExtensionsList { .. }))
+            .count();
+        assert_eq!(list_count, 1, "coalesced refresh sends one list request");
+
+        // Config key changes resend the reserved browser chords with the poll hook.
+        state
+            .config
+            .keys
+            .insert("alt+t".to_string(), "tab.new".to_string());
+        state.extensions_poll();
+        let sent = take_commands(&commands);
+        let reserve = sent
+            .iter()
+            .find_map(|command| match command {
+                EngineCommand::ExtensionReserveShortcuts { shortcuts_json, .. } => {
+                    Some(shortcuts_json.clone())
+                }
+                _ => None,
+            })
+            .expect("updated reserve shortcuts");
+        let chords: Vec<String> = serde_json::from_str(&reserve).unwrap();
+        assert!(chords.iter().any(|chord| chord == "alt+t"));
+        let _ = events;
+    }
+
+    #[test]
+    fn install_validates_paths_sends_command_and_answers_prompts() {
+        let (mut state, commands, _events) = fake_state();
+        state.open_extensions_install();
+        assert_eq!(state.browser.active_tab().unwrap().url, EXTENSIONS_URL);
+        assert_eq!(
+            state.pending_focus.as_deref(),
+            Some(EXTENSION_INSTALL_PATH_KEY)
+        );
+        assert!(state.extensions.install_focus);
+        let _ = take_commands(&commands);
+
+        assert!(!state.submit_extension_install());
+        assert!(
+            state
+                .extensions
+                .install_error
+                .as_deref()
+                .is_some_and(|message| message.contains("absolute"))
+        );
+        assert!(
+            !take_commands(&commands)
+                .iter()
+                .any(|command| matches!(command, EngineCommand::ExtensionInstall { .. }))
+        );
+
+        state.extensions.install_path.text = "relative/addon.xpi".to_string();
+        assert!(!state.submit_extension_install());
+        assert!(state.extensions.install_error.is_some());
+
+        state.extensions.install_path.text = "/tmp/addon.xpi".to_string();
+        assert!(state.submit_extension_install());
+        assert!(state.extensions.install_error.is_none());
+        assert!(state.extensions.install_pending);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::ExtensionInstall { path, .. } if path == "/tmp/addon.xpi"
+        )));
+
+        state.handle_engine_event(EngineEvent::ExtensionInstallPrompt {
+            prompt_id: 70,
+            json: r#"{"title":"Addon","is_signed":false,"groups":[]}"#.to_string(),
+        });
+        assert!(state.extensions.install_prompt.is_some());
+        assert!(!state.extensions.install_pending);
+        assert_eq!(state.pending_focus.as_deref(), Some("ext-install-cancel"));
+        assert!(state.answer_extension_install(false));
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::AnswerExtensionInstall {
+                prompt_id: 70,
+                accept: false,
+                ..
+            }
+        )));
+        assert!(state.extensions.install_prompt.is_none());
+
+        state.handle_engine_event(EngineEvent::ExtensionPermissionPrompt {
+            prompt_id: 71,
+            json: r#"{"title":"Permission","groups":[]}"#.to_string(),
+        });
+        assert_eq!(state.pending_focus.as_deref(), Some("ext-perm-deny"));
+        assert!(state.answer_extension_permission(true));
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::AnswerExtensionPermission {
+                prompt_id: 71,
+                accept: true,
+                ..
+            }
+        )));
+        state.handle_engine_event(EngineEvent::ExtensionPermissionPrompt {
+            prompt_id: 72,
+            json: r#"{"title":"Permission","groups":[]}"#.to_string(),
+        });
+        assert!(!state.on_extension_permission_closed(71));
+        assert!(state.extensions.permission_prompt.is_some());
+        assert!(state.on_extension_permission_closed(72));
+        assert!(state.extensions.permission_prompt.is_none());
+
+        state.handle_engine_event(EngineEvent::ExtensionNotice {
+            title: "Extensions".to_string(),
+            text: "Something happened".to_string(),
+        });
+        assert_eq!(
+            state
+                .extensions
+                .notice
+                .as_ref()
+                .map(|notice| notice.text.as_str()),
+            Some("Something happened")
+        );
+        state.dismiss_extension_notice();
+        assert!(state.extensions.notice.is_none());
+    }
+
+    #[test]
+    fn manager_controls_map_to_engine_commands() {
+        let (mut state, commands, _events) = fake_state();
+        assert!(state.apply_extensions_state_json(&sample_aux_json(false, false)));
+        state.extensions.started = false;
+        let _ = take_commands(&commands);
+        state.extension_set_enabled("ext@example", false);
+        state.extension_set_pinned("ext@example", true);
+        state.extension_remove("blocked@example");
+        state.extension_set_private_allowed("ext@example", true);
+        state.extension_set_allow_unsigned(true);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::ExtensionSetEnabled { extension_id, enabled: false, .. }
+                if extension_id == "ext@example"
+        )));
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::ExtensionSetPinned { extension_id, pinned: true, .. }
+                if extension_id == "ext@example"
+        )));
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::ExtensionRemove { extension_id, .. }
+                if extension_id == "blocked@example"
+        )));
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::ExtensionSetPrivateAllowed { extension_id, allowed: true, .. }
+                if extension_id == "ext@example"
+        )));
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::ExtensionSetAllowUnsigned { enabled: true, .. }
+        )));
+        assert!(state.extensions.allow_unsigned);
+
+        // View-required commands use the active tab's view; without a view they
+        // fall back to the first tab that has one.
+        state.extension_click_action("ext@example");
+        assert!(
+            !take_commands(&commands)
+                .iter()
+                .any(|command| matches!(command, EngineCommand::ExtensionClickAction { .. }))
+        );
+        assert!(state.extensions.notice.is_some());
+        state.dismiss_extension_notice();
+
+        let tab = state.browser.active_tab_id().unwrap();
+        state.browser.set_view(tab, Some(ViewId::new(9)));
+        state.extension_click_action("ext@example");
+        state.extension_open_options("ext@example");
+        state.extension_toggle_sidebar("ext@example");
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::ExtensionClickAction { view_id, extension_id, .. }
+                if *view_id == ViewId::new(9) && extension_id == "ext@example"
+        )));
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::ExtensionOpenOptions { view_id, extension_id, .. }
+                if *view_id == ViewId::new(9) && extension_id == "ext@example"
+        )));
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::ExtensionToggleSidebar { view_id, extension_id, .. }
+                if *view_id == ViewId::new(9) && extension_id == "ext@example"
+        )));
+
+        state.browser.set_view(tab, Some(ViewId::new(7)));
+        state.extension_click_action("ext@example");
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::ExtensionClickAction { view_id, .. } if *view_id == ViewId::new(7)
+        )));
+
+        // The active_extension_view fallback picks the first tab with a view
+        // even when the active tab has no view.
+        let second = state.browser.new_tab("https://second.example/", "Second");
+        state.browser.select_tab(second);
+        assert_eq!(state.active_tab_view(), None);
+        assert_eq!(state.active_extension_view(), Some(ViewId::new(7)));
+    }
+
+    fn report_commands(commands: &[EngineCommand]) -> Vec<Value> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                EngineCommand::ExtensionWindowReport { json, .. } => {
+                    Some(serde_json::from_str(json).expect("report json"))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn window_reports_include_layout_and_close_reports_precede_close_view() {
+        let (mut state, commands, _events) = fake_state();
+        let t1 = state.browser.active_tab_id().unwrap();
+        state.browser.set_view(t1, Some(ViewId::new(4)));
+        let t2 = state.browser.new_tab("https://second.example/", "Second");
+        if let Some(tab) = state.browser.tab_mut(t2) {
+            tab.navigation.load = LoadState::Loaded;
+        }
+        state.browser.set_view(t2, Some(ViewId::new(8)));
+        state.browser.select_tab(t1);
+        state.viewport = ViewportSize::new(1000, 700, 1.0);
+        state.sync_view_state();
+        let _ = take_commands(&commands);
+
+        state.start_extensions();
+        let _ = take_commands(&commands);
+        state.maybe_send_extension_window_report();
+        let sent = take_commands(&commands);
+        let reports = report_commands(&sent);
+        let report = reports.last().expect("initial report");
+        assert_eq!(report["window_key"], 1);
+        assert_eq!(report["is_popup"], false);
+        assert_eq!(report["state"], "normal");
+        assert_eq!(report["focused"], true);
+        assert_eq!(report["is_closing"], false);
+        assert_eq!(report["view_ids"], serde_json::json!([4, 8]));
+        assert_eq!(report["current_index"], 0);
+        assert_eq!(report["is_private"], false);
+        assert_eq!(report["bounds"]["width"], 1000);
+        assert_eq!(report["bounds"]["height"], 700);
+
+        // Switching tabs reports the new current index.
+        state.select_tab(t2);
+        let sent = take_commands(&commands);
+        let reports = report_commands(&sent);
+        let report = reports.last().expect("tab switch report");
+        assert_eq!(report["view_ids"], serde_json::json!([4, 8]));
+        assert_eq!(report["current_index"], 1);
+
+        // Pinning forces a report even though the tab layout did not change.
+        state.set_pinned(t2, true);
+        let sent = take_commands(&commands);
+        assert_eq!(report_commands(&sent).len(), 1);
+
+        // Re-selecting a tab sends no report on every frame.
+        state.maybe_send_extension_window_report();
+        state.maybe_send_extension_window_report();
+        assert!(report_commands(&take_commands(&commands)).is_empty());
+
+        // Closing a tab reports the remaining layout before CloseView.
+        state.select_tab(t1);
+        let _ = take_commands(&commands);
+        state.close_tab(t1);
+        let sent = take_commands(&commands);
+        let report_index = sent
+            .iter()
+            .position(|command| matches!(command, EngineCommand::ExtensionWindowReport { .. }))
+            .expect("report before close");
+        let close_index = sent
+            .iter()
+            .position(|command| matches!(command, EngineCommand::CloseView { .. }))
+            .expect("close view");
+        assert!(report_index < close_index, "report precedes CloseView");
+        let reports = report_commands(&sent);
+        let report = reports.last().expect("close report");
+        assert_eq!(report["view_ids"], serde_json::json!([8]));
+        assert_eq!(report["current_index"], 0);
+
+        state.send_closing_extension_window_report();
+        let sent = take_commands(&commands);
+        let reports = report_commands(&sent);
+        let report = reports.last().expect("closing report");
+        assert_eq!(report["is_closing"], true);
+        // Closing is reported only once.
+        state.send_closing_extension_window_report();
+        assert!(report_commands(&take_commands(&commands)).is_empty());
+    }
+
+    fn done_replies(commands: &[EngineCommand]) -> Vec<(u64, String, u64, bool)> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                EngineCommand::ExtensionWindowRequestDone {
+                    window_request_id,
+                    error,
+                    window_key,
+                    has_window_key,
+                    ..
+                } => Some((
+                    *window_request_id,
+                    error.clone(),
+                    *window_key,
+                    *has_window_key,
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn window_requests_activate_pin_move_create_update_and_close() {
+        let (mut state, commands, _events) = fake_state();
+        let t1 = state.browser.active_tab_id().unwrap();
+        state.browser.set_view(t1, Some(ViewId::new(4)));
+        let t2 = state.browser.new_tab("https://second.example/", "Second");
+        if let Some(tab) = state.browser.tab_mut(t2) {
+            tab.navigation.load = LoadState::Loaded;
+        }
+        state.browser.set_view(t2, Some(ViewId::new(8)));
+        state.browser.select_tab(t1);
+        state.sync_view_state();
+        state.start_extensions();
+        let _ = take_commands(&commands);
+
+        state.on_extension_window_request(
+            101,
+            r#"{"id":101,"kind":"activate","tab":8,"window":1}"#.to_string(),
+        );
+        assert_eq!(state.browser.active_tab_id(), Some(t2));
+        let sent = take_commands(&commands);
+        assert_eq!(done_replies(&sent), vec![(101, String::new(), 0, false)]);
+
+        state.on_extension_window_request(
+            102,
+            r#"{"id":102,"kind":"pin","tab":4,"pinned":true,"window":1}"#.to_string(),
+        );
+        assert!(state.browser.tab(t1).unwrap().pinned);
+        let sent = take_commands(&commands);
+        assert_eq!(done_replies(&sent), vec![(102, String::new(), 0, false)]);
+        assert!(
+            sent.iter()
+                .any(|command| matches!(command, EngineCommand::ExtensionWindowReport { .. }))
+        );
+
+        state.on_extension_window_request(
+            103,
+            r#"{"id":103,"kind":"move","window":1,"moves":[{"tab":8,"window":1,"index":0}]}"#
+                .to_string(),
+        );
+        assert_eq!(state.browser.tabs[0].view, Some(ViewId::new(8)));
+        assert_eq!(state.browser.tabs[1].view, Some(ViewId::new(4)));
+        let sent = take_commands(&commands);
+        let reports = report_commands(&sent);
+        let report = reports.last().expect("move report");
+        assert_eq!(report["view_ids"], serde_json::json!([8, 4]));
+        assert_eq!(report["moved_view_id"], 8);
+        assert_eq!(done_replies(&sent), vec![(103, String::new(), 0, false)]);
+
+        // Create with a URL opens a focused tab and replies with window key 1.
+        state.on_extension_window_request(
+            104,
+            r#"{"id":104,"kind":"create","window":0,"urls":["https://created.example/"],"focused":true,"popup":false}"#
+                .to_string(),
+        );
+        assert_eq!(
+            state.browser.active_tab().unwrap().url,
+            "https://created.example/"
+        );
+        assert!(state.browser.tabs.len() == 3);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::CreateView { options, .. }
+                if options.url == "https://created.example/"
+        )));
+        assert_eq!(done_replies(&sent), vec![(104, String::new(), 1, true)]);
+
+        // Create with no URLs opens a background New Tab.
+        let active_before = state.browser.active_tab_id();
+        let tabs_before = state.browser.tabs.len();
+        state.on_extension_window_request(
+            105,
+            r#"{"id":105,"kind":"create","window":0,"urls":[],"focused":false}"#.to_string(),
+        );
+        assert_eq!(state.browser.tabs.len(), tabs_before + 1);
+        assert_eq!(state.browser.active_tab_id(), active_before);
+        let sent = take_commands(&commands);
+        assert_eq!(done_replies(&sent), vec![(105, String::new(), 1, true)]);
+
+        state.on_extension_window_request(
+            106,
+            r#"{"id":106,"kind":"update","window":1,"focused":true,"state":"maximized"}"#
+                .to_string(),
+        );
+        let sent = take_commands(&commands);
+        assert_eq!(done_replies(&sent), vec![(106, String::new(), 0, false)]);
+
+        let tabs_before_close = state.browser.tabs.len();
+        state.on_extension_window_request(
+            107,
+            r#"{"id":107,"kind":"close","window":1}"#.to_string(),
+        );
+        let sent = take_commands(&commands);
+        assert_eq!(
+            done_replies(&sent),
+            vec![(
+                107,
+                "Solene has a single window and cannot close it from an extension".to_string(),
+                0,
+                false
+            )]
+        );
+        assert_eq!(state.browser.tabs.len(), tabs_before_close);
+
+        state.on_extension_window_request(108, "not json".to_string());
+        let sent = take_commands(&commands);
+        assert_eq!(done_replies(&sent).len(), 1);
+        assert_eq!(done_replies(&sent)[0].0, 108);
+    }
+
+    #[test]
+    fn shortcut_dispatch_normalizes_chords_and_browser_shortcuts_win() {
+        assert_eq!(normalize_shortcut("Alt+Shift+U"), "alt+shift+u");
+        assert_eq!(normalize_shortcut("alt + shift + u"), "alt+shift+u");
+        assert_eq!(normalize_shortcut("Command+Shift+Y"), "ctrl+shift+y");
+        assert_eq!(normalize_shortcut("shift+alt+u"), "alt+shift+u");
+
+        let (mut state, commands, _events) = fake_state();
+        let tab = state.browser.active_tab_id().unwrap();
+        state.browser.set_view(tab, Some(ViewId::new(6)));
+        assert!(state.apply_extensions_state_json(&sample_aux_json(false, false)));
+        state.extensions.focus_before_modal = None;
+        state.extensions.allow_unsigned = true;
+        // Add a conflicting browser chord to verify browser shortcuts win.
+        state.extensions.shortcuts.push(ExtensionShortcut {
+            shortcut: "Ctrl+T".to_string(),
+            extension_id: "ext@example".to_string(),
+            command: "open".to_string(),
+        });
+        let _ = take_commands(&commands);
+
+        let mut tx = Tx::default();
+        let shortcut_event = KeyEvent {
+            key: Key::Text("u".to_string()),
+            mods: rune::Mods {
+                alt: true,
+                shift: true,
+                ..rune::Mods::NONE
+            },
+        };
+        assert!(super::super::on_app_key(
+            &mut state,
+            &shortcut_event,
+            &mut tx
+        ));
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::ExtensionDispatchShortcut {
+                view_id,
+                shortcut,
+                ..
+            } if *view_id == ViewId::new(6) && shortcut == "Alt+Shift+U"
+        )));
+        assert!(
+            !sent
+                .iter()
+                .any(|command| matches!(command, EngineCommand::KeyInput { .. }))
+        );
+
+        // Ctrl+T is a browser shortcut, so it opens a tab instead of dispatching.
+        let tabs_before = state.browser.tabs.len();
+        let ctrl_t = KeyEvent {
+            key: Key::Text("t".to_string()),
+            mods: rune::Mods {
+                cmd: true,
+                ctrl: true,
+                ..rune::Mods::NONE
+            },
+        };
+        assert!(super::super::on_app_key(&mut state, &ctrl_t, &mut tx));
+        assert_eq!(state.browser.tabs.len(), tabs_before + 1);
+        let sent = take_commands(&commands);
+        assert!(
+            !sent
+                .iter()
+                .any(|command| matches!(command, EngineCommand::ExtensionDispatchShortcut { .. })),
+            "browser shortcut must win over extension shortcut"
+        );
+    }
+
+    #[test]
+    fn popup_sidebar_views_track_surfaces_resize_and_cleanup_without_close_view() {
+        let (mut state, commands, events) = fake_state();
+        let tab = state.browser.active_tab_id().unwrap();
+        state.browser.set_view(tab, Some(ViewId::new(4)));
+        assert!(state.apply_extensions_state_json(&sample_aux_json(true, true)));
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::SetFocus { view_id, focused: true, .. }
+                if *view_id == ViewId::new(21)
+        )));
+        assert_eq!(
+            state.pending_focus.as_deref(),
+            Some(EXTENSION_POPUP_SURFACE_KEY)
+        );
+        assert!(state.surfaces.contains_key(&ViewId::new(21)));
+        assert!(state.surfaces.contains_key(&ViewId::new(22)));
+        assert_eq!(state.view_visible.get(&ViewId::new(21)), Some(&true));
+        assert_eq!(state.view_visible.get(&ViewId::new(22)), Some(&true));
+        assert!(state.view_viewports.contains_key(&ViewId::new(21)));
+        assert!(state.view_cursors.contains_key(&ViewId::new(22)));
+        assert!(state.extensions.popup_is_open());
+        assert_eq!(
+            state
+                .extensions
+                .visible_sidebar()
+                .map(|sidebar| sidebar.view_id),
+            Some(ViewId::new(22))
+        );
+        let _ = take_commands(&commands);
+
+        // Frames for aux views render into their surfaces and release once.
+        events.lock().unwrap().push_back(EngineEvent::FrameReady {
+            view_id: ViewId::new(21),
+            frame_id: FrameId::new(3),
+            frame: FrameData::Cpu(CpuFrame {
+                width: 1,
+                height: 1,
+                stride: 4,
+                format: PixelFormat::Bgra8888Premultiplied,
+                pixels: vec![1, 2, 3, 255],
+            }),
+        });
+        assert!(state.drain_engine());
+        let latest = state
+            .surfaces
+            .get(&ViewId::new(21))
+            .and_then(|surface| surface.latest())
+            .expect("popup frame rendered");
+        assert_eq!(latest.id, 3);
+        let sent = take_commands(&commands);
+        assert!(matches!(
+            sent.as_slice(),
+            [EngineCommand::ReleaseFrame { view_id, frame_id, .. }]
+                if *view_id == ViewId::new(21) && *frame_id == FrameId::new(3)
+        ));
+
+        // Sidebar resize is debounced by the tracked viewport.
+        state.resize_extension_sidebar_panel(ViewId::new(22), [0.0, 0.0, 360.0, 700.0], 1.0);
+        let sent = take_commands(&commands);
+        assert!(matches!(
+            sent.as_slice(),
+            [EngineCommand::Resize { view_id, viewport, .. }]
+                if *view_id == ViewId::new(22) && *viewport == ViewportSize::new(360, 700, 1.0)
+        ));
+        state.resize_extension_sidebar_panel(ViewId::new(22), [0.0, 0.0, 360.0, 700.0], 1.0);
+        assert!(take_commands(&commands).is_empty());
+        state.resize_extension_sidebar_panel(ViewId::new(22), [0.0, 0.0, 340.0, 680.0], 1.0);
+        let sent = take_commands(&commands);
+        assert!(matches!(
+            sent.as_slice(),
+            [EngineCommand::Resize { view_id, viewport, .. }]
+                if *view_id == ViewId::new(22) && *viewport == ViewportSize::new(340, 680, 1.0)
+        ));
+
+        // A refreshed state without popup/sidebar removes tracking; no CloseView.
+        assert!(state.apply_extensions_state_json("{}"));
+        assert!(!state.surfaces.contains_key(&ViewId::new(21)));
+        assert!(!state.surfaces.contains_key(&ViewId::new(22)));
+        assert!(!state.view_visible.contains_key(&ViewId::new(21)));
+        assert!(!state.view_focus.contains_key(&ViewId::new(22)));
+        assert!(!state.view_viewports.contains_key(&ViewId::new(21)));
+        let sent = take_commands(&commands);
+        assert!(
+            !sent
+                .iter()
+                .any(|command| matches!(command, EngineCommand::CloseView { .. })),
+            "aux views are closed by the bridge, not by CloseView"
+        );
+
+        // Frames for a gone aux view are still dropped and released once.
+        events.lock().unwrap().push_back(EngineEvent::FrameReady {
+            view_id: ViewId::new(21),
+            frame_id: FrameId::new(4),
+            frame: FrameData::Cpu(CpuFrame {
+                width: 1,
+                height: 1,
+                stride: 4,
+                format: PixelFormat::Bgra8888Premultiplied,
+                pixels: vec![1, 2, 3, 255],
+            }),
+        });
+        assert!(!state.drain_engine());
+        assert!(!state.surfaces.contains_key(&ViewId::new(21)));
+        let sent = take_commands(&commands);
+        assert!(matches!(
+            sent.as_slice(),
+            [EngineCommand::ReleaseFrame { view_id, frame_id, .. }]
+                if *view_id == ViewId::new(21) && *frame_id == FrameId::new(4)
+        ));
+    }
+
+    #[test]
+    fn aux_input_forwarding_targets_the_auxiliary_view() {
+        let (mut state, commands, _events) = fake_state();
+        let tab = state.browser.active_tab_id().unwrap();
+        state.browser.set_view(tab, Some(ViewId::new(4)));
+        assert!(state.apply_extensions_state_json(&sample_aux_json(true, true)));
+        let _ = take_commands(&commands);
+        // Simulate a click-time focus transition even though opening the popup
+        // already requested focus once.
+        state.view_focus.insert(ViewId::new(21), false);
+        state.extensions.focused_aux_view = None;
+
+        state.on_aux_focus_change(ViewId::new(21), true);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::SetFocus { view_id, focused: true, .. }
+                if *view_id == ViewId::new(21)
+        )));
+        assert_eq!(
+            state.focused_key.as_deref(),
+            Some(EXTENSION_POPUP_SURFACE_KEY)
+        );
+        assert!(!state.page_focused());
+
+        let mut tx = Tx::default();
+        let wheel = WheelEvent::new(0.0, 120.0).at(25.0, 35.0);
+        assert!(state.on_aux_wheel(ViewId::new(21), wheel, &mut tx));
+        let sent = take_commands(&commands);
+        assert!(matches!(
+            sent.as_slice(),
+            [EngineCommand::MouseInput { view_id, event, .. }]
+                if *view_id == ViewId::new(21) && event.event_type == MouseEventType::Wheel
+                    && event.wheel_delta_y == -120.0
+        ));
+
+        let key_down = KeyEvent {
+            key: Key::Text("a".to_string()),
+            mods: rune::Mods::NONE,
+        };
+        assert!(state.on_aux_key_down(ViewId::new(21), &key_down, &mut tx));
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::KeyInput { view_id, event, .. }
+                if *view_id == ViewId::new(21)
+                    && event.event_type == KeyEventType::Down
+                    && event.code_point == u32::from('a')
+        )));
+        assert!(state.on_aux_key_up(ViewId::new(21), &key_down, &mut tx));
+        let sent = take_commands(&commands);
+        assert!(matches!(
+            sent.as_slice(),
+            [EngineCommand::KeyInput { view_id, event, .. }]
+                if *view_id == ViewId::new(21) && event.event_type == KeyEventType::Up
+        ));
+
+        assert!(state.on_app_ime(&Ime::Commit("x".to_string()), &mut tx));
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::TextInput {
+                view_id,
+                event: TextInputEvent::Commit { text, .. },
+                ..
+            } if *view_id == ViewId::new(21) && text == "x"
+        )));
+
+        // Closing the popup sends ExtensionClosePopup and clears focus.
+        let _ = take_commands(&commands);
+        assert!(state.close_extension_popup());
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::ExtensionClosePopup { view_id, .. }
+                if *view_id == ViewId::new(4)
+        )));
+        assert!(!state.extensions.popup_is_open());
+        assert_eq!(state.pending_focus.as_deref(), Some("page-surface"));
+    }
+}

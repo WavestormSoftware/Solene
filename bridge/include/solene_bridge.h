@@ -43,7 +43,10 @@
  *    frees the handle. The callback/userdata pair must stay valid until
  *    solene_bridge_destroy() returns.
  *
- * API version 5 adds GPU presentation configuration and dma-buf frames
+ * API version 6 adds WebExtension host support: extension state queries, install
+ * and optional permission prompts, manager actions, toolbar action clicks,
+ * sidebar toggling, shortcuts and extension popup/sidebar auxiliary views.
+ * Version 5 added GPU presentation configuration and dma-buf frames
  * (SOLENE_FRAME_KIND_DMABUF) with per-view CPU fallback, on top of version 4's
  * find, zoom, context menu, permission, authentication, file picker, download,
  * history and opt-in search suggestion interfaces. Version 3 added the
@@ -61,7 +64,7 @@
 extern "C" {
 #endif
 
-#define SOLENE_BRIDGE_API_VERSION 5u
+#define SOLENE_BRIDGE_API_VERSION 6u
 
 /* Opaque engine handle. */
 typedef struct solene_bridge solene_bridge;
@@ -96,6 +99,14 @@ typedef struct solene_str {
     size_t len;
 } solene_str;
 
+/* solene_bridge_options.flags bits. */
+enum {
+    /* The profile directory is an ephemeral private-window profile. The
+     * bridge keeps history and favicons in memory so nothing is written to
+     * disk for them. */
+    SOLENE_BRIDGE_FLAG_PRIVATE_PROFILE = 1u,
+};
+
 enum {
     /* Normal application host: no headless/test mode, persistent profile,
      * SQL database and helper sandboxes on, normal painting. */
@@ -108,7 +119,7 @@ enum {
 typedef struct solene_bridge_options {
     /* Must be SOLENE_BRIDGE_API_VERSION. */
     uint32_t api_version;
-    /* Must be 0. */
+    /* Bit set of SOLENE_BRIDGE_FLAG_* values; 0 when none. */
     uint32_t flags;
     /*
      * Optional UTF-8 path to the directory passed to WebView::Application
@@ -173,6 +184,15 @@ enum {
     SOLENE_EVENT_DOWNLOAD_CHANGED = 28,
     SOLENE_EVENT_HISTORY_LIST = 29,
     SOLENE_EVENT_AUTOCOMPLETE_RESULTS = 30,
+    SOLENE_EVENT_EXTENSIONS_CHANGED = 31,
+    SOLENE_EVENT_EXTENSIONS_STATE = 32,
+    SOLENE_EVENT_EXTENSION_INSTALL_PROMPT = 33,
+    SOLENE_EVENT_EXTENSION_PERMISSION_PROMPT = 34,
+    SOLENE_EVENT_EXTENSION_PERMISSION_CLOSED = 35,
+    SOLENE_EVENT_EXTENSION_NOTICE = 36,
+    /* An extension asked the UI to act on its tabs/windows. Answer with
+     * solene_bridge_extension_window_request_done(). */
+    SOLENE_EVENT_EXTENSION_WINDOW_REQUEST = 37,
 };
 
 enum {
@@ -691,6 +711,41 @@ typedef struct solene_autocomplete_results_event {
     const solene_autocomplete_entry* entries;
 } solene_autocomplete_results_event;
 
+typedef struct solene_extensions_changed_event {
+    /* Non-zero for changes the host may want to announce (for example a new install). */
+    uint32_t change;
+    uint32_t reserved;
+} solene_extensions_changed_event;
+
+typedef struct solene_extensions_state_event {
+    solene_request_id request_id;
+    /* UTF-8 JSON object with installed extensions, actions, popup and sidebar state. */
+    solene_str json;
+} solene_extensions_state_event;
+
+typedef struct solene_extension_prompt_event {
+    uint64_t prompt_id;
+    /* UTF-8 JSON object describing the install or optional-permission prompt. */
+    solene_str json;
+} solene_extension_prompt_event;
+
+typedef struct solene_extension_permission_closed_event {
+    uint64_t prompt_id;
+    uint32_t reserved;
+} solene_extension_permission_closed_event;
+
+typedef struct solene_extension_notice_event {
+    solene_str title;
+    solene_str text;
+} solene_extension_notice_event;
+
+typedef struct solene_extension_window_request_event {
+    uint64_t request_id;
+    /* UTF-8 JSON object with kind (move, activate, pin, create, update,
+     * close), tab/window keys, moves, urls, bounds and flags. */
+    solene_str json;
+} solene_extension_window_request_event;
+
 typedef struct solene_popup_requested_event {
     solene_popup_id popup_id;
     solene_view_id opener;
@@ -734,6 +789,13 @@ typedef struct solene_event {
         solene_download_event download_changed;
         solene_history_list_event history_list;
         solene_autocomplete_results_event autocomplete_results;
+        solene_extensions_changed_event extensions_changed;
+        solene_extensions_state_event extensions_state;
+        solene_extension_prompt_event extension_install_prompt;
+        solene_extension_prompt_event extension_permission_prompt;
+        solene_extension_permission_closed_event extension_permission_closed;
+        solene_extension_notice_event extension_notice;
+        solene_extension_window_request_event extension_window_request;
     } u;
 } solene_event;
 
@@ -965,6 +1027,53 @@ solene_status solene_bridge_configure_presentation_gpu(solene_bridge* bridge,
 solene_status solene_bridge_set_view_cpu_frames(solene_bridge* bridge,
     solene_request_id request_id, solene_view_id view_id, int32_t use_cpu);
 
+
+
+/* WebExtensions: query state for a view (0 for none) and mutate installed extensions. */
+solene_status solene_bridge_extensions_list(solene_bridge* bridge,
+    solene_request_id request_id, solene_view_id view_id);
+/* Install a Mozilla-signed packed .xpi or unpacked extension directory by path. */
+solene_status solene_bridge_extension_install(solene_bridge* bridge,
+    solene_request_id request_id, solene_str path);
+/* Answer SOLENE_EVENT_EXTENSION_INSTALL_PROMPT / ..._PERMISSION_PROMPT. */
+solene_status solene_bridge_answer_extension_install(solene_bridge* bridge,
+    solene_request_id request_id, uint64_t prompt_id, int32_t accept);
+solene_status solene_bridge_answer_extension_permission(solene_bridge* bridge,
+    solene_request_id request_id, uint64_t prompt_id, int32_t accept);
+solene_status solene_bridge_extension_set_enabled(solene_bridge* bridge,
+    solene_request_id request_id, solene_str extension_id, int32_t enabled);
+solene_status solene_bridge_extension_remove(solene_bridge* bridge,
+    solene_request_id request_id, solene_str extension_id);
+solene_status solene_bridge_extension_set_private_allowed(solene_bridge* bridge,
+    solene_request_id request_id, solene_str extension_id, int32_t allowed);
+solene_status solene_bridge_extension_set_pinned(solene_bridge* bridge,
+    solene_request_id request_id, solene_str extension_id, int32_t pinned);
+solene_status solene_bridge_extension_set_allow_unsigned(solene_bridge* bridge,
+    solene_request_id request_id, int32_t enabled);
+/* Click a toolbar action button, open its options page, or toggle its sidebar. */
+solene_status solene_bridge_extension_click_action(solene_bridge* bridge,
+    solene_request_id request_id, solene_view_id view_id, solene_str extension_id);
+solene_status solene_bridge_extension_open_options(solene_bridge* bridge,
+    solene_request_id request_id, solene_view_id view_id, solene_str extension_id);
+solene_status solene_bridge_extension_toggle_sidebar(solene_bridge* bridge,
+    solene_request_id request_id, solene_view_id view_id, solene_str extension_id);
+/* Dispatch an extension command shortcut (for example "Ctrl+Shift+Y"). */
+solene_status solene_bridge_extension_dispatch_shortcut(solene_bridge* bridge,
+    solene_request_id request_id, solene_view_id view_id, solene_str shortcut);
+/* Reserve the browser's own chords so extensions cannot bind them (JSON array string). */
+solene_status solene_bridge_extension_reserve_shortcuts(solene_bridge* bridge,
+    solene_request_id request_id, solene_str shortcuts_json);
+/* Close the extension popup anchored to the tab's toolbar (if any). */
+solene_status solene_bridge_extension_close_popup(solene_bridge* bridge,
+    solene_request_id request_id, solene_view_id view_id);
+/* Report the UI's window placement for extension tabs/windows. The JSON uses
+ * Solene bridge view ids; the bridge translates them to engine ids. */
+solene_status solene_bridge_extension_window_report(solene_bridge* bridge,
+    solene_request_id request_id, solene_str report_json);
+/* Answer SOLENE_EVENT_EXTENSION_WINDOW_REQUEST. Empty error means success. */
+solene_status solene_bridge_extension_window_request_done(solene_bridge* bridge,
+    solene_request_id request_id, uint64_t window_request_id, solene_str error,
+    uint64_t window_key, int32_t has_window_key);
 
 #ifdef __cplusplus
 }

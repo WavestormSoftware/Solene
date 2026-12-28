@@ -21,11 +21,64 @@ pub(crate) fn desired_color_scheme(config: &Config) -> ColorScheme {
 
 impl State {
     pub(crate) fn tokens(&self, system_dark: bool) -> ThemeTokens {
-        resolve_theme(
-            &self.config.appearance.theme,
-            self.config.appearance.mode,
-            system_dark,
-        )
+        let mode = self.config.appearance.mode;
+        let accent = self.config.appearance.accent.as_str();
+        let theme_name = self.config.appearance.theme.as_str();
+        if !crate::theme::is_builtin_theme(theme_name)
+            && let Some(cached) = &self.settings.custom_theme
+            && cached.name == theme_name
+        {
+            match &cached.result {
+                super::CustomThemeResult::Ok(file) => {
+                    return crate::theme::resolve_custom_theme(
+                        theme_name,
+                        file,
+                        mode,
+                        system_dark,
+                        accent,
+                    );
+                }
+                super::CustomThemeResult::Err(_) => {
+                    if let Some(last_good) = &cached.last_good {
+                        return crate::theme::resolve_custom_theme(
+                            theme_name,
+                            last_good,
+                            mode,
+                            system_dark,
+                            accent,
+                        );
+                    }
+                    let mut tokens = crate::theme::fallback_theme(mode, system_dark);
+                    tokens.apply_accent(accent);
+                    return tokens;
+                }
+            }
+        }
+        if crate::theme::is_builtin_theme(theme_name) {
+            let mut tokens = crate::theme::resolve_theme_with_dir(
+                theme_name,
+                mode,
+                system_dark,
+                &self.config_store.themes_dir(),
+            );
+            tokens.apply_accent(accent);
+            tokens
+        } else {
+            match crate::theme::resolve_theme_detailed(
+                theme_name,
+                mode,
+                system_dark,
+                &self.config_store.themes_dir(),
+                accent,
+            ) {
+                Ok(tokens) => tokens,
+                Err(_) => {
+                    let mut tokens = crate::theme::fallback_theme(mode, system_dark);
+                    tokens.apply_accent(accent);
+                    tokens
+                }
+            }
+        }
     }
 
     pub(crate) fn set_theme_override(&mut self, theme: &str) {
@@ -34,6 +87,7 @@ impl State {
             self.config.appearance.mode,
             theme.eq_ignore_ascii_case("wavestorm"),
         );
+        let _ = self.refresh_theme();
     }
 
     pub(crate) fn apply_config_reload(&mut self, result: ReloadResult) -> bool {
@@ -41,17 +95,20 @@ impl State {
             ReloadResult::Unchanged => {
                 // Keep the banner if an earlier failed parse is still on disk.
                 let store_error = self.config_store.last_error().cloned();
-                if store_error != self.config_error && store_error.is_some() {
+                let mut changed = if store_error != self.config_error && store_error.is_some() {
                     self.config_error = store_error;
                     true
                 } else {
                     false
-                }
+                };
+                changed |= self.refresh_theme();
+                changed
             }
             ReloadResult::Reloaded => {
                 let was_frameless = self.config.layout.frameless;
                 self.config = self.config_store.config().clone();
                 self.config_error = None;
+                self.settings.error = None;
                 self.sidebar_width_override = None;
                 if was_frameless != self.config.layout.frameless {
                     self.frameless_revealed = !self.config.layout.frameless;
@@ -62,15 +119,19 @@ impl State {
                     self.refresh_address_if_idle();
                 }
                 let _ = self.sync_search_engine();
+                let _ = self.refresh_theme();
+                let _ = self.refresh_custom_themes();
                 true
             }
             ReloadResult::Failed(error) => {
-                if self.config_error.as_ref() == Some(&error) {
+                let mut changed = if self.config_error.as_ref() == Some(&error) {
                     false
                 } else {
                     self.config_error = Some(error);
                     true
-                }
+                };
+                changed |= self.refresh_theme();
+                changed
             }
         }
     }

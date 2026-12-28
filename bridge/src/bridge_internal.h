@@ -26,6 +26,11 @@
 #include <LibWebView/Application.h>
 #include <LibWebView/AutocompleteService.h>
 #include <LibWebView/CanonicalTraversable.h>
+#include <LibWebView/Extension.h>
+#include <LibWebView/ExtensionPopup.h>
+#include <LibWebView/ExtensionRegistry.h>
+#include <LibWebView/ExtensionSidebar.h>
+#include <LibWebView/ExtensionTabs.h>
 #include <LibWebView/FileDownloader.h>
 #include <LibWebView/HistoryStore.h>
 #include <LibWebView/SearchEngine.h>
@@ -146,6 +151,23 @@ enum class CommandKind {
     AutocompleteQuery,
     ConfigurePresentationGpu,
     SetViewCpuFrames,
+    ExtensionsList,
+    ExtensionInstall,
+    AnswerExtensionInstall,
+    AnswerExtensionPermission,
+    ExtensionSetEnabled,
+    ExtensionRemove,
+    ExtensionSetPrivateAllowed,
+    ExtensionSetPinned,
+    ExtensionSetAllowUnsigned,
+    ExtensionClickAction,
+    ExtensionOpenOptions,
+    ExtensionToggleSidebar,
+    ExtensionDispatchShortcut,
+    ExtensionReserveShortcuts,
+    ExtensionClosePopup,
+    ExtensionWindowReport,
+    ExtensionWindowRequestDone,
     Shutdown,
 };
 
@@ -162,6 +184,10 @@ struct Command {
     solene_file_picker_id file_picker_id { 0 };
     solene_download_path_id download_path_id { 0 };
     uint64_t download_id { 0 };
+    uint64_t prompt_id { 0 };
+    uint64_t window_request_id { 0 };
+    uint64_t window_key { 0 };
+    int32_t has_window_key { 0 };
     uint32_t offset { 0 };
     uint32_t limit { 0 };
     uint32_t render_node_major { 0 };
@@ -221,6 +247,9 @@ public:
     void detach_handlers();
     void emit_current_frame();
     void release_backing_store_now(i32 bitmap_id);
+    void mark_as_extension_popup(WebView::ViewImplementation& owner_view);
+    void mark_as_extension_sidebar(u64 window_id);
+    void request_repaint_from_host();
 
     // Input hooks implemented in input.cpp.
     void install_input_callbacks();
@@ -444,6 +473,43 @@ public:
     void handle_zoom_reset(Command const& command);
     void handle_context_menu_action(Command const& command);
     void emit_context_menu_requested(solene_view_id view_id, WebView::ContextMenuRequest const& request);
+    // WebExtensions (extensions.cpp).
+    void initialize_extensions();
+    void shutdown_extensions();
+    void extensions_did_change(uint32_t change = 0);
+    void handle_extensions_list(Command const& command);
+    void handle_extension_install(Command const& command);
+    void handle_answer_extension_install(Command const& command);
+    void handle_answer_extension_permission(Command const& command);
+    void handle_extension_set_enabled(Command const& command);
+    void handle_extension_remove(Command const& command);
+    void handle_extension_set_private_allowed(Command const& command);
+    void handle_extension_set_pinned(Command const& command);
+    void handle_extension_set_allow_unsigned(Command const& command);
+    void handle_extension_click_action(Command const& command);
+    void handle_extension_open_options(Command const& command);
+    void handle_extension_toggle_sidebar(Command const& command);
+    void handle_extension_dispatch_shortcut(Command const& command);
+    void handle_extension_reserve_shortcuts(Command const& command);
+    void handle_extension_close_popup(Command const& command);
+    void handle_extension_window_report(Command const& command);
+    void handle_extension_window_request_done(Command const& command);
+    void handle_show_extension_install_prompt(WebView::ExtensionInstallPrompt const& prompt);
+    void handle_show_extension_permission_prompt(WebView::ExtensionPermissionPrompt const& prompt);
+    void handle_close_extension_permission_prompt(u64 request_id);
+    void handle_show_extension_notice(String const& title, String const& text);
+    OwnPtr<WebView::ExtensionPopup> create_extension_popup(WebView::ViewImplementation& owner_view, String extension_id);
+    OwnPtr<WebView::ExtensionSidebar> create_extension_sidebar(WebView::ViewImplementation& owner, u64 window_id, String extension_id);
+    Vector<String> browser_shortcuts() const;
+    void handle_extension_window_request_from_engine(WebView::WindowRequest const& request);
+    void extension_popup_closed(solene_view_id view_id);
+    void extension_popup_changed(solene_view_id view_id);
+    void extension_popup_shown(solene_view_id view_id);
+    void extension_sidebar_closed(solene_view_id view_id);
+    void extension_sidebar_changed(solene_view_id view_id);
+    BridgeView* find_bridge_view(solene_view_id view_id);
+    BridgeView* find_bridge_view_by_impl(WebView::ViewImplementation const& view);
+    BridgeView* find_bridge_view_for_internal(u64 internal_id);
     // GPU presentation and dma-buf frames (frames.cpp).
     bool gpu_frames_enabled() const { return m_gpu_enabled; }
     Optional<Gfx::DrmRenderNode> presentation_render_node() const;
@@ -487,6 +553,7 @@ private:
     std::string m_sdk_directory;
     std::string m_profile_directory;
     int32_t m_mode { SOLENE_BRIDGE_MODE_NORMAL };
+    bool m_private_profile { false };
     // Held by deferred page-close callbacks; expires no later than this engine.
     std::shared_ptr<char> m_lifetime_token { std::make_shared<char>(0) };
     bool m_tearing_down { false };
@@ -550,6 +617,26 @@ private:
     std::unordered_map<solene_frame_id, GpuFrameInfo> m_frame_info;
     std::unordered_map<solene_view_id, std::unordered_map<i32, int>> m_bitmap_frame_refs;
     std::unordered_map<solene_view_id, std::unordered_set<i32>> m_deferred_bitmap_releases;
+
+    // WebExtensions.
+    solene_view_id m_destroying_aux_view { 0 };
+    struct ExtensionPopupRecord {
+        solene_view_id view_id { 0 };
+        solene_view_id owner_bridge_view_id { 0 };
+        WebView::ExtensionPopup* popup { nullptr };
+        bool shown { false };
+    };
+    struct ExtensionSidebarRecord {
+        solene_view_id view_id { 0 };
+        solene_view_id owner_bridge_view_id { 0 };
+        u64 window_id { 0 };
+        WebView::ExtensionSidebar* sidebar { nullptr };
+    };
+    std::unordered_map<solene_view_id, ExtensionPopupRecord> m_extension_popups;
+    std::unordered_map<solene_view_id, solene_view_id> m_popup_by_owner;
+    std::unordered_map<solene_view_id, ExtensionSidebarRecord> m_extension_sidebars;
+    Vector<String> m_reserved_browser_shortcuts;
+    bool m_extensions_initialized { false };
 };
 
 

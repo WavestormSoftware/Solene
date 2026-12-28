@@ -242,6 +242,13 @@ void BridgeView::navigate_to(URL::URL const& url)
     load_from_browser_ui(url);
 }
 
+void BridgeView::request_repaint_from_host()
+{
+    // Re-send viewport metadata so the page lays out and paints again, which
+    // gives a static page a fresh CPU frame after a GPU -> CPU fallback.
+    handle_resize();
+}
+
 void BridgeView::reload_from_host()
 {
     if (m_waiting_for_initial_about_blank) {

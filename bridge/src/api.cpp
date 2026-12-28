@@ -9,7 +9,7 @@ uint32_t solene_bridge_api_version(void)
 
 char const* solene_bridge_version(void)
 {
-    return "solene-bridge 0.2.0";
+    return "solene-bridge 0.6.0";
 }
 
 solene_status solene_bridge_create(solene_bridge_options const* options, solene_event_callback callback, void* user_data, solene_bridge** out_bridge)
@@ -17,7 +17,8 @@ solene_status solene_bridge_create(solene_bridge_options const* options, solene_
     if (!options || !out_bridge)
         return SOLENE_STATUS_INVALID_REQUEST;
     *out_bridge = nullptr;
-    if (options->api_version != SOLENE_BRIDGE_API_VERSION || options->flags != 0)
+    if (options->api_version != SOLENE_BRIDGE_API_VERSION
+        || (options->flags & ~static_cast<uint32_t>(SOLENE_BRIDGE_FLAG_PRIVATE_PROFILE)) != 0)
         return SOLENE_STATUS_BACKEND_ERROR;
     if (options->sdk_directory.len > 0 && !options->sdk_directory.data)
         return SOLENE_STATUS_INVALID_REQUEST;
@@ -650,6 +651,172 @@ solene_status solene_bridge_set_view_cpu_frames(solene_bridge* bridge, solene_re
     command.request_id = request_id;
     command.view_id = view_id;
     command.flag = use_cpu != 0 ? 1 : 0;
+    return enqueue_for(bridge, std::move(command));
+}
+
+static solene_status enqueue_extension_string_command(solene_bridge* bridge, solene::CommandKind kind,
+    solene_request_id request_id, solene_str value, int32_t flag = 0, solene_view_id view_id = 0)
+{
+    if (!bridge || !solene::is_well_formed_utf8(value) || solene::contains_nul(value))
+        return SOLENE_STATUS_INVALID_REQUEST;
+    solene::Command command;
+    command.kind = kind;
+    command.request_id = request_id;
+    command.view_id = view_id;
+    command.flag = flag;
+    if (!solene::copy_string(value, command.text))
+        return SOLENE_STATUS_INVALID_REQUEST;
+    return enqueue_for(bridge, std::move(command));
+}
+
+solene_status solene_bridge_extensions_list(solene_bridge* bridge, solene_request_id request_id, solene_view_id view_id)
+{
+    if (!bridge)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    solene::Command command;
+    command.kind = solene::CommandKind::ExtensionsList;
+    command.request_id = request_id;
+    command.view_id = view_id;
+    return enqueue_for(bridge, std::move(command));
+}
+
+solene_status solene_bridge_extension_install(solene_bridge* bridge, solene_request_id request_id, solene_str path)
+{
+    if (!bridge || !solene::is_well_formed_utf8(path) || solene::contains_nul(path))
+        return SOLENE_STATUS_INVALID_REQUEST;
+    solene::Command command;
+    command.kind = solene::CommandKind::ExtensionInstall;
+    command.request_id = request_id;
+    if (!solene::copy_string(path, command.text) || command.text.empty() || command.text[0] != '/')
+        return SOLENE_STATUS_INVALID_REQUEST;
+    return enqueue_for(bridge, std::move(command));
+}
+
+solene_status solene_bridge_answer_extension_install(solene_bridge* bridge, solene_request_id request_id, uint64_t prompt_id, int32_t accept)
+{
+    if (!bridge || prompt_id == 0)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    solene::Command command;
+    command.kind = solene::CommandKind::AnswerExtensionInstall;
+    command.request_id = request_id;
+    command.prompt_id = prompt_id;
+    command.flag = accept != 0 ? 1 : 0;
+    return enqueue_for(bridge, std::move(command));
+}
+
+solene_status solene_bridge_answer_extension_permission(solene_bridge* bridge, solene_request_id request_id, uint64_t prompt_id, int32_t accept)
+{
+    if (!bridge || prompt_id == 0)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    solene::Command command;
+    command.kind = solene::CommandKind::AnswerExtensionPermission;
+    command.request_id = request_id;
+    command.prompt_id = prompt_id;
+    command.flag = accept != 0 ? 1 : 0;
+    return enqueue_for(bridge, std::move(command));
+}
+
+solene_status solene_bridge_extension_set_enabled(solene_bridge* bridge, solene_request_id request_id, solene_str extension_id, int32_t enabled)
+{
+    if (extension_id.len == 0)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    return enqueue_extension_string_command(bridge, solene::CommandKind::ExtensionSetEnabled, request_id, extension_id, enabled != 0 ? 1 : 0);
+}
+
+solene_status solene_bridge_extension_remove(solene_bridge* bridge, solene_request_id request_id, solene_str extension_id)
+{
+    if (extension_id.len == 0)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    return enqueue_extension_string_command(bridge, solene::CommandKind::ExtensionRemove, request_id, extension_id);
+}
+
+solene_status solene_bridge_extension_set_private_allowed(solene_bridge* bridge, solene_request_id request_id, solene_str extension_id, int32_t allowed)
+{
+    if (extension_id.len == 0)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    return enqueue_extension_string_command(bridge, solene::CommandKind::ExtensionSetPrivateAllowed, request_id, extension_id, allowed != 0 ? 1 : 0);
+}
+
+solene_status solene_bridge_extension_set_pinned(solene_bridge* bridge, solene_request_id request_id, solene_str extension_id, int32_t pinned)
+{
+    if (extension_id.len == 0)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    return enqueue_extension_string_command(bridge, solene::CommandKind::ExtensionSetPinned, request_id, extension_id, pinned != 0 ? 1 : 0);
+}
+
+solene_status solene_bridge_extension_set_allow_unsigned(solene_bridge* bridge, solene_request_id request_id, int32_t enabled)
+{
+    if (!bridge)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    solene::Command command;
+    command.kind = solene::CommandKind::ExtensionSetAllowUnsigned;
+    command.request_id = request_id;
+    command.flag = enabled != 0 ? 1 : 0;
+    return enqueue_for(bridge, std::move(command));
+}
+
+solene_status solene_bridge_extension_click_action(solene_bridge* bridge, solene_request_id request_id, solene_view_id view_id, solene_str extension_id)
+{
+    if (extension_id.len == 0)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    return enqueue_extension_string_command(bridge, solene::CommandKind::ExtensionClickAction, request_id, extension_id, 0, view_id);
+}
+
+solene_status solene_bridge_extension_open_options(solene_bridge* bridge, solene_request_id request_id, solene_view_id view_id, solene_str extension_id)
+{
+    if (extension_id.len == 0)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    return enqueue_extension_string_command(bridge, solene::CommandKind::ExtensionOpenOptions, request_id, extension_id, 0, view_id);
+}
+
+solene_status solene_bridge_extension_toggle_sidebar(solene_bridge* bridge, solene_request_id request_id, solene_view_id view_id, solene_str extension_id)
+{
+    if (extension_id.len == 0)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    return enqueue_extension_string_command(bridge, solene::CommandKind::ExtensionToggleSidebar, request_id, extension_id, 0, view_id);
+}
+
+solene_status solene_bridge_extension_dispatch_shortcut(solene_bridge* bridge, solene_request_id request_id, solene_view_id view_id, solene_str shortcut)
+{
+    if (shortcut.len == 0)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    return enqueue_extension_string_command(bridge, solene::CommandKind::ExtensionDispatchShortcut, request_id, shortcut, 0, view_id);
+}
+
+solene_status solene_bridge_extension_reserve_shortcuts(solene_bridge* bridge, solene_request_id request_id, solene_str shortcuts_json)
+{
+    return enqueue_extension_string_command(bridge, solene::CommandKind::ExtensionReserveShortcuts, request_id, shortcuts_json);
+}
+
+solene_status solene_bridge_extension_close_popup(solene_bridge* bridge, solene_request_id request_id, solene_view_id view_id)
+{
+    if (!bridge)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    solene::Command command;
+    command.kind = solene::CommandKind::ExtensionClosePopup;
+    command.request_id = request_id;
+    command.view_id = view_id;
+    return enqueue_for(bridge, std::move(command));
+}
+
+solene_status solene_bridge_extension_window_report(solene_bridge* bridge, solene_request_id request_id, solene_str report_json)
+{
+    return enqueue_extension_string_command(bridge, solene::CommandKind::ExtensionWindowReport, request_id, report_json);
+}
+
+solene_status solene_bridge_extension_window_request_done(solene_bridge* bridge, solene_request_id request_id,
+    uint64_t window_request_id, solene_str error, uint64_t window_key, int32_t has_window_key)
+{
+    if (!bridge || !solene::is_well_formed_utf8(error) || solene::contains_nul(error))
+        return SOLENE_STATUS_INVALID_REQUEST;
+    solene::Command command;
+    command.kind = solene::CommandKind::ExtensionWindowRequestDone;
+    command.request_id = request_id;
+    command.window_request_id = window_request_id;
+    command.window_key = window_key;
+    command.has_window_key = has_window_key != 0 ? 1 : 0;
+    if (!solene::copy_string(error, command.text))
+        return SOLENE_STATUS_INVALID_REQUEST;
     return enqueue_for(bridge, std::move(command));
 }
 

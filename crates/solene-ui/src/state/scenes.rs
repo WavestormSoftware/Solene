@@ -31,6 +31,14 @@ pub(crate) static SCENES: &[SceneEntry] = &[
     ("menu-extensions", scene_menu_extensions),
     ("site-menu", scene_site_menu),
     ("extensions", scene_extensions),
+    ("extensions-manager", scene_extensions_manager),
+    ("extensions-install-prompt", scene_extensions_install_prompt),
+    (
+        "extensions-permission-prompt",
+        scene_extensions_permission_prompt,
+    ),
+    ("extensions-toolbar-popup", scene_extensions_toolbar_popup),
+    ("extensions-sidebar", scene_extensions_sidebar),
     ("history", scene_history_page),
     ("bookmarks", scene_bookmarks_page),
     ("bookmarks-import", scene_bookmarks_import),
@@ -344,6 +352,7 @@ pub(crate) fn scene_menu_profile(state: &mut State) {
 
 pub(crate) fn scene_menu_extensions(state: &mut State) {
     scene_tabs_one(state);
+    apply_sample_extensions_state(state, false, false);
     state.menu = Some(MenuKind::Extensions);
 }
 
@@ -352,9 +361,156 @@ pub(crate) fn scene_site_menu(state: &mut State) {
     state.menu = Some(MenuKind::SiteControls);
 }
 
+fn sample_extensions_state_json(popup: bool, sidebar: bool) -> String {
+    let sidebars = if sidebar {
+        r#"[{"view_id":22,"owner_view_id":11,"extension_id":"reader@solene.example","window_id":1,"tab_id":101,"visible":true,"presented":true,"follows_active_tab":true,"url":"moz-extension://reader/panel.html"}]"#
+    } else {
+        "[]"
+    };
+    let sidebar_root = if sidebar {
+        r#"{"view_id":22,"owner_view_id":11,"extension_id":"reader@solene.example","window_id":1,"tab_id":101,"visible":true,"presented":true,"follows_active_tab":true,"url":"moz-extension://reader/panel.html"}"#
+    } else {
+        "null"
+    };
+    let popup = if popup {
+        r#"{"view_id":21,"owner_view_id":11,"extension_id":"uBlock0@raymondhill.net","width":360,"height":240,"shown":true,"title":"uBlock Origin","url":"moz-extension://ublock/popup.html"}"#
+    } else {
+        "null"
+    };
+    format!(
+        r#"{{
+            "allow_unsigned": false,
+            "active_view": 11,
+            "extensions": [
+                {{
+                    "id": "uBlock0@raymondhill.net",
+                    "name": "uBlock Origin",
+                    "version": "1.60.0",
+                    "enabled": true,
+                    "loaded": true,
+                    "blocked": false,
+                    "load_error": null,
+                    "pinned": true,
+                    "has_options": true,
+                    "has_sidebar": false,
+                    "opens_sidebar": false,
+                    "private_allowed": true,
+                    "private_refused": false,
+                    "is_update_pending": false,
+                    "permissions": [
+                        {{"heading": "Permissions", "lines": ["Access your data for all websites", "Block content on any page"]}}
+                    ],
+                    "action": {{"title": "uBlock Origin", "badge_text": "3", "badge_background_color": [194, 77, 40, 255], "badge_text_color": [255, 255, 255, 255], "enabled": true, "opens_sidebar": false, "has_popup": true, "has_icon": true}}
+                }},
+                {{
+                    "id": "reader@solene.example",
+                    "name": "Reader Mode",
+                    "version": "0.3.1",
+                    "enabled": false,
+                    "loaded": false,
+                    "blocked": true,
+                    "load_error": "Manifest V3 background service workers are not supported yet.",
+                    "pinned": false,
+                    "has_options": false,
+                    "has_sidebar": true,
+                    "opens_sidebar": true,
+                    "private_allowed": false,
+                    "private_refused": true,
+                    "is_update_pending": false,
+                    "permissions": [{{"heading": "Permissions", "lines": ["Read page content"]}}]
+                }}
+            ],
+            "toolbar": [
+                {{"extension_id": "uBlock0@raymondhill.net", "name": "uBlock Origin", "title": "uBlock Origin", "badge_text": "3", "badge_background_color": [194, 77, 40, 255], "badge_text_color": [255, 255, 255, 255], "enabled": true, "opens_sidebar": false, "has_popup": true, "has_icon": true, "pinned": true}},
+                {{"extension_id": "reader@solene.example", "name": "Reader Mode", "title": "Reader Mode", "badge_text": "", "badge_background_color": null, "badge_text_color": null, "enabled": true, "opens_sidebar": true, "has_popup": false, "has_icon": false, "pinned": true}}
+            ],
+            "shortcuts": [{{"shortcut": "Alt+Shift+U", "extension_id": "uBlock0@raymondhill.net", "command": "toggle"}}],
+            "sidebars": {sidebars},
+            "sidebar": {sidebar_root},
+            "popup": {popup}
+        }}"#
+    )
+}
+
+fn apply_sample_extensions_state(state: &mut State, popup: bool, sidebar: bool) {
+    let json = sample_extensions_state_json(popup, sidebar);
+    let _ = state.apply_extensions_state_json(&json);
+    // Headless snapshot scenes freeze the sample state so the mock engine's
+    // empty extension list response cannot replace it during --settle.
+    state.extensions.started = false;
+    state.extensions.refresh_dirty = false;
+    state.extensions.list_request = None;
+    state.extensions.frozen_for_scene = true;
+}
+
 pub(crate) fn scene_extensions(state: &mut State) {
     scene_tabs_one(state);
-    state.extensions = vec!["Shield", "Reader"];
+    apply_sample_extensions_state(state, false, false);
+}
+
+pub(crate) fn scene_extensions_manager(state: &mut State) {
+    scene_single_page(
+        state,
+        "Extensions",
+        "solene://extensions",
+        LoadState::Loaded,
+    );
+    apply_sample_extensions_state(state, false, false);
+}
+
+pub(crate) fn scene_extensions_install_prompt(state: &mut State) {
+    scene_extensions_manager(state);
+    state.on_extension_install_prompt(
+        7,
+        r#"{
+            "is_update": false,
+            "title": "uBlock Origin",
+            "version_line": "Version 1.60.0",
+            "intro": "This extension can read and change all your data on all websites.",
+            "groups": [{"heading": "Permissions", "lines": ["Access your data for all websites", "Block content on any page"]}],
+            "kept_groups": [],
+            "notice": "",
+            "is_signed": false,
+            "is_reapproval": false,
+            "replaces_folder_copy": false
+        }"#
+        .to_string(),
+    );
+}
+
+pub(crate) fn scene_extensions_permission_prompt(state: &mut State) {
+    scene_extensions_manager(state);
+    state.on_extension_permission_prompt(
+        8,
+        r#"{
+            "title": "Reader Mode wants new permissions",
+            "intro": "The extension needs these permissions to continue working.",
+            "groups": [{"heading": "New permissions", "lines": ["Read page content", "Store unlimited data"]}]
+        }"#
+        .to_string(),
+    );
+}
+
+pub(crate) fn scene_extensions_toolbar_popup(state: &mut State) {
+    scene_single_page(
+        state,
+        "Web browser — Wikipedia",
+        "https://en.wikipedia.org/wiki/Web_browser",
+        LoadState::Loaded,
+    );
+    let _ = scene_set_view(state, ViewId::new(11));
+    apply_sample_extensions_state(state, true, false);
+}
+
+pub(crate) fn scene_extensions_sidebar(state: &mut State) {
+    scene_single_page(
+        state,
+        "Web browser — Wikipedia",
+        "https://en.wikipedia.org/wiki/Web_browser",
+        LoadState::Loaded,
+    );
+    let _ = scene_set_view(state, ViewId::new(11));
+    apply_sample_extensions_state(state, false, true);
 }
 
 fn scene_set_view(state: &mut State, view_id: ViewId) -> solene_core::TabId {

@@ -267,6 +267,20 @@ fn c_abi_layout_matches_solene_bridge_h() {
     assert_eq!(offset_of!(SoleneAutocompleteResultsEvent, reserved), 12);
     assert_eq!(offset_of!(SoleneAutocompleteResultsEvent, entries), 16);
 
+    assert_eq!(size_of::<SoleneExtensionsChangedEvent>(), 8);
+    assert_eq!(offset_of!(SoleneExtensionsChangedEvent, change), 0);
+    assert_eq!(size_of::<SoleneExtensionsStateEvent>(), 24);
+    assert_eq!(offset_of!(SoleneExtensionsStateEvent, request_id), 0);
+    assert_eq!(offset_of!(SoleneExtensionsStateEvent, json), 8);
+    assert_eq!(size_of::<SoleneExtensionPromptEvent>(), 24);
+    assert_eq!(offset_of!(SoleneExtensionPromptEvent, prompt_id), 0);
+    assert_eq!(offset_of!(SoleneExtensionPromptEvent, json), 8);
+    assert_eq!(size_of::<SoleneExtensionPermissionClosedEvent>(), 16);
+    assert_eq!(size_of::<SoleneExtensionNoticeEvent>(), 32);
+    assert_eq!(size_of::<SoleneExtensionWindowRequestEvent>(), 24);
+    assert_eq!(offset_of!(SoleneExtensionWindowRequestEvent, request_id), 0);
+    assert_eq!(offset_of!(SoleneExtensionWindowRequestEvent, json), 8);
+
     assert_eq!(size_of::<SoleneEvent>(), 104);
     assert_eq!(offset_of!(SoleneEvent, event_type), 0);
     assert_eq!(offset_of!(SoleneEvent, data), 8);

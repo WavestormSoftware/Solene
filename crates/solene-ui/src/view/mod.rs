@@ -5,11 +5,14 @@ mod context_menu;
 mod diagnostics;
 pub(crate) use context_menu::menu_item_keys;
 mod downloads;
+mod extension_popup;
+mod extensions;
 mod find;
 mod history;
 mod menus;
 mod page;
 mod prompts;
+mod settings;
 mod sidebar;
 mod toolbar;
 mod widgets;
@@ -65,14 +68,27 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(menu) = context_menu::overlay(s, &t, cx) {
         root = root.child(menu);
     }
+    if let Some(scrim) = extension_popup::popup_scrim(s, &t) {
+        root = root.child(scrim);
+    }
+    if let Some(panel) = extension_popup::popup_panel(s, &t) {
+        root = root.child(panel);
+    }
+    if let Some(notice) = extensions::notice(s, &t, win_w) {
+        root = root.child(notice);
+    }
     if let Some(notice) = prompts::notices(s, &t, cx) {
         root = root.child(notice);
     }
     if let Some(overlay) = basics::overlay(s, &t, cx) {
         root = root.child(overlay);
     }
-    // The shared prompt overlay is last so no page or chrome can cover it.
+    // The shared prompt overlay is above page chrome so no page can cover it.
     if let Some(overlay) = prompts::overlay(s, &t, cx) {
+        root = root.child(overlay);
+    }
+    // Extension install and permission prompts are the topmost layer.
+    if let Some(overlay) = extensions::modals(s, &t, cx) {
         root = root.child(overlay);
     }
     root
@@ -179,6 +195,70 @@ mod tests {
             assert!(
                 rt.find("page-card").is_some(),
                 "scene {name} missing page-card"
+            );
+        }
+    }
+
+    #[test]
+    fn extension_scenes_render_expected_surfaces() {
+        let expectations: &[(&str, &[&str])] = &[
+            (
+                "extensions-manager",
+                &["extensions-page", "extensions-limits", "extensions-card-0"],
+            ),
+            ("extensions", &["tb-ext-action-0", "tb-ext-badge-0"]),
+            (
+                "menu-extensions",
+                &["menu-extensions", "extensions-item-ext-0"],
+            ),
+            (
+                "extensions-install-prompt",
+                &[
+                    "ext-install-card",
+                    "ext-install-cancel",
+                    "ext-install-accept",
+                ],
+            ),
+            (
+                "extensions-permission-prompt",
+                &["ext-perm-card", "ext-perm-deny", "ext-perm-allow"],
+            ),
+            (
+                "extensions-toolbar-popup",
+                &[
+                    "tb-ext-action-0",
+                    "extension-popup-scrim",
+                    "extension-popup-panel",
+                    "extension-popup-surface",
+                ],
+            ),
+            (
+                "extensions-sidebar",
+                &[
+                    "extension-sidebar-panel",
+                    "extension-sidebar-surface",
+                    "extension-sidebar-close",
+                ],
+            ),
+        ];
+        for (name, keys) in expectations {
+            let (_, scene) = SCENES
+                .iter()
+                .find(|(scene_name, _)| scene_name == name)
+                .unwrap_or_else(|| panic!("missing scene {name}"));
+            let mut state = test_state();
+            scene(&mut state);
+            let mut rt = test_runtime(state);
+            rt.frame(0.0);
+            for key in *keys {
+                assert!(
+                    rt.find(key).is_some(),
+                    "scene {name} missing keyed element {key}"
+                );
+            }
+            assert!(
+                rt.find("page-card").is_some(),
+                "scene {name} lost the page card"
             );
         }
     }

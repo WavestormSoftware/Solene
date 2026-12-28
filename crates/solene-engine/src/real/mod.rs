@@ -48,6 +48,8 @@ pub struct RealEngineOptions {
     pub profile_directory: Option<PathBuf>,
     /// Host mode.
     pub mode: RealEngineMode,
+    /// Private ephemeral profile: keep history/favicons in memory only.
+    pub private_profile: bool,
 }
 
 impl Default for RealEngineOptions {
@@ -56,6 +58,7 @@ impl Default for RealEngineOptions {
             sdk_directory: None,
             profile_directory: None,
             mode: RealEngineMode::Normal,
+            private_profile: false,
         }
     }
 }
@@ -130,7 +133,11 @@ impl RealEngine {
 
         let options_c = SoleneBridgeOptions {
             api_version: BRIDGE_API_VERSION,
-            flags: 0,
+            flags: if options.private_profile {
+                SOLENE_BRIDGE_FLAG_PRIVATE_PROFILE
+            } else {
+                0
+            },
             sdk_directory: solene_str_from_str(sdk_directory.as_deref()),
             profile_directory: solene_str_from_str(profile_directory.as_deref()),
             mode,

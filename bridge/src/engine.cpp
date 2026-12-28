@@ -239,6 +239,18 @@ static_assert(sizeof(solene_autocomplete_results_event) == 24);
 static_assert(offsetof(solene_autocomplete_results_event, request_id) == 0);
 static_assert(offsetof(solene_autocomplete_results_event, entry_count) == 8);
 static_assert(offsetof(solene_autocomplete_results_event, entries) == 16);
+static_assert(sizeof(solene_extensions_changed_event) == 8);
+static_assert(sizeof(solene_extensions_state_event) == 24);
+static_assert(offsetof(solene_extensions_state_event, request_id) == 0);
+static_assert(offsetof(solene_extensions_state_event, json) == 8);
+static_assert(sizeof(solene_extension_prompt_event) == 24);
+static_assert(offsetof(solene_extension_prompt_event, prompt_id) == 0);
+static_assert(offsetof(solene_extension_prompt_event, json) == 8);
+static_assert(sizeof(solene_extension_permission_closed_event) == 16);
+static_assert(sizeof(solene_extension_notice_event) == 32);
+static_assert(sizeof(solene_extension_window_request_event) == 24);
+static_assert(offsetof(solene_extension_window_request_event, request_id) == 0);
+static_assert(offsetof(solene_extension_window_request_event, json) == 8);
 static_assert(sizeof(solene_event) == 104);
 static_assert(offsetof(solene_event, type) == 0);
 static_assert(offsetof(solene_event, u) == 8);
@@ -293,6 +305,68 @@ public:
         if (name.is_empty())
             name.append("download"sv);
         return LexicalPath::join(directory, name.to_byte_string());
+    }
+
+    virtual void extensions_did_change() override
+    {
+        if (m_engine)
+            m_engine->extensions_did_change(0);
+    }
+
+    virtual void show_extension_install_prompt(WebView::ExtensionInstallPrompt const& prompt) override
+    {
+        if (m_engine)
+            m_engine->handle_show_extension_install_prompt(prompt);
+        else
+            WebView::Application::show_extension_install_prompt(prompt);
+    }
+
+    virtual void show_extension_permission_prompt(WebView::ExtensionPermissionPrompt const& prompt) override
+    {
+        if (m_engine)
+            m_engine->handle_show_extension_permission_prompt(prompt);
+        else
+            WebView::Application::show_extension_permission_prompt(prompt);
+    }
+
+    virtual void close_extension_permission_prompt(u64 request_id) override
+    {
+        if (m_engine)
+            m_engine->handle_close_extension_permission_prompt(request_id);
+    }
+
+    virtual void show_extension_notice(String const& title, String const& text) override
+    {
+        if (m_engine)
+            m_engine->handle_show_extension_notice(title, text);
+        else
+            WebView::Application::show_extension_notice(title, text);
+    }
+
+    virtual OwnPtr<WebView::ExtensionPopup> create_extension_popup(WebView::ViewImplementation& owner_view, String extension_id) override
+    {
+        if (m_engine)
+            return m_engine->create_extension_popup(owner_view, move(extension_id));
+        return WebView::Application::create_extension_popup(owner_view, move(extension_id));
+    }
+
+    virtual OwnPtr<WebView::ExtensionSidebar> create_extension_sidebar(WebView::ViewImplementation& owner, u64 window_id, String extension_id) override
+    {
+        if (m_engine)
+            return m_engine->create_extension_sidebar(owner, window_id, move(extension_id));
+        return WebView::Application::create_extension_sidebar(owner, window_id, move(extension_id));
+    }
+
+    virtual Vector<String> browser_shortcuts() const override
+    {
+        if (m_engine)
+            return m_engine->browser_shortcuts();
+        return {};
+    }
+
+    virtual bool ui_places_tabs_in_windows() const override
+    {
+        return true;
     }
 
     virtual Optional<Gfx::GpuDeviceIdentity> platform_presentation_gpu_device() const override
@@ -573,6 +647,7 @@ BridgeEngine::BridgeEngine(solene_bridge_options const& options, solene_event_ca
     if (options.profile_directory.data && options.profile_directory.len > 0)
         m_profile_directory.assign(options.profile_directory.data, options.profile_directory.len);
     m_mode = options.mode;
+    m_private_profile = (options.flags & SOLENE_BRIDGE_FLAG_PRIVATE_PROFILE) != 0;
 }
 
 BridgeEngine::~BridgeEngine()
@@ -758,6 +833,7 @@ void BridgeEngine::run()
                     WebView::Application::the().set_browser_system_theme(m_theme);
                     initialize_history();
                     initialize_downloads();
+                    initialize_extensions();
 
                     m_wake_notifier = Core::Notifier::construct(m_wake_read_fd, Core::Notifier::Type::Read);
                     m_wake_notifier->on_activation = [this] {
@@ -776,6 +852,7 @@ void BridgeEngine::run()
                     event_loop.exec();
 
                     m_tearing_down = true;
+                    shutdown_extensions();
                     destroy_all_views(true);
                     shutdown_downloads();
                     shutdown_history();

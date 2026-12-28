@@ -16,3 +16,8 @@ solene-core = { path = "../solene-core" }
 name = "real-smoke"
 path = "src/bin/real-smoke.rs"
 required-features = ["real"]
+
+[[bin]]
+name = "extension-smoke"
+path = "src/bin/extension-smoke.rs"
+required-features = ["real"]

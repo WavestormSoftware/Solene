@@ -409,6 +409,9 @@ impl State {
             let _ = run_action(self, &action, Some(ev), tx);
             return true;
         }
+        if self.dispatch_extension_shortcut(ev, tx) {
+            return true;
+        }
         let Some(view_id) = self.active_page_view() else {
             // On New Tab, error, crash or closed-view pages the page shell has
             // no engine view. Let Rune's focus navigation and default button
@@ -484,11 +487,359 @@ impl State {
         true
     }
 
-    pub(crate) fn on_app_ime(&mut self, ime: &Ime, _tx: &mut Tx) -> bool {
-        if !self.page_focused {
+    pub(crate) fn aux_view_accepts_input(&self, view_id: ViewId) -> bool {
+        self.window_visible && self.extensions.aux_view_render_visible(view_id)
+    }
+
+    pub(crate) fn aux_cursor(&self, view_id: ViewId) -> Cursor {
+        self.view_cursors.get(&view_id).cloned().unwrap_or_default()
+    }
+
+    pub(crate) fn aux_ime_cursor_for(&self, view_id: ViewId) -> Option<[f32; 4]> {
+        if !self.window_visible || !self.window_focused {
+            return None;
+        }
+        let focused = self
+            .focused_key
+            .as_deref()
+            .and_then(|key| self.extensions.aux_surface_view_for_key(key))
+            == Some(view_id)
+            || self.extensions.focused_aux_view == Some(view_id);
+        if !focused {
+            return None;
+        }
+        let ime = self.view_ime.get(&view_id)?;
+        if !ime.enabled {
+            return None;
+        }
+        Some(
+            ime.caret_rect
+                .map(|(x, y, w, h)| [x, y, w.max(1.0), h.max(1.0)])
+                .unwrap_or([0.0, 0.0, 1.0, 18.0]),
+        )
+    }
+
+    pub(crate) fn on_aux_focus_change(&mut self, view_id: ViewId, focused: bool) {
+        let key = self.extensions.aux_surface_key_for_view(view_id);
+        if focused {
+            if let Some(key) = key {
+                self.focused_key = Some(key.to_string());
+                if self.pending_focus.as_deref() == Some(key) {
+                    self.pending_focus = None;
+                }
+            }
+            self.set_page_focused(false);
+            self.sync_extension_aux_focus();
+        } else if let Some(key) = key
+            && self.focused_key.as_deref() == Some(key)
+        {
+            self.focused_key = None;
+            self.sync_extension_aux_focus();
+        }
+    }
+
+    fn aux_buttons_mut(&mut self, view_id: ViewId) -> &mut ExtensionAuxInput {
+        self.extensions.aux_input.entry(view_id).or_default()
+    }
+
+    pub(crate) fn on_aux_pointer_move(&mut self, view_id: ViewId, ev: PointerEvent, tx: &mut Tx) {
+        if !self.aux_view_accepts_input(view_id) {
+            return;
+        }
+        let buttons = self.aux_buttons_mut(view_id).buttons;
+        let input = self.aux_buttons_mut(view_id);
+        input.pointer = (ev.x, ev.y);
+        if input.buttons.bits() != 0 {
+            return;
+        }
+        let event = Self::page_mouse_event(
+            MouseEventType::Move,
+            ev.x,
+            ev.y,
+            MouseButton::None,
+            buttons,
+            input_map::key_modifiers(tx.mods()),
+            input_map::pointer_type(ev.pointer_kind()),
+        );
+        self.send_mouse_to_view(view_id, event);
+    }
+
+    pub(crate) fn on_aux_hover_change(&mut self, view_id: ViewId, inside: bool, tx: &mut Tx) {
+        if inside || !self.aux_view_accepts_input(view_id) {
+            return;
+        }
+        let (pointer, buttons) = {
+            let input = self.aux_buttons_mut(view_id);
+            (input.pointer, input.buttons)
+        };
+        let event = Self::page_mouse_event(
+            MouseEventType::Leave,
+            pointer.0,
+            pointer.1,
+            MouseButton::None,
+            buttons,
+            input_map::key_modifiers(tx.mods()),
+            solene_engine::PointerType::Mouse,
+        );
+        self.send_mouse_to_view(view_id, event);
+    }
+
+    pub(crate) fn on_aux_pointer_drag(&mut self, view_id: ViewId, drag: &mut Drag, tx: &mut Tx) {
+        if !self.aux_view_accepts_input(view_id) {
+            return;
+        }
+        let button = input_map::mouse_button(tx.button());
+        if button == MouseButton::None {
+            return;
+        }
+        let pointer_type = input_map::pointer_type(drag.pointer_kind());
+        let (x, y) = (drag.x, drag.y);
+        match drag.phase {
+            Phase::Down => {
+                self.on_aux_focus_change(view_id, true);
+                self.extensions
+                    .aux_input
+                    .entry(view_id)
+                    .or_default()
+                    .pointer_cancelled = false;
+                let input = self.extensions.aux_input.entry(view_id).or_default();
+                input.pointer = (x, y);
+                input.press_view = Some(view_id);
+                match button {
+                    MouseButton::Primary => input.buttons.primary = true,
+                    MouseButton::Middle => input.buttons.middle = true,
+                    MouseButton::Secondary => input.buttons.secondary = true,
+                    MouseButton::Backward => input.buttons.backward = true,
+                    MouseButton::Forward => input.buttons.forward = true,
+                    MouseButton::None => {}
+                }
+                let buttons = input.buttons;
+                let modifiers = input_map::key_modifiers(drag.press_mods());
+                let mut event = Self::page_mouse_event(
+                    MouseEventType::Down,
+                    x,
+                    y,
+                    button,
+                    buttons,
+                    modifiers,
+                    pointer_type,
+                );
+                event.click_count = drag.clicks as i32;
+                self.send_mouse_to_view(view_id, event);
+            }
+            Phase::Move => {
+                let (cancelled, buttons, press_view) = {
+                    let input = self.aux_buttons_mut(view_id);
+                    input.pointer = (x, y);
+                    (input.pointer_cancelled, input.buttons, input.press_view)
+                };
+                if cancelled {
+                    return;
+                }
+                let event = Self::page_mouse_event(
+                    MouseEventType::Move,
+                    x,
+                    y,
+                    MouseButton::None,
+                    buttons,
+                    input_map::key_modifiers(tx.mods()),
+                    pointer_type,
+                );
+                self.send_mouse_to_view(press_view.unwrap_or(view_id), event);
+            }
+            Phase::Up => {
+                let (cancelled, mut buttons, press_view) = {
+                    let input = self.aux_buttons_mut(view_id);
+                    input.pointer = (x, y);
+                    (input.pointer_cancelled, input.buttons, input.press_view)
+                };
+                let target = press_view.unwrap_or(view_id);
+                if cancelled || drag.cancelled() || drag.escaped() {
+                    let input = self.aux_buttons_mut(view_id);
+                    input.pointer_cancelled = false;
+                    input.buttons = MouseButtons::default();
+                    input.press_view = None;
+                    let event = Self::page_mouse_event(
+                        MouseEventType::Cancel,
+                        x,
+                        y,
+                        MouseButton::None,
+                        MouseButtons::default(),
+                        input_map::key_modifiers(tx.mods()),
+                        pointer_type,
+                    );
+                    self.send_mouse_to_view(target, event);
+                } else {
+                    match button {
+                        MouseButton::Primary => buttons.primary = false,
+                        MouseButton::Middle => buttons.middle = false,
+                        MouseButton::Secondary => buttons.secondary = false,
+                        MouseButton::Backward => buttons.backward = false,
+                        MouseButton::Forward => buttons.forward = false,
+                        MouseButton::None => {}
+                    }
+                    let input = self.aux_buttons_mut(view_id);
+                    input.buttons = buttons;
+                    if buttons.bits() == 0 {
+                        input.press_view = None;
+                    }
+                    let mut event = Self::page_mouse_event(
+                        MouseEventType::Up,
+                        x,
+                        y,
+                        button,
+                        buttons,
+                        input_map::key_modifiers(tx.mods()),
+                        pointer_type,
+                    );
+                    event.click_count = drag.clicks as i32;
+                    self.send_mouse_to_view(target, event);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn on_aux_wheel(&mut self, view_id: ViewId, ev: WheelEvent, _tx: &mut Tx) -> bool {
+        if !self.aux_view_accepts_input(view_id) {
+            return true;
+        }
+        let (buttons, event) = {
+            let input = self.extensions.aux_input.entry(view_id).or_default();
+            input.pointer = (ev.x, ev.y);
+            let event = input_map::wheel_input(&ev, input.buttons, &mut input.wheel_gesture_active);
+            (input.buttons, event)
+        };
+        let _ = buttons;
+        self.send_mouse_to_view(view_id, event);
+        true
+    }
+
+    pub(crate) fn on_aux_key_down(&mut self, view_id: ViewId, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if !self.aux_view_accepts_input(view_id) {
             return false;
         }
-        let Some(view_id) = self.active_page_view() else {
+        if let Some(action) = action_for_key(self, ev) {
+            let _ = run_action(self, &action, Some(ev), tx);
+            return true;
+        }
+        if self.dispatch_extension_shortcut(ev, tx) {
+            return true;
+        }
+        if let Some(command) = input_map::clipboard_command(ev) {
+            match command {
+                'c' => self.request_view_copy(view_id),
+                'x' => self.request_view_cut(view_id),
+                'v' => self.request_view_paste(view_id, tx),
+                _ => {}
+            }
+            return true;
+        }
+        if matches!(ev.key, Key::Dead(_)) {
+            return true;
+        }
+        let repeat = tx.key_repeat();
+        let alt_graph = tx.key_modifier_state().alt_graph();
+        let Some(input) = input_map::key_input(ev, true, repeat, tx.key_base(), alt_graph) else {
+            return true;
+        };
+        if !repeat {
+            self.held_page_keys.push(HeldPageKey {
+                view_id,
+                key: ev.key.clone(),
+                physical: tx.physical_key(),
+                input: input.clone(),
+            });
+        }
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::KeyInput {
+            request_id,
+            view_id,
+            event: input,
+        });
+        true
+    }
+
+    pub(crate) fn on_aux_key_up(&mut self, view_id: ViewId, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        let alt_graph = tx.key_modifier_state().alt_graph();
+        let physical = tx.physical_key();
+        let Some(up) = input_map::key_input(ev, false, false, tx.key_base(), alt_graph) else {
+            return false;
+        };
+        let Some(pos) = self.held_page_keys.iter().rposition(|held| {
+            held.view_id == view_id
+                && (held.key == ev.key
+                    || (physical.is_some() && held.physical == physical)
+                    || (held.input.key_code != 0
+                        && held.input.key_code == up.key_code
+                        && (held.input.code_point == up.code_point
+                            || held.input.code_point == 0
+                            || up.code_point == 0)))
+        }) else {
+            return false;
+        };
+        let held = self.held_page_keys.remove(pos);
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::KeyInput {
+            request_id,
+            view_id,
+            event: KeyInput {
+                event_type: KeyEventType::Up,
+                modifiers: up.modifiers,
+                repeat: false,
+                should_insert_text: false,
+                ..held.input
+            },
+        });
+        true
+    }
+
+    pub(crate) fn request_view_copy(&mut self, view_id: ViewId) {
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::CopySelection {
+            request_id,
+            view_id,
+        });
+    }
+
+    pub(crate) fn request_view_cut(&mut self, view_id: ViewId) {
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::CutSelection {
+            request_id,
+            view_id,
+        });
+    }
+
+    pub(crate) fn request_view_paste(&mut self, view_id: ViewId, tx: &mut Tx) {
+        tx.read_clipboard(
+            move |s: &mut State, content: &rune::ClipboardContent, _tx: &mut Tx| {
+                if !s.aux_view_accepts_input(view_id) {
+                    return;
+                }
+                let text = content.text().to_string();
+                let set_request = s.next_request();
+                s.send_untracked(EngineCommand::SetClipboardText {
+                    request_id: set_request,
+                    text,
+                });
+                let paste_request = s.next_request();
+                s.send_untracked(EngineCommand::PasteFromClipboard {
+                    request_id: paste_request,
+                    view_id,
+                });
+            },
+        );
+    }
+
+    pub(crate) fn on_app_ime(&mut self, ime: &Ime, _tx: &mut Tx) -> bool {
+        let target = if self.page_focused {
+            self.active_page_view()
+        } else {
+            self.focused_key
+                .as_deref()
+                .and_then(|key| self.extensions.aux_surface_view_for_key(key))
+                .filter(|view_id| self.aux_view_accepts_input(*view_id))
+        };
+        let Some(view_id) = target else {
             return false;
         };
         let event = match ime {
