@@ -2937,6 +2937,7 @@ fn test_drop_on_engine_thread() -> Result<(), String> {
             profile_directory: None,
             mode: RealEngineMode::SmokeTest,
             private_profile: false,
+            ..Default::default()
         })
         .map_err(|error| format!("drop-probe engine create failed: {error}"))?,
     );
@@ -3043,6 +3044,7 @@ fn run_private_history_check(profile: &str) -> Result<(), String> {
         profile_directory: Some(profile.clone()),
         mode: RealEngineMode::Normal,
         private_profile: true,
+        ..Default::default()
     })
     .map_err(|error| format!("private history engine create failed: {error}"))?;
     let mut saw_reply = false;
@@ -3108,12 +3110,14 @@ fn main() {
             profile_directory: None,
             mode: RealEngineMode::SmokeTest,
             private_profile: false,
+            ..Default::default()
         },
         [flag, profile] if flag == "--normal" => RealEngineOptions {
             sdk_directory: None,
             profile_directory: Some(profile.into()),
             mode: RealEngineMode::Normal,
             private_profile: false,
+            ..Default::default()
         },
         [flag, profile] if flag == "--private-history" => {
             match run_private_history_check(profile) {

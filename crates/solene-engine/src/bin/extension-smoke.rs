@@ -22,6 +22,7 @@ fn make_engine(profile: &Path, private: bool) -> Result<RealEngine, String> {
         profile_directory: Some(profile.to_path_buf()),
         mode: RealEngineMode::Normal,
         private_profile: private,
+        ..Default::default()
     };
     RealEngine::with_options(options).map_err(|error| format!("engine create failed: {error}"))
 }

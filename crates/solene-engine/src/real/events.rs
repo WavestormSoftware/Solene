@@ -1,5 +1,4 @@
 //! Bridge event decoding, callback containment and CPU frame buffer pooling.
-#![allow(dead_code)]
 use super::ffi::*;
 use crate::{
     AuthenticationRequest, AutocompleteEntry, AutocompleteSource, ContextMenuKind,
@@ -184,6 +183,10 @@ pub(super) unsafe fn convert_event(
                     let dmabuf = payload.frame.dmabuf;
                     if dmabuf.width == 0
                         || dmabuf.height == 0
+                        || dmabuf.painted_width == 0
+                        || dmabuf.painted_height == 0
+                        || dmabuf.painted_width > dmabuf.width
+                        || dmabuf.painted_height > dmabuf.height
                         || dmabuf.object_count == 0
                         || dmabuf.object_count > 4
                         || dmabuf.plane_count == 0
@@ -227,6 +230,8 @@ pub(super) unsafe fn convert_event(
                         frame: FrameData::DmaBuf(DmaBufFrame {
                             width: dmabuf.width,
                             height: dmabuf.height,
+                            painted_width: dmabuf.painted_width,
+                            painted_height: dmabuf.painted_height,
                             drm_format: dmabuf.drm_format,
                             modifier: dmabuf.modifier,
                             objects,
@@ -409,6 +414,7 @@ pub(super) unsafe fn convert_event(
                     image_can_be_copied: payload.image_can_be_copied != 0,
                     image_mime_type: opt(payload.image_mime_type),
                     has_media: payload.has_media != 0,
+                    extension_menus_json: opt(payload.extension_menus_json),
                 }))
             }
             SOLENE_EVENT_PERMISSION_REQUESTED => {

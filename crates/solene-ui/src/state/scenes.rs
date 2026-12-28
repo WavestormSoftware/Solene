@@ -1,4 +1,3 @@
-#![allow(unused_imports)]
 //! Headless snapshot scenes.
 
 use super::*;
@@ -714,6 +713,7 @@ pub(crate) fn scene_context_menu(state: &mut State) {
         image_can_be_copied: false,
         image_mime_type: None,
         has_media: false,
+        extension_menus_json: None,
     });
 }
 

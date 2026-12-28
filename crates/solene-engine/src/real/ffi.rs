@@ -1,5 +1,4 @@
 //! C ABI types, constants and small conversion helpers for the bridge.
-#![allow(dead_code)]
 use crate::{
     CursorShape, DialogKind, EngineError, InputMode, MouseButton, MouseEventType, PixelFormat,
     PointerType, ScrollGesturePhase, WheelPrecision,
@@ -8,7 +7,7 @@ use solene_core::{RequestId, ViewId};
 use std::ffi::{c_char, c_void};
 use std::ptr;
 
-pub(super) const BRIDGE_API_VERSION: u32 = 6;
+pub(super) const BRIDGE_API_VERSION: u32 = 8;
 
 pub(super) const SOLENE_BRIDGE_FLAG_PRIVATE_PROFILE: u32 = 1;
 
@@ -88,6 +87,11 @@ pub(super) struct SoleneBridgeOptions {
     pub(super) profile_directory: SoleneStr,
     pub(super) mode: i32,
     pub(super) reserved: i32,
+    pub(super) presentation_gpu_enabled: u32,
+    pub(super) presentation_render_node_major: u32,
+    pub(super) presentation_render_node_minor: u32,
+    pub(super) presentation_modifier_count: u32,
+    pub(super) presentation_modifiers: *const u64,
 }
 
 #[repr(C)]
@@ -169,6 +173,8 @@ pub(super) struct SoleneDmabufFrame {
     pub(super) planes: *const SoleneDmabufPlane,
     pub(super) plane_count: u32,
     pub(super) reserved: u32,
+    pub(super) painted_width: u32,
+    pub(super) painted_height: u32,
 }
 
 #[repr(C)]
@@ -339,6 +345,7 @@ pub(super) struct SoleneContextMenuRequestedEvent {
     pub(super) page_url: SoleneStr,
     pub(super) selected_text: SoleneStr,
     pub(super) image_mime_type: SoleneStr,
+    pub(super) extension_menus_json: SoleneStr,
 }
 
 #[repr(C)]
@@ -721,6 +728,13 @@ unsafe extern "C" {
         request_id: u64,
         view_id: u64,
         action: i32,
+    ) -> i32;
+    pub(super) fn solene_bridge_extension_context_menu_click(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+        item_id: u64,
+        modifiers: u32,
     ) -> i32;
     pub(super) fn solene_bridge_download_url(
         bridge: *mut SoleneBridge,

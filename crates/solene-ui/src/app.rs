@@ -64,7 +64,9 @@ fn create_private_directory(path: &std::path::Path) -> std::io::Result<()> {
     }
 }
 
-fn create_private_data_dir() -> std::io::Result<std::path::PathBuf> {
+const PRIVATE_LIVE_LOCK_FILE: &str = ".solene-live.lock";
+
+fn create_private_data_dir() -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
     let base_nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
@@ -76,7 +78,19 @@ fn create_private_data_dir() -> std::io::Result<std::path::PathBuf> {
             base_nanos.wrapping_add(attempt)
         ));
         match create_private_directory(&path) {
-            Ok(()) => return Ok(path),
+            Ok(()) => {
+                let lock = std::fs::OpenOptions::new()
+                    .create(true)
+                    .truncate(false)
+                    .read(true)
+                    .write(true)
+                    .open(path.join(PRIVATE_LIVE_LOCK_FILE))?;
+                if lock.try_lock().is_err() {
+                    let _ = std::fs::remove_dir_all(&path);
+                    continue;
+                }
+                return Ok((path, lock));
+            }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         }
@@ -119,16 +133,16 @@ fn build_app(state: State, initial_scheme: ColorScheme) -> App<State> {
 pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, options: RunOptions) {
     // A private window keeps its session, bookmarks and downloads off the
     // normal data folder. The ephemeral folder is removed when the window exits.
-    let ephemeral_data_dir = if options.private_window {
+    let (ephemeral_data_dir, _ephemeral_data_lock) = if options.private_window {
         match create_private_data_dir() {
-            Ok(path) => Some(path),
+            Ok((path, lock)) => (Some(path), Some(lock)),
             Err(error) => {
                 eprintln!("solene: failed to create a temporary private data directory: {error}");
-                None
+                (None, None)
             }
         }
     } else {
-        None
+        (None, None)
     };
     let data_dir = if options.private_window {
         // Never fall back to the persistent data directory for a private window.
@@ -136,7 +150,7 @@ pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, opti
     } else {
         Some(solene_core::default_data_dir())
     };
-    let mut state = State::new_with_data_dir(engine, config_store, data_dir);
+    let mut state = State::new_for_app(engine, config_store, data_dir);
     if let Some(theme) = options
         .theme
         .as_deref()
@@ -148,7 +162,7 @@ pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, opti
         state.set_private_window(true);
     }
     if let Some(url) = options.initial_url.as_deref() {
-        state.navigate_active(url);
+        state.set_pending_initial_url(url.to_string());
     }
     let initial_scheme = desired_color_scheme(&state.config);
     if options.private_window {
@@ -158,6 +172,7 @@ pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, opti
     }
     build_app(state, initial_scheme).run();
     if let Some(path) = ephemeral_data_dir {
+        drop(_ephemeral_data_lock);
         let _ = std::fs::remove_dir_all(path);
     }
 }
@@ -204,6 +219,22 @@ mod tests {
 
     #[test]
     fn private_window_uses_private_title_and_marks_tabs() {
+        {
+            let normal = State::for_test(Box::new(ShutdownEngine {
+                shutdowns: Arc::new(AtomicUsize::new(0)),
+            }));
+            let app = build_app(normal, rune::ColorScheme::Light);
+            let mut rt = app.headless_runtime((1280.0, 800.0), rune::Env::new(true, 1.0));
+            rt.frame(0.0);
+            let tree = rt.accessibility_tree();
+            assert!(
+                !tree
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.author_id() == Some("tb-private-badge")),
+                "normal window must not show private toolbar badge"
+            );
+        }
         let state = State::for_test(Box::new(ShutdownEngine {
             shutdowns: Arc::new(AtomicUsize::new(0)),
         }));
@@ -214,8 +245,15 @@ mod tests {
             let mut rt = app.headless_runtime((1280.0, 800.0), rune::Env::new(true, 1.0));
             rt.frame(0.0);
             assert_eq!(rt.window_title(), Some("Solene — Private"));
+            let tree = rt.accessibility_tree();
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, node)| node.author_id() == Some("tb-private-badge")),
+                "private window must render the private toolbar badge"
+            );
         }
-        let dir = create_private_data_dir().expect("private data dir");
+        let (dir, lock) = create_private_data_dir().expect("private data dir");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -223,6 +261,7 @@ mod tests {
             assert_eq!(mode & 0o777, 0o700, "private data dir must be 0700");
         }
         std::fs::write(dir.join("items.toml"), "test").unwrap();
+        drop(lock);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!dir.exists());
     }

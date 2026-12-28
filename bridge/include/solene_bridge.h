@@ -64,7 +64,7 @@
 extern "C" {
 #endif
 
-#define SOLENE_BRIDGE_API_VERSION 6u
+#define SOLENE_BRIDGE_API_VERSION 8u
 
 /* Opaque engine handle. */
 typedef struct solene_bridge solene_bridge;
@@ -139,12 +139,22 @@ typedef struct solene_bridge_options {
     int32_t mode;
     /* Must be 0. */
     int32_t reserved;
+    /*
+     * Optional initial GPU presentation configuration supplied before
+     * WebView::Application launches helper processes so the GPU helper receives
+     * the exact render node and DRM format modifiers at startup without racing.
+     */
+    uint32_t presentation_gpu_enabled;
+    uint32_t presentation_render_node_major;
+    uint32_t presentation_render_node_minor;
+    uint32_t presentation_modifier_count;
+    const uint64_t* presentation_modifiers;
 } solene_bridge_options;
 
 #define SOLENE_BRIDGE_OPTIONS_INIT                                                       \
     {                                                                                    \
         SOLENE_BRIDGE_API_VERSION, 0u, { NULL, 0u }, { NULL, 0u },                        \
-            SOLENE_BRIDGE_MODE_NORMAL, 0                                                   \
+            SOLENE_BRIDGE_MODE_NORMAL, 0, 0u, 0u, 0u, 0u, NULL                           \
     }
 
 /* Event type tags for solene_event.type. */
@@ -516,6 +526,7 @@ typedef struct solene_dmabuf_plane {
  * never DRM_FORMAT_MOD_INVALID.
  */
 typedef struct solene_dmabuf_frame {
+    /* Full allocated buffer dimensions (used for Vulkan DRM modifier import). */
     uint32_t width;
     uint32_t height;
     uint32_t drm_format;
@@ -525,6 +536,9 @@ typedef struct solene_dmabuf_frame {
     const solene_dmabuf_plane* planes;
     uint32_t plane_count;
     uint32_t reserved;
+    /* Painted viewport region inside [0..width, 0..height] for clean-aperture crop. */
+    uint32_t painted_width;
+    uint32_t painted_height;
 } solene_dmabuf_frame;
 
 typedef struct solene_frame_ready_event {
@@ -624,6 +638,7 @@ typedef struct solene_context_menu_requested_event {
     solene_str page_url;
     solene_str selected_text;
     solene_str image_mime_type;
+    solene_str extension_menus_json;
 } solene_context_menu_requested_event;
 
 typedef struct solene_permission_requested_event {
@@ -966,6 +981,11 @@ solene_status solene_bridge_zoom_reset(solene_bridge* bridge,
 /* Perform an action chosen from the last context menu of a view. */
 solene_status solene_bridge_context_menu_action(solene_bridge* bridge,
     solene_request_id request_id, solene_view_id view_id, int32_t action);
+
+/* Click an extension-supplied item from the last context menu on `view_id`. */
+solene_status solene_bridge_extension_context_menu_click(solene_bridge* bridge,
+    solene_request_id request_id, solene_view_id view_id, uint64_t item_id,
+    uint32_t modifiers);
 
 /* Ask the engine to download a URL, optionally asking the host for a path. */
 solene_status solene_bridge_download_url(solene_bridge* bridge,

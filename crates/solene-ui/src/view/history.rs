@@ -1,16 +1,12 @@
 //! History and bookmarks pages. Owned by the session/history/bookmarks builder.
 
-#![allow(unused_imports)]
-use rune::{Align, Color, El, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row, text, text_input};
+use rune::{Align, Color, El, Key, KeyEvent, ScrollSpec, Tx, col, row, text, text_input};
 use solene_core::{Bookmark, Density, TabState};
 use solene_engine::HistoryEntry;
 
-use crate::icons::SEARCH;
 use crate::state::{State, host_of_url};
 use crate::theme::ThemeTokens;
-use crate::view::widgets::{
-    focus_border, input_font, primary_button, radius_for, ui_font, ui_label, ui_text,
-};
+use crate::view::widgets::{focus_border, input_font, primary_button, ui_font, ui_label, ui_text};
 
 fn page_padding(density: Density, spacing: f32) -> f32 {
     (match density {
@@ -568,7 +564,7 @@ mod tests {
     use super::*;
     use crate::state::State;
     use rune::{Env, Runtime};
-    use solene_core::{ConfigStore, LoadState};
+    use solene_core::ConfigStore;
     use solene_engine::{
         Engine, EngineCapabilities, EngineCommand, EngineError, EngineEvent, WakeCallback,
     };

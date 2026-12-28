@@ -1,6 +1,11 @@
 // Find in page, zoom and context menu actions. Owned by the find/zoom/menu builder.
 #include "bridge_internal.h"
 
+#include <AK/JsonArray.h>
+#include <AK/JsonObject.h>
+#include <LibWebCommon/UIEvents/KeyCode.h>
+#include <LibWebView/ExtensionMenus.h>
+
 #include <AK/StringUtils.h>
 
 #include <limits>
@@ -168,6 +173,32 @@ void BridgeEngine::handle_context_menu_action(Command const& command)
     emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
 }
 
+void BridgeEngine::handle_extension_context_menu_click(Command const& command)
+{
+    auto* view = m_views.contains(command.view_id) ? m_views.at(command.view_id).get() : nullptr;
+    if (!view) {
+        emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
+        return;
+    }
+    if (!modifiers_are_valid(command.modifiers) || command.menu_item_id == 0) {
+        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid extension menu click"sv);
+        return;
+    }
+    uint32_t key_modifiers = 0;
+    if (command.modifiers & SOLENE_MOD_ALT)
+        key_modifiers |= static_cast<uint32_t>(Web::UIEvents::Mod_Alt);
+    if (command.modifiers & SOLENE_MOD_CTRL)
+        key_modifiers |= static_cast<uint32_t>(Web::UIEvents::Mod_Ctrl);
+    if (command.modifiers & SOLENE_MOD_SHIFT)
+        key_modifiers |= static_cast<uint32_t>(Web::UIEvents::Mod_Shift);
+    if (command.modifiers & SOLENE_MOD_SUPER)
+        key_modifiers |= static_cast<uint32_t>(Web::UIEvents::Mod_Super);
+    if (command.modifiers & SOLENE_MOD_KEYPAD)
+        key_modifiers |= static_cast<uint32_t>(Web::UIEvents::Mod_Keypad);
+    WebView::ExtensionMenus::click(*view, command.menu_item_id, key_modifiers);
+    emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
+}
+
 void BridgeEngine::emit_context_menu_requested(solene_view_id view_id, WebView::ContextMenuRequest const& request)
 {
     ByteString link_url;
@@ -188,6 +219,30 @@ void BridgeEngine::emit_context_menu_requested(solene_view_id view_id, WebView::
     if (request.image_mime_type.has_value())
         image_mime_type = request.image_mime_type->to_byte_string();
 
+    ByteString extension_menus_json;
+    if (!request.extension_menus.is_empty()) {
+        JsonArray menus_array;
+        for (auto const& menu : request.extension_menus) {
+            JsonObject menu_obj;
+            menu_obj.set("extension_id"sv, menu.extension_id);
+            menu_obj.set("extension_name"sv, menu.extension_name);
+            JsonArray items_array;
+            for (auto const& item : menu.items) {
+                JsonObject item_obj;
+                item_obj.set("id"sv, item.id);
+                item_obj.set("parent_id"sv, item.parent_id.has_value() ? JsonValue { *item.parent_id } : JsonValue {});
+                item_obj.set("type"sv, item.type);
+                item_obj.set("title"sv, item.title);
+                item_obj.set("enabled"sv, item.enabled);
+                item_obj.set("checked"sv, item.checked);
+                items_array.must_append(move(item_obj));
+            }
+            menu_obj.set("items"sv, move(items_array));
+            menus_array.must_append(move(menu_obj));
+        }
+        extension_menus_json = JsonValue { move(menus_array) }.serialized().to_byte_string();
+    }
+
     solene_event event {};
     event.type = SOLENE_EVENT_CONTEXT_MENU_REQUESTED;
     auto& payload = event.u.context_menu_requested;
@@ -202,6 +257,7 @@ void BridgeEngine::emit_context_menu_requested(solene_view_id view_id, WebView::
     payload.page_url = to_c_str(page_url.view());
     payload.selected_text = to_c_str(selected_text.view());
     payload.image_mime_type = to_c_str(image_mime_type.view());
+    payload.extension_menus_json = to_c_str(extension_menus_json.view());
     emit(event);
 }
 

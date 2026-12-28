@@ -30,6 +30,7 @@
 #include <LibWebView/ExtensionPopup.h>
 #include <LibWebView/ExtensionRegistry.h>
 #include <LibWebView/ExtensionSidebar.h>
+#include <LibWebView/ExtensionToolbarIcons.h>
 #include <LibWebView/ExtensionTabs.h>
 #include <LibWebView/FileDownloader.h>
 #include <LibWebView/HistoryStore.h>
@@ -138,6 +139,7 @@ enum class CommandKind {
     ZoomOut,
     ZoomReset,
     ContextMenuAction,
+    ExtensionContextMenuClick,
     DownloadUrl,
     AnswerPermission,
     AnswerAuthentication,
@@ -187,6 +189,7 @@ struct Command {
     uint64_t prompt_id { 0 };
     uint64_t window_request_id { 0 };
     uint64_t window_key { 0 };
+    uint64_t menu_item_id { 0 };
     int32_t has_window_key { 0 };
     uint32_t offset { 0 };
     uint32_t limit { 0 };
@@ -306,6 +309,7 @@ private:
     bool m_visible { true };
     bool m_waiting_for_initial_about_blank { false };
     bool m_initial_load_started { false };
+    bool m_suppress_bootstrap_frames { false };
     bool m_history_initialized { false };
     bool m_can_go_back { false };
     bool m_can_go_forward { false };
@@ -472,6 +476,7 @@ public:
     void handle_zoom_out(Command const& command);
     void handle_zoom_reset(Command const& command);
     void handle_context_menu_action(Command const& command);
+    void handle_extension_context_menu_click(Command const& command);
     void emit_context_menu_requested(solene_view_id view_id, WebView::ContextMenuRequest const& request);
     // WebExtensions (extensions.cpp).
     void initialize_extensions();
@@ -518,6 +523,7 @@ public:
     void handle_set_view_cpu_frames(Command const& command);
     void emit_frame_ready_dmabuf(solene_view_id view_id, Gfx::LinuxDmaBufHandle const& dmabuf, Gfx::IntSize frame_size, Optional<i32> bitmap_id);
     void defer_or_release_backing_store(BridgeView& view, i32 bitmap_id);
+    void clear_view_frame_accounting(solene_view_id view_id);
 
     String create_popup_view(BridgeView& opener, WebView::CanonicalTraversable& traversable,
         bool activate_tab, bool is_popup);
@@ -636,6 +642,7 @@ private:
     std::unordered_map<solene_view_id, solene_view_id> m_popup_by_owner;
     std::unordered_map<solene_view_id, ExtensionSidebarRecord> m_extension_sidebars;
     Vector<String> m_reserved_browser_shortcuts;
+    OwnPtr<WebView::ExtensionToolbarIcons> m_extension_toolbar_icons;
     bool m_extensions_initialized { false };
 };
 

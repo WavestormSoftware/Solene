@@ -1,4 +1,3 @@
-#![allow(unused_imports)]
 //! Config reload, colour scheme and theme selection.
 
 use super::*;
@@ -124,12 +123,27 @@ impl State {
                 true
             }
             ReloadResult::Failed(error) => {
-                let mut changed = if self.config_error.as_ref() == Some(&error) {
-                    false
-                } else {
+                let mut changed = false;
+                if self.config != *self.config_store.config() {
+                    let was_frameless = self.config.layout.frameless;
+                    self.config = self.config_store.config().clone();
+                    self.sidebar_width_override = None;
+                    if was_frameless != self.config.layout.frameless {
+                        self.frameless_revealed = !self.config.layout.frameless;
+                        self.frameless_hide_at = None;
+                    }
+                    if !self.address_focused && !self.suggestions_open {
+                        self.last_address_sig = None;
+                        self.refresh_address_if_idle();
+                    }
+                    let _ = self.sync_search_engine();
+                    let _ = self.refresh_custom_themes();
+                    changed = true;
+                }
+                if self.config_error.as_ref() != Some(&error) {
                     self.config_error = Some(error);
-                    true
-                };
+                    changed = true;
+                }
                 changed |= self.refresh_theme();
                 changed
             }

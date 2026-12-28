@@ -2,7 +2,6 @@
 //! shortcuts and about information. Every edit saves to `solene.toml` through
 //! `ConfigStore::save_config`, which keeps comments and reports errors inline.
 
-#![allow(unused_imports)]
 use rune::{Color, El, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row, text, text_input};
 use solene_core::actions::ACTIONS;
 use solene_core::{
@@ -10,16 +9,14 @@ use solene_core::{
     action_label,
 };
 
-use crate::icons::{REFRESH_CW, TRIANGLE_ALERT};
+use crate::icons::TRIANGLE_ALERT;
 use crate::state::{
     BUILTIN_THEMES, LayoutPreset, SEARCH_ENGINES, State, TOOLBAR_ITEMS, ToolbarSide,
     effective_bindings, format_chord, search_engine_label, toolbar_available_items,
     toolbar_item_label,
 };
 use crate::theme::{ACCENTS, ThemeTokens};
-use crate::view::widgets::{
-    focus_border, input_font, primary_button, radius_for, sp, ui_font, ui_label, ui_text,
-};
+use crate::view::widgets::{focus_border, input_font, radius_for, sp, ui_font, ui_label, ui_text};
 
 fn page_padding(density: Density, spacing: f32) -> f32 {
     (match density {
@@ -175,6 +172,18 @@ fn choice_option(
         .focusable(true)
         .press_on_return()
         .on_press(move |s: &mut State, tx: &mut Tx| on_press(s, tx));
+    if selected && t.gradient_start != t.gradient_end {
+        let alpha = if t.dark { 0.24 } else { 0.16 };
+        option = option
+            .linear_gradient(
+                std::f32::consts::FRAC_PI_2,
+                [
+                    (0.0, t.gradient_start.alpha(alpha)),
+                    (1.0, t.gradient_end.alpha(alpha)),
+                ],
+            )
+            .border(1.0, t.accent.alpha(0.4));
+    }
     if let Some(description) = description {
         option = option.description(description);
     }
@@ -495,10 +504,12 @@ fn appearance_section(s: &State, t: &ThemeTokens) -> El {
             )
             .children(theme_options)
             .child(
-                ui_text(theme_dir_text, t, 11.0, 400.0, t.text_muted)
+                text(theme_dir_text)
+                    .font(ui_font(t, 11.0, 400.0))
+                    .color(t.text_muted)
                     .key("settings-themes-dir")
-                    .truncate()
-                    .a11y_hidden(),
+                    .role("note")
+                    .truncate(),
             ),
     );
 
@@ -1469,9 +1480,9 @@ pub(crate) fn settings_page(s: &State, t: &ThemeTokens, _tab: &TabState) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{State, next_test_id};
-    use rune::{Env, Mods, Runtime};
-    use solene_core::{Config, ConfigStore};
+    use crate::state::State;
+    use rune::{Env, Runtime};
+    use solene_core::ConfigStore;
     use solene_engine::{
         Engine, EngineCapabilities, EngineCommand, EngineError, EngineEvent, WakeCallback,
     };
@@ -2040,5 +2051,37 @@ window_bg = "#654321"
         );
         let error = rt.state.settings.error.clone().expect("save error");
         assert!(error.contains("line 2"), "{error}");
+    }
+
+    #[test]
+    fn wavestorm_keeps_themes_folder_path_case_verbatim() {
+        let dir = TempDir::new("wavestorm-path-case");
+        let path = dir.config_path();
+        std::fs::write(&path, "[appearance]\ntheme = \"wavestorm\"\n").unwrap();
+        let mut state = State::new(Box::new(FakeEngine), ConfigStore::new(path));
+        state.open_settings_page();
+        let tokens = state.tokens(false);
+        assert!(tokens.uppercase_mono, "wavestorm uses uppercase labels");
+        let expected_path = state.config_store.themes_dir().display().to_string();
+        assert!(
+            expected_path.chars().any(|c| c.is_ascii_lowercase()),
+            "temp themes path must contain lowercase chars: {expected_path}"
+        );
+        let mut rt = runtime(state);
+        rt.frame(0.0);
+        let tree = rt.accessibility_tree();
+        let dir_label = tree
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.author_id() == Some("settings-themes-dir"))
+                    .then(|| node.label().map(str::to_string))
+                    .flatten()
+            })
+            .expect("settings-themes-dir text node");
+        assert!(
+            dir_label.contains(&expected_path),
+            "settings-themes-dir must keep exact filesystem path case under Wavestorm, got: {dir_label}"
+        );
     }
 }

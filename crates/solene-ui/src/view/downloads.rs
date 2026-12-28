@@ -1,9 +1,8 @@
 //! Downloads page. Owned by the downloads/prompts builder.
 
-#![allow(unused_imports)]
 use std::path::Path;
 
-use rune::{Color, El, ScrollSpec, Tx, col, el, row};
+use rune::{El, ScrollSpec, Tx, col, el, row};
 use solene_core::TabState;
 use solene_engine::{DownloadAction, DownloadEntry, DownloadStatus};
 

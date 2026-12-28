@@ -1,12 +1,11 @@
 //! Downloads page and state. Owned by the phase 3 downloads/prompts builder.
 
-#![allow(unused_imports)]
 use super::*;
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use solene_core::{DownloadPathId, TabState};
-use solene_engine::{DownloadAction, DownloadChange, DownloadEntry, DownloadStatus, EngineCommand};
+use solene_engine::{DownloadAction, DownloadChange, DownloadEntry, EngineCommand};
 
 #[derive(Default)]
 pub(crate) struct DownloadsState {
@@ -75,7 +74,18 @@ impl State {
     }
 
     pub(crate) fn open_download(&mut self, destination: &str) {
-        self.open_download_location(Path::new(destination));
+        self.downloads.open_error = None;
+        let path = Path::new(destination);
+        if path.as_os_str().is_empty()
+            || !path.is_absolute()
+            || path.to_str().is_none_or(str::is_empty)
+        {
+            self.downloads.open_error =
+                Some("This download has no local path to open.".to_string());
+            return;
+        }
+        let assessment = assess_download_open_risk(path);
+        self.show_open_download_prompt(destination.to_string(), assessment);
     }
 
     pub(crate) fn show_download_in_folder(&mut self, destination: &str) {
@@ -84,10 +94,15 @@ impl State {
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or(path);
+        if !folder.is_dir() {
+            self.downloads.open_error =
+                Some("This download folder does not exist on disk.".to_string());
+            return;
+        }
         self.open_download_location(folder);
     }
 
-    fn open_download_location(&mut self, path: &Path) {
+    pub(crate) fn open_download_location(&mut self, path: &Path) {
         self.downloads.open_error = None;
         if path.as_os_str().is_empty()
             || !path.is_absolute()
@@ -113,6 +128,210 @@ impl State {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DownloadRiskAssessment {
+    pub(crate) high_risk: bool,
+    pub(crate) display_name: String,
+    pub(crate) reasons: Vec<String>,
+}
+
+const EXECUTABLE_OR_LAUNCHER_EXTS: &[&str] = &[
+    "desktop",
+    "directory",
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "csh",
+    "ksh",
+    "py",
+    "pyw",
+    "pl",
+    "rb",
+    "js",
+    "mjs",
+    "cjs",
+    "ts",
+    "php",
+    "lua",
+    "jar",
+    "appimage",
+    "run",
+    "bin",
+    "elf",
+    "out",
+    "command",
+    "exe",
+    "msi",
+    "bat",
+    "cmd",
+    "ps1",
+    "vbs",
+    "hta",
+    "scr",
+    "pif",
+    "com",
+    "lnk",
+    "url",
+    "reg",
+    "iso",
+    "img",
+    "dmg",
+    "pkg",
+    "deb",
+    "rpm",
+    "flatpakref",
+];
+
+const DOCUMENT_OR_MEDIA_EXTS: &[&str] = &[
+    "pdf", "txt", "doc", "docx", "odt", "rtf", "csv", "xls", "xlsx", "ppt", "pptx", "png", "jpg",
+    "jpeg", "gif", "webp", "svg", "mp3", "mp4", "mkv", "wav", "zip",
+];
+
+fn has_bidi_or_control(name: &str) -> bool {
+    name.chars().any(|ch| {
+        ch.is_control()
+            || matches!(
+                ch,
+                '\u{061C}'
+                    | '\u{200E}'
+                    | '\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+            )
+    })
+}
+
+fn sanitize_filename_for_display(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .filter(|&ch| {
+            !ch.is_control()
+                && !matches!(
+                    ch,
+                    '\u{061C}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2066}'..='\u{2069}'
+                        | '\u{FEFF}'
+                )
+        })
+        .collect();
+    if cleaned.trim().is_empty() {
+        "Unnamed file".to_string()
+    } else {
+        cleaned
+    }
+}
+
+pub(crate) fn assess_download_open_risk(path: &Path) -> DownloadRiskAssessment {
+    use std::io::Read;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
+    let raw_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let display_name = sanitize_filename_for_display(raw_name);
+    let mut reasons = Vec::new();
+
+    if has_bidi_or_control(raw_name) {
+        reasons.push(
+            "Filename contains hidden bidirectional or control characters that can disguise its real type."
+                .to_string(),
+        );
+    }
+
+    let trimmed_name = raw_name.trim_end_matches([' ', '.']);
+    let parts: Vec<&str> = trimmed_name
+        .split('.')
+        .filter(|part| !part.is_empty())
+        .collect();
+    let final_ext = if parts.len() >= 2 {
+        Some(parts[parts.len() - 1].to_ascii_lowercase())
+    } else {
+        None
+    };
+    let prev_ext = if parts.len() >= 3 {
+        Some(parts[parts.len() - 2].trim().to_ascii_lowercase())
+    } else {
+        None
+    };
+
+    let ext_is_executable = final_ext
+        .as_deref()
+        .is_some_and(|ext| EXECUTABLE_OR_LAUNCHER_EXTS.contains(&ext));
+
+    if let Some(ext) = final_ext.as_deref() {
+        if ext == "desktop" || ext == "directory" {
+            reasons.push(
+                "Desktop launcher (.desktop) files can execute arbitrary commands when opened."
+                    .to_string(),
+            );
+        } else if ext_is_executable {
+            reasons.push(format!(
+                "Files ending in .{ext} are programs, scripts, or packages that can run code."
+            ));
+        }
+    }
+
+    if ext_is_executable
+        && prev_ext
+            .as_deref()
+            .is_some_and(|ext| DOCUMENT_OR_MEDIA_EXTS.contains(&ext))
+    {
+        reasons.push(format!(
+            "Misleading double extension: looks like a .{} file but ends in .{}.",
+            prev_ext.as_deref().unwrap_or(""),
+            final_ext.as_deref().unwrap_or("")
+        ));
+    }
+
+    if raw_name.contains("     ") {
+        reasons.push(
+            "Filename contains long runs of spaces that can hide the real extension.".to_string(),
+        );
+    }
+
+    if let Ok(sym_meta) = std::fs::symlink_metadata(path) {
+        if sym_meta.file_type().is_symlink() {
+            reasons.push("This download is a symbolic link to another location.".to_string());
+        }
+        #[cfg(unix)]
+        if sym_meta.is_file() && (sym_meta.permissions().mode() & 0o111) != 0 {
+            reasons.push("This file has executable permissions set.".to_string());
+        }
+    }
+
+    if let Ok(file) = std::fs::File::open(path)
+        && file.metadata().is_ok_and(|meta| meta.is_file())
+    {
+        let mut header = Vec::with_capacity(512);
+        if file.take(512).read_to_end(&mut header).is_ok() {
+            if header.starts_with(b"\x7fELF") {
+                reasons.push("File contents are a Linux executable program (ELF).".to_string());
+            } else if header.starts_with(b"#!") {
+                reasons.push("File starts with a script interpreter header (#!).".to_string());
+            } else if header.starts_with(b"MZ") {
+                reasons.push("File contents look like an executable binary (MZ).".to_string());
+            } else if std::str::from_utf8(&header)
+                .is_ok_and(|text| text.contains("[Desktop Entry]"))
+            {
+                reasons
+                    .push("File contents contain a [Desktop Entry] launcher section.".to_string());
+            }
+        }
+    }
+
+    let high_risk = !reasons.is_empty();
+    DownloadRiskAssessment {
+        high_risk,
+        display_name,
+        reasons,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,7 +339,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use rune::{Env, Runtime};
-    use solene_core::{LoadState, RequestId, ViewId};
+
     use solene_engine::{
         DownloadChange, DownloadEntry, DownloadStatus, Engine, EngineCapabilities, EngineCommand,
         EngineError, EngineEvent, WakeCallback,
@@ -406,5 +625,69 @@ mod tests {
             node.label()
                 .is_some_and(|label| label.contains("Waiting to retry"))
         }));
+    }
+
+    #[test]
+    fn open_download_warns_before_spawning_and_flags_risky_or_misleading_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "solene-dl-risk-{}-{}",
+            std::process::id(),
+            super::next_test_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let desktop = dir.join("invoice.pdf.desktop");
+        std::fs::write(&desktop, "[Desktop Entry]\nType=Application\nExec=sh\n").unwrap();
+        let desktop_risk = assess_download_open_risk(&desktop);
+        assert!(desktop_risk.high_risk);
+        assert!(desktop_risk.reasons.iter().any(|r| r.contains(".desktop")));
+        assert!(
+            desktop_risk
+                .reasons
+                .iter()
+                .any(|r| r.contains("double extension"))
+        );
+
+        let disguised = dir.join("readme.txt");
+        std::fs::write(&disguised, "#!/bin/sh\necho hi\n").unwrap();
+        let disguised_risk = assess_download_open_risk(&disguised);
+        assert!(disguised_risk.high_risk);
+        assert!(disguised_risk.reasons.iter().any(|r| r.contains("#!")));
+
+        let elf = dir.join("photo.png");
+        std::fs::write(&elf, b"\x7fELF\x02\x01\x01\x00").unwrap();
+        let elf_risk = assess_download_open_risk(&elf);
+        assert!(elf_risk.high_risk);
+        assert!(elf_risk.reasons.iter().any(|r| r.contains("ELF")));
+
+        let bidi = dir.join("report_\u{202E}fdp.sh");
+        let bidi_risk = assess_download_open_risk(&bidi);
+        assert!(bidi_risk.high_risk);
+        assert!(
+            bidi_risk
+                .reasons
+                .iter()
+                .any(|r| r.contains("bidirectional"))
+        );
+        assert!(!bidi_risk.display_name.contains('\u{202E}'));
+
+        let plain = dir.join("notes.txt");
+        std::fs::write(&plain, "hello world").unwrap();
+        let plain_risk = assess_download_open_risk(&plain);
+        assert!(!plain_risk.high_risk);
+
+        // Clicking open_download MUST show a modal confirmation prompt (Cancel focused)
+        // instead of launching xdg-open directly.
+        let (mut state, _commands, _events) = test_state();
+        state.open_download(desktop.to_str().unwrap());
+        let prompt = state.current_prompt().expect("confirmation prompt");
+        assert!(prompt.modal);
+        assert_eq!(prompt.safe_label, "Cancel");
+        assert!(prompt.message.contains("Desktop launcher"));
+        let mut tx = rune::Tx::default();
+        state.cancel_current_prompt(&mut tx);
+        assert!(state.current_prompt().is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

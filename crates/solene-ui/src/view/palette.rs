@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 //! Command palette overlay: one search box over the shared action list.
 
 use rune::{Color, Cx, El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text_input};

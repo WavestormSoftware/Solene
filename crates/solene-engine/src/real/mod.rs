@@ -50,6 +50,12 @@ pub struct RealEngineOptions {
     pub mode: RealEngineMode,
     /// Private ephemeral profile: keep history/favicons in memory only.
     pub private_profile: bool,
+    /// Enable GPU dma-buf presentation from engine startup.
+    pub presentation_gpu_enabled: bool,
+    /// Optional Linux DRM render node `(major, minor)` used by the UI GPU.
+    pub presentation_render_node: Option<(u32, u32)>,
+    /// Supported DRM format modifiers for `DRM_FORMAT_ARGB8888`.
+    pub presentation_modifiers: Vec<u64>,
 }
 
 impl Default for RealEngineOptions {
@@ -59,6 +65,9 @@ impl Default for RealEngineOptions {
             profile_directory: None,
             mode: RealEngineMode::Normal,
             private_profile: false,
+            presentation_gpu_enabled: false,
+            presentation_render_node: None,
+            presentation_modifiers: Vec::new(),
         }
     }
 }
@@ -131,6 +140,18 @@ impl RealEngine {
             RealEngineMode::SmokeTest => SOLENE_BRIDGE_MODE_SMOKE_TEST,
         };
 
+        let (render_node_major, render_node_minor) =
+            options.presentation_render_node.unwrap_or((0, 0));
+        let presentation_modifier_count = u32::try_from(options.presentation_modifiers.len())
+            .map_err(|_| {
+                EngineError::Backend("too many presentation DRM format modifiers".to_string())
+            })?;
+        let presentation_modifiers_ptr = if options.presentation_modifiers.is_empty() {
+            ptr::null()
+        } else {
+            options.presentation_modifiers.as_ptr()
+        };
+
         let options_c = SoleneBridgeOptions {
             api_version: BRIDGE_API_VERSION,
             flags: if options.private_profile {
@@ -142,6 +163,11 @@ impl RealEngine {
             profile_directory: solene_str_from_str(profile_directory.as_deref()),
             mode,
             reserved: 0,
+            presentation_gpu_enabled: u32::from(options.presentation_gpu_enabled),
+            presentation_render_node_major: render_node_major,
+            presentation_render_node_minor: render_node_minor,
+            presentation_modifier_count,
+            presentation_modifiers: presentation_modifiers_ptr,
         };
 
         let state = Arc::new(CallbackState {

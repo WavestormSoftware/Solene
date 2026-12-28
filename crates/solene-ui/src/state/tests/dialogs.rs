@@ -1,4 +1,3 @@
-#![allow(unused_imports)]
 use super::*;
 
 #[test]
@@ -735,4 +734,102 @@ fn page_dialog_opening_under_a_modal_prompt_does_not_steal_focus() {
     let mut tx = Tx::default();
     state.dismiss_current_prompt(&mut tx);
     assert_eq!(state.pending_focus.as_deref(), Some("dialog-ok"));
+}
+
+#[test]
+fn popup_gesture_only_accepts_deliberate_activation_input_and_short_window() {
+    use crate::state::{is_popup_activation_button, is_popup_activation_key};
+    use solene_engine::MouseButton;
+
+    // Only primary and middle mouse buttons count; right-click and nav buttons do not.
+    assert!(is_popup_activation_button(MouseButton::Primary));
+    assert!(is_popup_activation_button(MouseButton::Middle));
+    assert!(!is_popup_activation_button(MouseButton::Secondary));
+    assert!(!is_popup_activation_button(MouseButton::Backward));
+    assert!(!is_popup_activation_button(MouseButton::Forward));
+    assert!(!is_popup_activation_button(MouseButton::None));
+
+    // Only non-repeat unmodified Enter, or Space outside text input, counts as activation.
+    let key = |k: Key, mods: Mods| KeyEvent { key: k, mods };
+    assert!(is_popup_activation_key(
+        &key(Key::Enter, Mods::NONE),
+        false,
+        false
+    ));
+    assert!(is_popup_activation_key(
+        &key(Key::Enter, Mods::NONE),
+        false,
+        true
+    ));
+    assert!(!is_popup_activation_key(
+        &key(Key::Enter, Mods::NONE),
+        true,
+        false
+    ));
+    assert!(!is_popup_activation_key(
+        &key(Key::Enter, Mods::CTRL),
+        false,
+        false
+    ));
+    assert!(is_popup_activation_key(
+        &key(Key::Text(" ".into()), Mods::NONE),
+        false,
+        false
+    ));
+    assert!(!is_popup_activation_key(
+        &key(Key::Text(" ".into()), Mods::NONE),
+        false,
+        true
+    ));
+    assert!(!is_popup_activation_key(
+        &key(Key::Escape, Mods::NONE),
+        false,
+        false
+    ));
+    assert!(!is_popup_activation_key(
+        &key(Key::Tab, Mods::NONE),
+        false,
+        false
+    ));
+    assert!(!is_popup_activation_key(
+        &key(Key::Down, Mods::NONE),
+        false,
+        false
+    ));
+    assert!(!is_popup_activation_key(
+        &key(Key::Text("a".into()), Mods::NONE),
+        false,
+        false
+    ));
+
+    // Gestures older than 1.5s do not authorize a popup.
+    let (mut state, commands, events) = state_with_active_view(ViewId::new(3), true);
+    let tab_id = state.browser.active_tab_id().unwrap();
+    if let Some(stale) = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(2)) {
+        state.user_action_at.insert(tab_id, stale);
+        queue(
+            &events,
+            EngineEvent::PopupRequested {
+                popup_id: RequestId::new(91),
+                opener: Some(ViewId::new(3)),
+                url: "https://example.com/late-pop".to_string(),
+                activate: true,
+                is_popup: true,
+            },
+        );
+        assert!(state.drain_engine());
+        assert!(matches!(
+            take_commands(&commands).as_slice(),
+            [EngineCommand::AnswerPopup {
+                popup_id,
+                accept: false,
+                ..
+            }] if *popup_id == RequestId::new(91)
+        ));
+    }
+
+    // Losing focus clears any pending user activation.
+    state.mark_user_action();
+    state.on_window_focus(false);
+    assert!(state.user_action_at.is_empty());
 }

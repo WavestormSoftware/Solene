@@ -1,4 +1,3 @@
-#![allow(unused_imports)]
 //! Tab, navigation, sidebar and menu actions.
 
 use super::*;
@@ -39,6 +38,9 @@ impl State {
 
     pub(crate) fn select_tab(&mut self, id: TabId) {
         if self.browser.active_tab_id() != Some(id) {
+            if let Some(prev) = self.browser.active_tab_id() {
+                self.user_action_at.remove(&prev);
+            }
             self.release_page_input();
         }
         if self.browser.select_tab(id) {
@@ -118,6 +120,10 @@ impl State {
                 self.page_pointer_view = None;
             }
             self.send_extension_window_report_before_close_tab(id);
+            // Drop any presented frame/surface before asking the engine to close
+            // the view so GPU backing-store release runs cleanly first.
+            self.surfaces.remove(&view_id);
+            self.gpu.fallback_views.remove(&view_id);
             let request_id = self.next_request();
             self.send_tracked(
                 request_id,
@@ -128,7 +134,6 @@ impl State {
                     view_id,
                 },
             );
-            self.surfaces.remove(&view_id);
             self.view_visible.remove(&view_id);
             self.view_focus.remove(&view_id);
             self.view_viewports.remove(&view_id);
@@ -265,6 +270,8 @@ impl State {
                     self.page_pointer_view = None;
                 }
                 self.send_extension_window_report_before_close_view(view_id);
+                self.surfaces.remove(&view_id);
+                self.gpu.fallback_views.remove(&view_id);
                 let request_id = self.next_request();
                 self.send_tracked(
                     request_id,
@@ -275,7 +282,6 @@ impl State {
                         view_id,
                     },
                 );
-                self.surfaces.remove(&view_id);
                 self.view_visible.remove(&view_id);
                 self.view_focus.remove(&view_id);
                 self.view_viewports.remove(&view_id);
@@ -460,11 +466,6 @@ impl State {
                 tx.focus(trigger, true);
             }
         }
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn toggle_site_menu(&mut self, tx: &mut Tx) {
-        self.toggle_menu(MenuKind::SiteControls, Some(tx));
     }
 }
 
