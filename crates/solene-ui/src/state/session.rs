@@ -7,12 +7,79 @@ use solene_core::{SessionStore, SessionTab, SessionWindow};
 use solene_engine::HistoryEntry;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 
 pub(crate) const MAX_CLOSED_TABS: usize = 20;
+
+enum SessionWriteCommand {
+    Write(Vec<SessionWindow>),
+    Flush(mpsc::Sender<()>),
+}
+
+pub(crate) struct SessionWriter {
+    tx: mpsc::Sender<SessionWriteCommand>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SessionWriter {
+    fn spawn(path: PathBuf) -> Self {
+        let (tx, rx) = mpsc::channel::<SessionWriteCommand>();
+        let handle = std::thread::Builder::new()
+            .name("solene-session-io".to_string())
+            .spawn(move || {
+                let mut store = SessionStore::new(path);
+                while let Ok(cmd) = rx.recv() {
+                    match cmd {
+                        SessionWriteCommand::Write(mut latest) => {
+                            let mut flush_waiters = Vec::new();
+                            while let Ok(next) = rx.try_recv() {
+                                match next {
+                                    SessionWriteCommand::Write(newer) => latest = newer,
+                                    SessionWriteCommand::Flush(ack) => flush_waiters.push(ack),
+                                }
+                            }
+                            let _ = store.set_windows(latest);
+                            for ack in flush_waiters {
+                                let _ = ack.send(());
+                            }
+                        }
+                        SessionWriteCommand::Flush(ack) => {
+                            let _ = ack.send(());
+                        }
+                    }
+                }
+            })
+            .ok();
+        Self { tx, handle }
+    }
+
+    fn enqueue(&self, windows: Vec<SessionWindow>) -> bool {
+        self.tx.send(SessionWriteCommand::Write(windows)).is_ok()
+    }
+
+    fn flush(&self) {
+        let (ack_tx, ack_rx) = mpsc::channel();
+        if self.tx.send(SessionWriteCommand::Flush(ack_tx)).is_ok() {
+            let _ = ack_rx.recv();
+        }
+    }
+}
+
+impl Drop for SessionWriter {
+    fn drop(&mut self) {
+        // Channel closes when `self.tx` drops; join after flushing so exit does
+        // not leave an in-flight write running during process teardown.
+        self.flush();
+        if let Some(handle) = self.handle.take() {
+            drop(handle);
+        }
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct SessionUi {
     pub(crate) session_store: Option<SessionStore>,
+    pub(crate) session_writer: Option<SessionWriter>,
     pub(crate) closed_tabs: VecDeque<ClosedTab>,
     pub(crate) lazy_tabs: HashMap<TabId, String>,
     pub(crate) last_session_windows: Option<Vec<SessionWindow>>,
@@ -211,6 +278,9 @@ impl State {
         if self.private_window {
             return;
         }
+        if let Some(writer) = &self.session.session_writer {
+            writer.flush();
+        }
         let windows = self.session_windows_snapshot();
         if let Some(store) = self.session.session_store.as_mut() {
             let _ = store.set_windows(windows.clone());
@@ -218,6 +288,13 @@ impl State {
         self.session.last_session_windows = Some(windows);
         self.session.session_dirty = false;
         self.session.session_save_at = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flush_session_writer(&self) {
+        if let Some(writer) = &self.session.session_writer {
+            writer.flush();
+        }
     }
 
     pub(crate) fn session_tick(&mut self, t: f64) -> bool {
@@ -241,7 +318,23 @@ impl State {
                 .last_session_windows
                 .clone()
                 .unwrap_or_default();
-            if let Some(store) = self.session.session_store.as_mut() {
+            let path = self
+                .session
+                .session_store
+                .as_ref()
+                .map(|store| store.path().to_path_buf())
+                .filter(|path| !path.as_os_str().is_empty());
+            if let Some(path) = path {
+                let writer = self
+                    .session
+                    .session_writer
+                    .get_or_insert_with(|| SessionWriter::spawn(path));
+                if !writer.enqueue(windows.clone())
+                    && let Some(store) = self.session.session_store.as_mut()
+                {
+                    let _ = store.set_windows(windows);
+                }
+            } else if let Some(store) = self.session.session_store.as_mut() {
                 let _ = store.set_windows(windows);
             }
             self.session.session_dirty = false;
@@ -787,6 +880,7 @@ mod tests {
         assert!(!state.session_tick(1.5));
         assert!(!session_path.exists());
         assert!(!state.session_tick(2.0));
+        state.flush_session_writer();
         assert!(session_path.exists());
         let saved = SessionStore::new(&session_path);
         assert_eq!(saved.windows()[0].tabs[0].url, "https://example.com/");
