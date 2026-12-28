@@ -486,7 +486,7 @@ impl State {
         if self.find_zoom.autocomplete_request != Some(request_id) {
             return false;
         }
-        let allow_search = self.config.search.suggestions;
+        let allow_search = self.config.search.suggestions && !self.private_window;
         let mut changed = false;
         for entry in entries {
             if !allow_search && entry.source == AutocompleteSource::Search {
@@ -516,11 +516,9 @@ impl State {
     }
 
     pub(crate) fn sync_search_engine(&mut self) -> bool {
-        let key = (
-            self.config.search.default.clone(),
-            self.config.search.suggestions,
-        );
-        if !self.config.search.suggestions {
+        let suggestions_enabled = self.config.search.suggestions && !self.private_window;
+        let key = (self.config.search.default.clone(), suggestions_enabled);
+        if !suggestions_enabled {
             // Turning remote suggestions off also makes any in-flight
             // autocomplete answer stale, so a late remote result cannot land.
             self.find_zoom.autocomplete_request = None;
@@ -532,7 +530,7 @@ impl State {
             .find_zoom
             .last_search_config
             .as_ref()
-            .is_some_and(|(_, old)| *old && !self.config.search.suggestions)
+            .is_some_and(|(_, old)| *old && !suggestions_enabled)
         {
             // Turning remote suggestions off also drops already-fetched search
             // rows; local history rows stay available.
@@ -1155,5 +1153,31 @@ mod tests {
         assert_eq!(zoom_percent_label(1.1), Some(110));
         assert_eq!(zoom_percent_label(0.75), Some(75));
         assert_eq!(zoom_percent_label(f64::NAN), None);
+    }
+
+    #[test]
+    fn private_window_disables_remote_search_suggestions_even_when_configured_on() {
+        let (mut state, commands, _events) = fake_state();
+        state.private_window = true;
+        state.config.search.suggestions = true;
+        state.sync_search_engine();
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|cmd| matches!(
+            cmd,
+            EngineCommand::ConfigureSearch {
+                suggestions: false,
+                ..
+            }
+        )));
+        let req = RequestId::new(77);
+        state.find_zoom.autocomplete_request = Some(req);
+        let search = solene_engine::AutocompleteEntry {
+            url: "https://duckduckgo.com/?q=secret".to_string(),
+            title: "secret".to_string(),
+            subtitle: "DuckDuckGo".to_string(),
+            source: AutocompleteSource::Search,
+        };
+        assert!(!state.on_autocomplete_results(req, vec![search]));
+        assert!(state.find_zoom.autocomplete_entries.is_empty());
     }
 }

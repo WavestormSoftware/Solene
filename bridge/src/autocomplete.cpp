@@ -52,6 +52,35 @@ ByteString host_subtitle(String const& url)
     return ByteString { "History"sv };
 }
 
+bool looks_like_url_or_private_input(StringView trimmed)
+{
+    if (trimmed.is_empty())
+        return true;
+    char first = trimmed[0];
+    if (first == '!' || first == '/' || trimmed.starts_with("~/"sv))
+        return true;
+    if (trimmed.contains("://"sv) || trimmed.contains('@'))
+        return true;
+    if (trimmed.starts_with("about:"sv, CaseSensitivity::CaseInsensitive)
+        || trimmed.starts_with("solene:"sv, CaseSensitivity::CaseInsensitive)
+        || trimmed.starts_with("file:"sv, CaseSensitivity::CaseInsensitive)
+        || trimmed.starts_with("data:"sv, CaseSensitivity::CaseInsensitive)
+        || trimmed.starts_with("javascript:"sv, CaseSensitivity::CaseInsensitive)
+        || trimmed.starts_with("mailto:"sv, CaseSensitivity::CaseInsensitive)) {
+        return true;
+    }
+    bool has_space = trimmed.contains(' ') || trimmed.contains('\t');
+    if (!has_space) {
+        if (trimmed.equals_ignoring_ascii_case("localhost"sv)
+            || trimmed.contains('.')
+            || trimmed.contains(':')
+            || trimmed.contains('/')) {
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 void BridgeEngine::handle_configure_search(Command const& command)
@@ -60,7 +89,8 @@ void BridgeEngine::handle_configure_search(Command const& command)
     auto selected = select_search_engine(requested);
 
     WebView::SearchEngineSettings settings;
-    settings.suggestions = command.flag != 0;
+    // Never send remote search suggestions in private windows.
+    settings.suggestions = (command.flag != 0) && !m_private_profile;
     if (selected.has_value()) {
         m_search_engine_name = selected->name;
         settings.engine = selected;
@@ -145,7 +175,9 @@ void BridgeEngine::handle_autocomplete_query(Command const& command)
         m_suggestions_request = nullptr;
     }
 
-    if (!m_search_suggestions_enabled || trimmed_query.is_empty())
+    if (!m_search_suggestions_enabled || m_private_profile || trimmed_query.is_empty())
+        return;
+    if (looks_like_url_or_private_input(trimmed_query))
         return;
 
     auto const& search_settings = WebView::Application::settings().search_engine_settings();
@@ -184,7 +216,7 @@ void BridgeEngine::handle_autocomplete_query(Command const& command)
             Requests::CacheState,
             Core::ImmutableBytes payload) {
             // The engine may have been torn down while the request callback was queued.
-            if (!lifetime.lock())
+            if (!lifetime.lock() || m_tearing_down)
                 return;
             if (request_id != m_suggestions_request_id)
                 return;
