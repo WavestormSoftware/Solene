@@ -177,6 +177,9 @@ void BridgeEngine::handle_command(Command const& command)
     case CommandKind::ContextMenuAction:
         handle_context_menu_action(command);
         break;
+    case CommandKind::ExtensionContextMenuClick:
+        handle_extension_context_menu_click(command);
+        break;
     case CommandKind::DownloadUrl:
         handle_download_url(command);
         break;

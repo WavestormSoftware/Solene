@@ -415,6 +415,7 @@ pub(super) unsafe fn convert_event(
                     image_can_be_copied: payload.image_can_be_copied != 0,
                     image_mime_type: opt(payload.image_mime_type),
                     has_media: payload.has_media != 0,
+                    extension_menus_json: opt(payload.extension_menus_json),
                 }))
             }
             SOLENE_EVENT_PERMISSION_REQUESTED => {

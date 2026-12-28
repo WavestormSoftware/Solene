@@ -398,7 +398,7 @@ impl State {
         let keys = crate::view::menu_item_keys(self, &request);
         self.find_zoom.context_menu = Some(request);
         if let Some(first) = keys.first() {
-            self.pending_focus = Some((*first).to_string());
+            self.pending_focus = Some(first.clone());
         }
         true
     }
@@ -415,13 +415,13 @@ impl State {
             .focused_key
             .as_deref()
             .or(self.pending_focus.as_deref())
-            .and_then(|key| keys.iter().position(|candidate| *candidate == key));
+            .and_then(|key| keys.iter().position(|candidate| candidate == key));
         let next = match current {
             Some(index) => ((index as isize + delta).rem_euclid(keys.len() as isize)) as usize,
             None if delta < 0 => keys.len() - 1,
             None => 0,
         };
-        self.pending_focus = Some(keys[next].to_string());
+        self.pending_focus = Some(keys[next].clone());
         true
     }
 
@@ -442,6 +442,16 @@ impl State {
             request_id,
             view_id,
             action,
+        });
+    }
+
+    pub(crate) fn extension_context_menu_click(&mut self, view_id: ViewId, item_id: u64) {
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::ExtensionContextMenuClick {
+            request_id,
+            view_id,
+            item_id,
+            modifiers: 0,
         });
     }
 
@@ -743,6 +753,7 @@ mod tests {
             image_can_be_copied: false,
             image_mime_type: None,
             has_media: false,
+            extension_menus_json: None,
         };
         assert!(state.on_context_menu_requested(request.clone()));
         assert_eq!(state.find_zoom.context_menu, Some(request));

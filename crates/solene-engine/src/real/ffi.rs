@@ -8,7 +8,7 @@ use solene_core::{RequestId, ViewId};
 use std::ffi::{c_char, c_void};
 use std::ptr;
 
-pub(super) const BRIDGE_API_VERSION: u32 = 7;
+pub(super) const BRIDGE_API_VERSION: u32 = 8;
 
 pub(super) const SOLENE_BRIDGE_FLAG_PRIVATE_PROFILE: u32 = 1;
 
@@ -346,6 +346,7 @@ pub(super) struct SoleneContextMenuRequestedEvent {
     pub(super) page_url: SoleneStr,
     pub(super) selected_text: SoleneStr,
     pub(super) image_mime_type: SoleneStr,
+    pub(super) extension_menus_json: SoleneStr,
 }
 
 #[repr(C)]
@@ -728,6 +729,13 @@ unsafe extern "C" {
         request_id: u64,
         view_id: u64,
         action: i32,
+    ) -> i32;
+    pub(super) fn solene_bridge_extension_context_menu_click(
+        bridge: *mut SoleneBridge,
+        request_id: u64,
+        view_id: u64,
+        item_id: u64,
+        modifiers: u32,
     ) -> i32;
     pub(super) fn solene_bridge_download_url(
         bridge: *mut SoleneBridge,

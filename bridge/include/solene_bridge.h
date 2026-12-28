@@ -64,7 +64,7 @@
 extern "C" {
 #endif
 
-#define SOLENE_BRIDGE_API_VERSION 7u
+#define SOLENE_BRIDGE_API_VERSION 8u
 
 /* Opaque engine handle. */
 typedef struct solene_bridge solene_bridge;
@@ -638,6 +638,7 @@ typedef struct solene_context_menu_requested_event {
     solene_str page_url;
     solene_str selected_text;
     solene_str image_mime_type;
+    solene_str extension_menus_json;
 } solene_context_menu_requested_event;
 
 typedef struct solene_permission_requested_event {
@@ -980,6 +981,11 @@ solene_status solene_bridge_zoom_reset(solene_bridge* bridge,
 /* Perform an action chosen from the last context menu of a view. */
 solene_status solene_bridge_context_menu_action(solene_bridge* bridge,
     solene_request_id request_id, solene_view_id view_id, int32_t action);
+
+/* Click an extension-supplied item from the last context menu on `view_id`. */
+solene_status solene_bridge_extension_context_menu_click(solene_bridge* bridge,
+    solene_request_id request_id, solene_view_id view_id, uint64_t item_id,
+    uint32_t modifiers);
 
 /* Ask the engine to download a URL, optionally asking the host for a path. */
 solene_status solene_bridge_download_url(solene_bridge* bridge,

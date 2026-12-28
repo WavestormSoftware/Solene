@@ -222,7 +222,7 @@ fn permission_groups(groups: &[ExtensionPermissionGroup], t: &ThemeTokens, key: 
         .label(label)
         .w_full()
         .gap(6.0);
-    for group in groups {
+    for (group_index, group) in groups.iter().enumerate() {
         if !group.heading.trim().is_empty() {
             col_el = col_el.child(
                 ui_text(group.heading.clone(), t, 12.5, 600.0, t.text)
@@ -231,7 +231,11 @@ fn permission_groups(groups: &[ExtensionPermissionGroup], t: &ThemeTokens, key: 
             );
         }
         if !group.lines.is_empty() {
-            col_el = col_el.child(reasons_list(&group.lines, t, &format!("{key}-lines")));
+            col_el = col_el.child(reasons_list(
+                &group.lines,
+                t,
+                &format!("{key}-lines-{group_index}"),
+            ));
         }
     }
     col_el
@@ -332,26 +336,45 @@ fn extension_card(s: &State, t: &ThemeTokens, index: usize, extension: &Extensio
     } else {
         format!("v{} · {}", extension.version.trim(), extension.id)
     };
-    let mut header = row().w_full().gap(10.0).center_y().child(
-        col()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(2.0)
-            .child(
-                ui_text(name.clone(), t, 14.0, 650.0, t.text)
-                    .key(format!("extensions-name-{index}"))
-                    .role("heading")
-                    .label(name.clone())
-                    .truncate(),
-            )
-            .child(
-                text(ui_label(meta, t))
-                    .font(ui_font(t, 11.0, 400.0))
-                    .color(t.text_muted)
-                    .truncate()
-                    .a11y_hidden(),
-            ),
-    );
+    let leading_icon = if let Some(px) = s.extensions.icon_pixels(&extension.id) {
+        el().size(24.0, 24.0)
+            .radius(radius_for(t, 4.0))
+            .pixels(px)
+            .a11y_hidden()
+    } else {
+        row()
+            .size(24.0, 24.0)
+            .center()
+            .radius(radius_for(t, 4.0))
+            .fill(t.control_hover)
+            .child(icon(&PUZZLE, 14.0).color(t.text_secondary).a11y_hidden())
+            .a11y_hidden()
+    };
+    let mut header = row()
+        .w_full()
+        .gap(10.0)
+        .center_y()
+        .child(leading_icon)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    ui_text(name.clone(), t, 14.0, 650.0, t.text)
+                        .key(format!("extensions-name-{index}"))
+                        .role("heading")
+                        .label(name.clone())
+                        .truncate(),
+                )
+                .child(
+                    text(ui_label(meta, t))
+                        .font(ui_font(t, 11.0, 400.0))
+                        .color(t.text_muted)
+                        .truncate()
+                        .a11y_hidden(),
+                ),
+        );
     if let Some(action) = &extension.action {
         let action_title = action.accessible_title(&name);
         header = header.child(

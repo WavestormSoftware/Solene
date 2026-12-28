@@ -127,30 +127,10 @@ pub(crate) fn popup_panel(s: &State, t: &ThemeTokens) -> Option<El> {
         .map(|index| format!("tb-ext-action-{index}"))
         .unwrap_or_else(|| "tb-extensions".to_string());
 
-    let close_focused = s.focused_key.as_deref() == Some("extension-popup-close");
-    let close_button = row()
-        .key("extension-popup-close")
-        .role("button")
-        .label("Close extension popup")
-        .size(26.0, 26.0)
-        .center()
-        .radius(t.radius_button)
-        .fill(Color::TRANSPARENT)
-        .hover(t.control_hover)
-        .press(t.control_pressed)
-        .focusable(true)
-        .press_on_return()
-        .on_press(|s: &mut State, _tx: &mut Tx| {
-            s.close_extension_popup();
-        })
-        .child(icon(&X, 14.0).color(t.text_secondary).a11y_hidden());
-    let close_button = focus_border(close_button, t, close_focused, None);
-
     let mut body = col()
         .key("extension-popup-body")
         .w_full()
-        .grow(1.0)
-        .min_h(0.0)
+        .h_full()
         .fill(t.page_bg);
     if !has_frame(s, view_id) {
         body = body.child(
@@ -194,25 +174,6 @@ pub(crate) fn popup_panel(s: &State, t: &ThemeTokens) -> Option<El> {
             .on_escape(|s: &mut State, _tx: &mut Tx| {
                 s.close_extension_popup();
             })
-            .child(
-                row()
-                    .key("extension-popup-header")
-                    .w_full()
-                    .h(32.0)
-                    .px(10.0)
-                    .gap(8.0)
-                    .center_y()
-                    .fill(t.toolbar_bg)
-                    .border_sides([0.0, 0.0, 1.0, 0.0], t.divider)
-                    .child(
-                        ui_text(title, t, 12.0, 600.0, t.text)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .truncate()
-                            .a11y_hidden(),
-                    )
-                    .child(close_button),
-            )
             .child(body),
     )
 }
@@ -474,10 +435,14 @@ mod tests {
             "extension-popup-scrim",
             "extension-popup-panel",
             "extension-popup-surface",
-            "extension-popup-close",
         ] {
             assert!(rt.find(key).is_some(), "missing {key}");
         }
+        assert!(
+            rt.find("extension-popup-header").is_none(),
+            "extension popup must render only extension content without a chrome header"
+        );
+        assert!(rt.find("extension-popup-close").is_none());
         let tree = rt.accessibility_tree();
         let panel = tree
             .nodes
@@ -544,10 +509,12 @@ mod tests {
     }
 
     #[test]
-    fn popup_escape_and_close_button_close_popup() {
+    fn popup_escape_and_scrim_close_popup_without_header() {
         let (mut rt, commands) = setup(true, false);
         rt.frame(0.0);
         rt.frame(0.0);
+        assert!(rt.find("extension-popup-header").is_none());
+        assert!(rt.find("extension-popup-close").is_none());
         let (sx, sy) = rt.find("extension-popup-surface").expect("popup surface");
         click_at(&mut rt, sx, sy);
         let _ = take_commands(&commands);
@@ -563,7 +530,7 @@ mod tests {
         )));
         assert!(!rt.state.extensions.popup_is_open());
 
-        // Reopen and close with the header button.
+        // Reopen and close by clicking outside on the scrim.
         assert!(
             rt.state
                 .apply_extensions_state_json(&sample_json(true, false))
@@ -571,8 +538,7 @@ mod tests {
         rt.frame(0.0);
         rt.frame(0.0);
         let _ = take_commands(&commands);
-        let (bx, by) = rt.find("extension-popup-close").expect("close button");
-        click_at(&mut rt, bx, by);
+        click_at(&mut rt, 40.0, 500.0);
         let sent = take_commands(&commands);
         assert!(sent.iter().any(|command| matches!(
             command,

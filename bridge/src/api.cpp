@@ -468,6 +468,20 @@ solene_status solene_bridge_context_menu_action(solene_bridge* bridge, solene_re
     return enqueue_for(bridge, std::move(command));
 }
 
+solene_status solene_bridge_extension_context_menu_click(solene_bridge* bridge, solene_request_id request_id,
+    solene_view_id view_id, uint64_t item_id, uint32_t modifiers)
+{
+    if (!bridge || view_id == 0 || item_id == 0 || !solene::modifiers_are_valid(modifiers))
+        return SOLENE_STATUS_INVALID_REQUEST;
+    solene::Command command;
+    command.kind = solene::CommandKind::ExtensionContextMenuClick;
+    command.request_id = request_id;
+    command.view_id = view_id;
+    command.menu_item_id = item_id;
+    command.modifiers = modifiers;
+    return enqueue_for(bridge, std::move(command));
+}
+
 solene_status solene_bridge_download_url(solene_bridge* bridge, solene_request_id request_id, solene_view_id view_id, solene_str url, int32_t prompt_for_path)
 {
     if (!bridge || !solene::is_well_formed_utf8(url) || solene::contains_nul(url))

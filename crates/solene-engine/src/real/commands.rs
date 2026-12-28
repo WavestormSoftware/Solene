@@ -451,6 +451,24 @@ pub(super) fn send_command(
             };
             check_sync(status, view_id.get(), request_id.get())
         }
+        EngineCommand::ExtensionContextMenuClick {
+            request_id,
+            view_id,
+            item_id,
+            modifiers,
+        } => {
+            // SAFETY: handle is live until Drop; IDs and modifiers are plain values.
+            let status = unsafe {
+                solene_bridge_extension_context_menu_click(
+                    handle,
+                    request_id.get(),
+                    view_id.get(),
+                    item_id,
+                    modifiers,
+                )
+            };
+            check_sync(status, view_id.get(), request_id.get())
+        }
         EngineCommand::DownloadUrl {
             request_id,
             view_id,

@@ -863,6 +863,11 @@ fn dispatch(state: &mut MockState, command: EngineCommand) {
             request_id,
             view_id,
             ..
+        }
+        | EngineCommand::ExtensionContextMenuClick {
+            request_id,
+            view_id,
+            ..
         } => {
             if state.views.contains_key(&view_id) {
                 enqueue_reply(state, request_id, Ok(EngineReply::Empty));

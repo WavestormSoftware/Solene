@@ -136,13 +136,20 @@ pub(crate) fn toolbar(s: &State, t: &ThemeTokens, cx: &mut Cx<State>, win_w: f32
             .disabled(!enabled)
             .press_on_return()
             .child(
-                icon(&PUZZLE, 16.0)
-                    .color(if enabled {
-                        t.text_secondary
-                    } else {
-                        t.text_muted
-                    })
-                    .a11y_hidden(),
+                if let Some(px) = s.extensions.icon_pixels(&item.extension_id) {
+                    el().size(16.0, 16.0)
+                        .radius(radius_for(t, 3.0))
+                        .pixels(px)
+                        .a11y_hidden()
+                } else {
+                    icon(&PUZZLE, 16.0)
+                        .color(if enabled {
+                            t.text_secondary
+                        } else {
+                            t.text_muted
+                        })
+                        .a11y_hidden()
+                },
             );
         if enabled {
             let extension_id = item.extension_id.clone();

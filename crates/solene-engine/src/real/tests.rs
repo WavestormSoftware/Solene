@@ -172,7 +172,7 @@ fn c_abi_layout_matches_solene_bridge_h() {
     assert_eq!(size_of::<SoleneZoomChangedEvent>(), 16);
     assert_eq!(offset_of!(SoleneZoomChangedEvent, view_id), 0);
     assert_eq!(offset_of!(SoleneZoomChangedEvent, zoom), 8);
-    assert_eq!(size_of::<SoleneContextMenuRequestedEvent>(), 96);
+    assert_eq!(size_of::<SoleneContextMenuRequestedEvent>(), 112);
     assert_eq!(offset_of!(SoleneContextMenuRequestedEvent, view_id), 0);
     assert_eq!(offset_of!(SoleneContextMenuRequestedEvent, kind), 8);
     assert_eq!(offset_of!(SoleneContextMenuRequestedEvent, is_editable), 12);
@@ -192,6 +192,10 @@ fn c_abi_layout_matches_solene_bridge_h() {
     assert_eq!(
         offset_of!(SoleneContextMenuRequestedEvent, image_mime_type),
         80
+    );
+    assert_eq!(
+        offset_of!(SoleneContextMenuRequestedEvent, extension_menus_json),
+        96
     );
     assert_eq!(size_of::<SolenePermissionRequestedEvent>(), 48);
     assert_eq!(offset_of!(SolenePermissionRequestedEvent, permission_id), 0);
@@ -283,7 +287,7 @@ fn c_abi_layout_matches_solene_bridge_h() {
     assert_eq!(offset_of!(SoleneExtensionWindowRequestEvent, request_id), 0);
     assert_eq!(offset_of!(SoleneExtensionWindowRequestEvent, json), 8);
 
-    assert_eq!(size_of::<SoleneEvent>(), 104);
+    assert_eq!(size_of::<SoleneEvent>(), 120);
     assert_eq!(offset_of!(SoleneEvent, event_type), 0);
     assert_eq!(offset_of!(SoleneEvent, data), 8);
 
