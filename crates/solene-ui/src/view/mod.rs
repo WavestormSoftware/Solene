@@ -19,7 +19,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = s.tokens(cx.system_dark());
     cx.caption_color(if t.dark { Color::WHITE } else { Color::BLACK });
     cx.press_on_return();
-    cx.focus_ring(2.0, 2.0, t.accent);
+    cx.focus_ring(0.0, 0.0, Color::TRANSPARENT);
     let (win_w, _win_h) = cx.window_size();
     let show_chrome = !s.config.layout.frameless || s.frameless_revealed;
 

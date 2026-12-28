@@ -52,21 +52,16 @@ pub(crate) fn radius_for(t: &ThemeTokens, radius: f32) -> f32 {
     if t.square { 0.0 } else { radius }
 }
 
-/// Apply Solene's own gradient focus ring and suppress Rune's default ring.
+/// Suppress Rune's default focus ring on browser chrome controls while keeping
+/// any static idle border (such as the address bar or dialog text input border).
 pub(crate) fn focus_border(
     mut el: El,
-    t: &ThemeTokens,
-    focused: bool,
+    _t: &ThemeTokens,
+    _focused: bool,
     idle_border: Option<Color>,
 ) -> El {
     el = el.no_focus_ring();
-    if focused {
-        el = el.border_linear_gradient(
-            2.0,
-            std::f32::consts::FRAC_PI_2,
-            [(0.0, t.gradient_start), (1.0, t.gradient_end)],
-        );
-    } else if let Some(color) = idle_border {
+    if let Some(color) = idle_border {
         el = el.border(1.0, color);
     }
     el

@@ -23,6 +23,7 @@
 #include <LibWebView/ViewImplementation.h>
 
 #include <condition_variable>
+#include <cstring>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -30,6 +31,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace solene {
 
@@ -46,6 +48,29 @@ inline Optional<Utf16String> utf8_to_utf16(StringView view)
     if (view.is_empty())
         return Utf16String {};
     return Utf16String::from_well_formed_utf8(view);
+}
+
+inline bool contains_nul(solene_str value)
+{
+    if (!value.data || value.len == 0)
+        return false;
+    return std::memchr(value.data, '\0', value.len) != nullptr;
+}
+
+inline bool is_well_formed_utf8(solene_str value)
+{
+    if (value.len == 0)
+        return true;
+    if (!value.data)
+        return false;
+    return utf8_to_utf16(StringView { value.data, value.len }).has_value();
+}
+
+inline constexpr uint32_t valid_modifier_mask = SOLENE_MOD_ALT | SOLENE_MOD_CTRL | SOLENE_MOD_SHIFT | SOLENE_MOD_SUPER | SOLENE_MOD_KEYPAD;
+
+inline bool modifiers_are_valid(uint32_t modifiers)
+{
+    return (modifiers & ~valid_modifier_mask) == 0;
 }
 
 struct PendingDialog {
@@ -70,6 +95,7 @@ enum class CommandKind {
     GoForward,
     Resize,
     ReleaseFrame,
+    ReleaseFrameSilent,
     AnswerPopup,
     SendMouseEvent,
     SendKeyEvent,
@@ -141,6 +167,7 @@ public:
     void resize(Web::DevicePixelSize viewport_size, double device_pixel_ratio);
     void activate_after_popup_accept();
     void detach_handlers();
+    void emit_current_frame();
 
     // Input hooks implemented in input.cpp.
     void install_input_callbacks();
@@ -158,15 +185,16 @@ public:
     Web::DevicePixelSize device_viewport_size() const { return m_viewport_size; }
     double device_scale() const { return m_device_pixel_ratio; }
     bool is_suppressed() const { return m_suppressed; }
+    bool is_visible() const { return m_visible; }
+    void set_visible_state(bool visible) { m_visible = visible; }
+    bool should_emit() const;
 
 private:
     void install_callbacks();
     void detach_navigation_listener();
     void handle_navigation_load_start(URL::URL const& url);
     void handle_navigation_load_finish(URL::URL const& url);
-    bool should_emit() const;
     void check_history_state();
-    void emit_current_frame();
 
     // ^WebView::ViewImplementation
     virtual Web::DevicePixelSize viewport_size() const override { return m_viewport_size; }
@@ -188,6 +216,7 @@ private:
     Core::AnonymousBuffer m_theme;
     bool m_suppressed { false };
     bool m_detached { false };
+    bool m_visible { true };
     bool m_waiting_for_initial_about_blank { false };
     bool m_initial_load_started { false };
     bool m_history_initialized { false };
@@ -242,11 +271,12 @@ public:
     void emit_load_progress(solene_view_id view_id, float progress);
     void emit_load_finished(solene_view_id view_id, StringView url);
     void emit_load_failed(solene_view_id view_id, StringView url, StringView message);
-    void emit_frame_ready(solene_view_id view_id, Gfx::Bitmap const& bitmap);
+    void emit_frame_ready(solene_view_id view_id, Gfx::Bitmap const& bitmap, Gfx::IntSize frame_size);
     void emit_crashed(solene_view_id view_id, StringView reason);
     void emit_popup_requested(solene_popup_id popup_id, solene_view_id opener, StringView url,
         bool activate, bool is_popup);
     void emit_view_closed(solene_view_id view_id);
+    void emit_shutdown_requested();
 
     // Implemented in input.cpp.
     void emit_cursor_changed(solene_view_id view_id, Gfx::Cursor const& cursor);
@@ -261,7 +291,9 @@ public:
     void emit_clipboard_changed(solene_view_id view_id, StringView text);
     void emit_dialog_requested(solene_dialog_id dialog_id, solene_view_id view_id, int32_t dialog_type,
         StringView message, StringView default_text);
+    solene_dialog_id allocate_dialog_id();
     solene_dialog_id register_dialog(solene_view_id view_id, int32_t dialog_type);
+    void track_dialog(solene_dialog_id dialog_id, solene_view_id view_id, int32_t dialog_type);
     void remove_pending_dialogs_for_view(solene_view_id view_id);
     void handle_set_visible(Command const& command);
     void handle_set_clipboard_text(Command const& command);
@@ -270,11 +302,12 @@ public:
     void handle_paste_from_clipboard(Command const& command);
     void handle_answer_dialog(Command const& command);
     std::string const& clipboard_text() const { return m_clipboard_text; }
-    void set_clipboard_text(std::string text) { m_clipboard_text = std::move(text); }
+    void set_clipboard_text(std::string text);
 
     String create_popup_view(BridgeView& opener, WebView::CanonicalTraversable& traversable,
         bool activate_tab, bool is_popup);
     void request_view_close_from_page(solene_view_id view_id);
+    std::weak_ptr<char> lifetime_token() const { return m_lifetime_token; }
 
 private:
     enum class State {
@@ -292,7 +325,7 @@ private:
     void handle_close_view(Command const& command);
     void handle_navigate(Command const& command);
     void handle_resize(Command const& command);
-    void handle_release_frame(Command const& command);
+    void handle_release_frame(Command const& command, bool send_reply);
     void handle_answer_popup(Command const& command);
     void destroy_all_views(bool notify);
     bool destroy_view(solene_view_id view_id, bool notify_closed, bool prepare_close = true);
@@ -305,6 +338,9 @@ private:
     std::string m_sdk_directory;
     std::string m_profile_directory;
     int32_t m_mode { SOLENE_BRIDGE_MODE_NORMAL };
+    // Held by deferred page-close callbacks; expires no later than this engine.
+    std::shared_ptr<char> m_lifetime_token { std::make_shared<char>(0) };
+    bool m_tearing_down { false };
 
     std::mutex m_mutex;
     std::condition_variable m_condition;
@@ -324,7 +360,7 @@ private:
     RefPtr<Core::Notifier> m_wake_notifier;
     std::unordered_map<solene_view_id, std::unique_ptr<BridgeView>> m_views;
     std::unordered_map<solene_popup_id, solene_view_id> m_pending_popups;
-    std::unordered_map<solene_view_id, std::deque<solene_frame_id>> m_outstanding_frames;
+    std::unordered_map<solene_view_id, std::unordered_set<solene_frame_id>> m_outstanding_frames;
     std::unordered_map<solene_dialog_id, PendingDialog> m_pending_dialogs;
     std::string m_clipboard_text;
     solene_view_id m_next_view_id { 1 };

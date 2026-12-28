@@ -160,6 +160,12 @@ bool scroll_gesture_phase_from_bridge(int32_t phase, Web::ScrollGesturePhase& ou
     }
 }
 
+bool modifiers_from_bridge_are_valid(uint32_t modifiers)
+{
+    constexpr uint32_t valid_mask = SOLENE_MOD_ALT | SOLENE_MOD_CTRL | SOLENE_MOD_SHIFT | SOLENE_MOD_SUPER | SOLENE_MOD_KEYPAD;
+    return (modifiers & ~valid_mask) == 0;
+}
+
 bool pointer_type_from_bridge(int32_t pointer_type, Web::PointerType& out)
 {
     switch (pointer_type) {
@@ -303,8 +309,11 @@ void BridgeEngine::handle_mouse_event(Command const& command)
         return;
     }
     if (!view->accepts_input()) {
-        // Hidden views do not accept input; acknowledge without dispatching it.
-        emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
+        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "view is hidden"sv);
+        return;
+    }
+    if (!modifiers_from_bridge_are_valid(command.modifiers)) {
+        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid modifiers"sv);
         return;
     }
 
@@ -401,8 +410,11 @@ void BridgeEngine::handle_key_event(Command const& command)
         return;
     }
     if (!view->accepts_input()) {
-        // Hidden views do not accept input; acknowledge without dispatching it.
-        emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
+        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "view is hidden"sv);
+        return;
+    }
+    if (!modifiers_from_bridge_are_valid(command.modifiers)) {
+        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid modifiers"sv);
         return;
     }
 
@@ -459,8 +471,7 @@ void BridgeEngine::handle_text_input(Command const& command)
         return;
     }
     if (!view->accepts_input()) {
-        // Hidden views do not accept text input; acknowledge without editing the page.
-        emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
+        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "view is hidden"sv);
         return;
     }
 
@@ -513,9 +524,8 @@ void BridgeEngine::handle_set_focus(Command const& command)
         emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
         return;
     }
-    if (!view->accepts_input()) {
-        // Hidden views do not accept input and must not regain system focus.
-        emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
+    if (!view->accepts_input() && command.flag != 0) {
+        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "view is hidden"sv);
         return;
     }
     view->set_has_system_focus(command.flag != 0);

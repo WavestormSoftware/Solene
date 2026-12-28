@@ -1,6 +1,7 @@
 use solene_core::{FrameId, RequestId, ViewId};
 use std::fmt;
 use std::os::fd::OwnedFd;
+use std::sync::Arc;
 
 #[cfg(feature = "mock")]
 pub mod mock;
@@ -9,6 +10,10 @@ pub mod mock;
 pub mod real;
 
 pub type WakeCallback = Box<dyn Fn() + Send + Sync + 'static>;
+
+/// Callback returning an owned CPU pixel buffer to the engine's pool so steady-state
+/// rendering avoids allocating and freeing multi-megabyte buffers on every frame.
+pub type BufferRecycler = Arc<dyn Fn(Vec<u8>) + Send + Sync + 'static>;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewportSize {
@@ -31,6 +36,10 @@ impl ViewportSize {
 pub enum PixelFormat {
     Bgra8888Premultiplied,
     Rgba8888Premultiplied,
+    /// Opaque BGRX8888; the unused X byte is ignored.
+    Bgrx8888,
+    /// Opaque RGBX8888; the unused X byte is ignored.
+    Rgbx8888,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -489,6 +498,9 @@ pub enum EngineEvent {
         message: String,
         default_text: String,
     },
+    /// The engine host received a process termination signal (SIGINT/SIGTERM).
+    /// The host should shut the application down through its normal quit path.
+    ShutdownRequested,
 }
 
 pub trait Engine: Send + Sync {
@@ -510,6 +522,11 @@ pub trait Engine: Send + Sync {
     }
 
     fn set_wake_callback(&self, callback: Option<WakeCallback>);
+
+    /// Optional callback for recycling owned CPU pixel buffers back to the engine.
+    fn cpu_buffer_recycler(&self) -> Option<BufferRecycler> {
+        None
+    }
 
     fn shutdown(&self) -> Result<(), EngineError>;
 }

@@ -24,13 +24,19 @@
  *    outlive it. Strings are UTF-8 and are not NUL-terminated; a NULL data
  *    pointer with length 0 denotes an empty string.
  *  - The event callback runs on the engine thread. It must not block and must
- *    not call solene_bridge_shutdown() or solene_bridge_destroy(). It may be
- *    invoked until solene_bridge_shutdown() returns.
+ *    not call solene_bridge_destroy(). Calling solene_bridge_shutdown() from
+ *    the engine thread is rejected with SOLENE_STATUS_INVALID_REQUEST without
+ *    joining, so the host should schedule shutdown from another thread after
+ *    the callback returns. The callback may be invoked until
+ *    solene_bridge_shutdown() returns.
  *  - Opaque view, frame and popup IDs are owned by the bridge. View IDs are
  *    never 0; 0 is accepted for `opener` to mean "no opener". A view ID stops
  *    being valid when its SOLENE_EVENT_VIEW_CLOSED event is delivered.
+ *  - Frames remain valid for release until their view closes or they are
+ *    released; newer frames do not evict older outstanding frame IDs.
  *  - One bridge engine may be created per process; LibCore keeps process-global
- *    event-loop signal state, so creating a second engine after destroy is not supported.
+ *    event-loop signal state. Creating a second engine, including after
+ *    solene_bridge_destroy(), is rejected.
  *  - solene_bridge_destroy() must be called exactly once for a bridge returned
  *    by solene_bridge_create(), and no other bridge call may race with it. It
  *    shuts the engine down (if still running), joins the engine thread and
@@ -40,8 +46,9 @@
  * API version 2 delivers CPU frames only (SOLENE_FRAME_KIND_CPU); the dma-buf
  * frame payload is declared for a later version and is not emitted. Version 2
  * adds the normal (non-headless, persistent-profile) app host mode, input and
- * IME commands, cursor/focus/visibility events, clipboard commands/events and
- * page dialog events.
+ * IME commands, cursor/focus/visibility events, clipboard commands/events,
+ * page dialog events, a shutdown request event for process signals and a
+ * silent frame-release acknowledgement helper.
  */
 
 #ifndef SOLENE_BRIDGE_H
@@ -107,9 +114,9 @@ typedef struct solene_bridge_options {
     /*
      * Normal mode: absolute UTF-8 path to Solene's persistent profile root
      * (for example ~/.local/share/solene/profile). Passed to LibWebView as
-     * --profile-path; must be non-empty in normal mode. Smoke-test mode ignores
-     * it because test mode always uses a temporary profile. The bridge never
-     * calls setenv.
+     * --profile-path; must be non-empty, absolute, and contain no NUL bytes in
+     * normal mode. Smoke-test mode ignores it because test mode always uses a
+     * temporary profile. The bridge never calls setenv.
      */
     solene_str profile_directory;
     /* solene_bridge_mode value. */
@@ -142,6 +149,9 @@ enum {
     SOLENE_EVENT_INPUT_METHOD_STATE = 14,
     SOLENE_EVENT_CLIPBOARD_CHANGED = 15,
     SOLENE_EVENT_DIALOG_REQUESTED = 16,
+    /* The host process received SIGINT/SIGTERM. The engine stays alive until
+     * the host shuts it down; the event has no payload. */
+    SOLENE_EVENT_SHUTDOWN_REQUESTED = 17,
 };
 
 /* Frame payload tags for solene_frame_ready_event.frame_kind. */
@@ -151,14 +161,14 @@ enum {
 };
 
 /*
- * CPU pixel formats for solene_cpu_frame.pixel_format. Shared CPU buffers
- * from the SDK are normally BGRA8888 premultiplied; BGRx8888 bitmaps are
- * reported as BGRA8888_PREMULTIPLIED (opaque) and RGBA8888/RGBx8888 bitmaps as
- * RGBA8888_PREMULTIPLIED.
+ * CPU pixel formats for solene_cpu_frame.pixel_format. BGRx/RGBx formats are
+ * opaque; the unused x byte is ignored and the frame is treated as opaque.
  */
 enum {
     SOLENE_PIXEL_FORMAT_BGRA8888_PREMULTIPLIED = 1,
     SOLENE_PIXEL_FORMAT_RGBA8888_PREMULTIPLIED = 2,
+    SOLENE_PIXEL_FORMAT_BGRX8888 = 3,
+    SOLENE_PIXEL_FORMAT_RGBX8888 = 4,
 };
 
 typedef struct solene_reply_event {
@@ -382,7 +392,7 @@ typedef struct solene_cpu_frame {
     size_t pixels_len;
 } solene_cpu_frame;
 
-/* Declared for a later bridge version; not emitted by API version 1. */
+/* Declared for a later bridge version; not emitted by API version 2. */
 typedef struct solene_dmabuf_plane {
     uint32_t object_index;
     uint32_t offset;
@@ -390,7 +400,7 @@ typedef struct solene_dmabuf_plane {
 } solene_dmabuf_plane;
 
 /*
- * Declared for a later bridge version; not emitted by API version 1.
+ * Declared for a later bridge version; not emitted by API version 2.
  * object_fds and planes are borrowed and valid only during the callback.
  */
 typedef struct solene_dmabuf_frame {
@@ -529,6 +539,8 @@ solene_status solene_bridge_create(solene_bridge_options const* options,
  * the event loop, destroy the application and join the engine thread. This
  * blocks until shutdown completes. It is idempotent. No callback runs after
  * this returns. The handle remains valid until solene_bridge_destroy().
+ * Calling this from the engine thread (including from the event callback)
+ * returns SOLENE_STATUS_INVALID_REQUEST without joining.
  */
 solene_status solene_bridge_shutdown(solene_bridge* bridge);
 
@@ -572,11 +584,20 @@ solene_status solene_bridge_resize(solene_bridge* bridge,
 
 /*
  * Acknowledge that the pixels of frame_id were consumed. Frames remain valid
- * for release until a bounded number of newer frames replaces them.
+ * for release until their view closes or they are released; newer frames do
+ * not evict older outstanding frame IDs.
  */
 solene_status solene_bridge_release_frame(solene_bridge* bridge,
     solene_request_id request_id, solene_view_id view_id,
     solene_frame_id frame_id);
+
+/*
+ * Release a frame without emitting a Reply event. Intended for acknowledging
+ * frame events that the host rejected while decoding; same frame validation
+ * as solene_bridge_release_frame, queued like other commands.
+ */
+solene_status solene_bridge_release_frame_silent(solene_bridge* bridge,
+    solene_view_id view_id, solene_frame_id frame_id);
 
 /*
  * Answer a SOLENE_EVENT_POPUP_REQUESTED. Accepting replies with
@@ -604,12 +625,15 @@ solene_status solene_bridge_set_view_focus(solene_bridge* bridge,
     solene_request_id request_id, solene_view_id view_id, int32_t focused);
 
 /* Whether the view is visible (visible tab/window). Hidden views get Hidden
- * visibility state, lose system focus and do not accept input. */
+ * visibility state, lose system focus, and reject input, focus gains, and
+ * clipboard copy/cut/paste commands with SOLENE_STATUS_INVALID_REQUEST. */
 solene_status solene_bridge_set_view_visible(solene_bridge* bridge,
     solene_request_id request_id, solene_view_id view_id, int32_t visible);
 
 /* Clipboard. The engine keeps the latest system clipboard text supplied by
- * SOLENE_EVENT_CLIPBOARD_CHANGED / set_clipboard_text for page reads. */
+ * SOLENE_EVENT_CLIPBOARD_CHANGED / set_clipboard_text for page reads. Text
+ * must be well-formed UTF-8; malformed or WTF-8 input is rejected
+ * synchronously with SOLENE_STATUS_INVALID_REQUEST. */
 
 solene_status solene_bridge_set_clipboard_text(solene_bridge* bridge,
     solene_request_id request_id, solene_str text);

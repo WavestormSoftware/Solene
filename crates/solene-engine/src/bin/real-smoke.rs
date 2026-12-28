@@ -12,6 +12,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -160,6 +161,17 @@ impl FeatureServer {
                             .ok()
                             .and_then(|line| line.split_whitespace().nth(1))
                             .unwrap_or("/");
+                        if path == "/media.wav" {
+                            let wav = silence_wav();
+                            let header = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                wav.len()
+                            );
+                            let _ = stream.write_all(header.as_bytes());
+                            let _ = stream.write_all(&wav);
+                            let _ = stream.flush();
+                            continue;
+                        }
                         let body = match path {
                             "/input" => {
                                 "<!doctype html><title>Feature Input</title><style>html,body{margin:0;padding:0}#f{position:fixed;left:0;top:0;width:240px;height:40px;box-sizing:border-box;border:0;margin:0;padding:2px;font:16px monospace}</style><input id=\"f\"><script>const f=document.getElementById('f');f.addEventListener('input',()=>{document.title='value:'+f.value;});document.addEventListener('visibilitychange',()=>{document.title='value:'+f.value+':vis:'+document.visibilityState;});</script>"
@@ -171,6 +183,12 @@ impl FeatureServer {
                                 "<!doctype html><title>Alert Crash</title><script>alert('pending crash alert');</script>"
                             }
                             "/blank" => "<!doctype html><title>Blank Tab</title><p>blank</p>",
+                            "/media" => {
+                                "<!doctype html><title>Feature Media</title><audio id=\"a\" src=\"/media.wav\" autoplay></audio><video id=\"v\" src=\"/media.wav\"></video><script>try{const a=document.getElementById('a');a.play().then(()=>{document.title='media:playing';}).catch(()=>{document.title='media:blocked';});}catch(e){document.title='media:error';}try{const ctx=new (window.AudioContext||window.webkitAudioContext)();const osc=ctx.createOscillator();osc.connect(ctx.destination);osc.start();ctx.resume();}catch(e){}</script>"
+                            }
+                            "/clipboard" => {
+                                "<!doctype html><title>Feature Clipboard</title><style>html,body{margin:0;padding:0;width:100%;height:100%}#own,#read{position:fixed;top:0;width:200px;height:300px}#own{left:0}#read{left:200px}</style><body><div id=\"own\"></div><div id=\"read\"></div><script>const finish=(p,ok,bad)=>{p.then(t=>{document.title=ok+t;}).catch(e=>{document.title=bad+e.name;});};document.getElementById('own').addEventListener('click',()=>{finish(navigator.clipboard.writeText('page clip').then(()=>navigator.clipboard.readText()),'own:','own-error:');});document.getElementById('read').addEventListener('click',()=>{finish(navigator.clipboard.readText(),'clip:','clip-error:');});</script></body>"
+                            }
                             _ => "<!doctype html><title>Not Found</title>",
                         };
                         let header = format!(
@@ -198,6 +216,27 @@ impl FeatureServer {
     fn url(&self, path: &str) -> String {
         format!("http://127.0.0.1:{}{}", self.port, path)
     }
+}
+
+fn silence_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 8000;
+    let samples = SAMPLE_RATE / 10;
+    let data_len = samples * 2;
+    let mut wav = Vec::with_capacity(44 + data_len as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
+    wav.extend_from_slice(&(SAMPLE_RATE * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.resize(44 + data_len as usize, 0);
+    wav
 }
 
 impl Drop for FeatureServer {
@@ -229,6 +268,7 @@ struct ViewTracker {
     frame_count: usize,
     crash_count: usize,
     latest_dimensions: Option<(u32, u32)>,
+    seen_dimensions: Vec<(u32, u32)>,
     latest_frame_id: Option<FrameId>,
     title: String,
     ime_events: usize,
@@ -245,6 +285,10 @@ struct SmokeContext {
     views: HashMap<ViewId, ViewTracker>,
     expected_crashes: HashSet<ViewId>,
     dialogs: Vec<DialogInfo>,
+    clipboard_changes: Vec<(ViewId, String)>,
+    shutdown_requested: bool,
+    pending_frame_releases: HashMap<RequestId, (ViewId, FrameId)>,
+    released_frames: usize,
 }
 
 impl SmokeContext {
@@ -259,6 +303,10 @@ impl SmokeContext {
             views: HashMap::new(),
             expected_crashes: HashSet::new(),
             dialogs: Vec::new(),
+            clipboard_changes: Vec::new(),
+            shutdown_requested: false,
+            pending_frame_releases: HashMap::new(),
+            released_frames: 0,
         }
     }
 
@@ -276,6 +324,28 @@ impl SmokeContext {
         match event {
             EngineEvent::Reply { request_id, reply } => {
                 self.completed_requests.insert(request_id);
+
+                if let Some((view_id, frame_id)) = self.pending_frame_releases.remove(&request_id) {
+                    match reply {
+                        Ok(_) => {
+                            self.released_frames += 1;
+                            return Ok(());
+                        }
+                        Err(EngineError::InvalidView(_))
+                            if self.views.get(&view_id).is_some_and(|view| view.closed) =>
+                        {
+                            // The view closed while the release command was in flight;
+                            // destroying the view discarded its outstanding frame IDs.
+                            self.released_frames += 1;
+                            return Ok(());
+                        }
+                        other => {
+                            return Err(format!(
+                                "ReleaseFrame for view {view_id} frame {frame_id} failed: {other:?}"
+                            ));
+                        }
+                    }
+                }
 
                 if let Some(expected) = self.expected_error_replies.remove(&request_id) {
                     match reply {
@@ -331,6 +401,7 @@ impl SmokeContext {
                 let view = self.view(view_id);
                 view.frame_count += 1;
                 view.latest_dimensions = Some(dimensions);
+                view.seen_dimensions.push(dimensions);
                 view.latest_frame_id = Some(frame_id);
                 if let FrameData::Cpu(cpu) = &frame {
                     if cpu.pixels.len() < cpu.stride as usize * cpu.height as usize {
@@ -338,8 +409,11 @@ impl SmokeContext {
                             "frame {frame_id} pixel buffer is smaller than stride * height"
                         ));
                     }
-                    if cpu.width == 0 || cpu.height == 0 || cpu.stride < cpu.width * 4 {
-                        return Err(format!("frame {frame_id} has invalid geometry"));
+                    if cpu.width == 0 || cpu.height == 0 || cpu.stride != cpu.width * 4 {
+                        return Err(format!(
+                            "frame {frame_id} expected tightly packed stride {}x{} (got stride {})",
+                            cpu.width, cpu.height, cpu.stride
+                        ));
                     }
                 }
             }
@@ -360,6 +434,12 @@ impl SmokeContext {
                 let view = self.view(view_id);
                 view.ime_events += 1;
                 view.ime_enabled = state.enabled;
+            }
+            EngineEvent::ClipboardChanged { view_id, text } => {
+                self.clipboard_changes.push((view_id, text));
+            }
+            EngineEvent::ShutdownRequested => {
+                self.shutdown_requested = true;
             }
             EngineEvent::DialogRequested {
                 dialog_id,
@@ -395,9 +475,7 @@ where
     F: FnMut(&SmokeContext) -> bool,
 {
     loop {
-        while let Some(event) = engine.poll_event() {
-            context.process_event(event)?;
-        }
+        drain_bridge_events(engine, context)?;
         if condition(context) {
             return Ok(());
         }
@@ -408,6 +486,54 @@ where
         let remaining = deadline.saturating_duration_since(now);
         wake.wait_for_change(seen_wake, remaining.min(Duration::from_millis(100)));
     }
+}
+
+fn process_bridge_event(
+    engine: &RealEngine,
+    context: &mut SmokeContext,
+    event: EngineEvent,
+) -> Result<(), String> {
+    let frame = match &event {
+        EngineEvent::FrameReady {
+            view_id, frame_id, ..
+        } => Some((*view_id, *frame_id)),
+        _ => None,
+    };
+    context.process_event(event)?;
+    if let Some((view_id, frame_id)) = frame {
+        if context.views.get(&view_id).is_some_and(|view| view.closed) {
+            return Ok(());
+        }
+        let request_id = context.request_id();
+        context
+            .pending_frame_releases
+            .insert(request_id, (view_id, frame_id));
+        match engine.send(EngineCommand::ReleaseFrame {
+            request_id,
+            view_id,
+            frame_id,
+        }) {
+            Ok(()) => {}
+            Err(EngineError::Closed) => {
+                // Shutdown already destroyed views and their outstanding frames.
+                context.pending_frame_releases.remove(&request_id);
+            }
+            Err(error) => {
+                context.pending_frame_releases.remove(&request_id);
+                return Err(format!(
+                    "ReleaseFrame send failed for view {view_id} frame {frame_id}: {error}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn drain_bridge_events(engine: &RealEngine, context: &mut SmokeContext) -> Result<(), String> {
+    while let Some(event) = engine.poll_event() {
+        process_bridge_event(engine, context, event)?;
+    }
+    Ok(())
 }
 
 fn create_view(
@@ -667,9 +793,9 @@ fn verify_normal_sandbox() -> Result<(), String> {
             }
         }
     }
-    if net == 0 || gpu == 0 || render == 0 {
+    if net == 0 || gpu == 0 || render == 0 || image == 0 || media == 0 {
         return Err(format!(
-            "missing sandboxed core helpers: net={net} gpu={gpu} render={render} image={image} media={media}"
+            "missing sandboxed helpers: net={net} gpu={gpu} render={render} image={image} media={media}"
         ));
     }
     if zygote != 1 {
@@ -737,8 +863,10 @@ fn run(options: RealEngineOptions) -> Result<(), String> {
     let normal_mode = options.mode == RealEngineMode::Normal;
     let normal_profile = options.profile_directory.clone();
     (|| -> Result<(), String> {
-        let engine = RealEngine::with_options(options)
-            .map_err(|error| format!("RealEngine::with_options failed: {error}"))?;
+        let engine = Arc::new(
+            RealEngine::with_options(options)
+                .map_err(|error| format!("RealEngine::with_options failed: {error}"))?,
+        );
 
         let capabilities = engine.capabilities();
         if !capabilities.cpu_frames || capabilities.dmabuf_frames {
@@ -749,7 +877,20 @@ fn run(options: RealEngineOptions) -> Result<(), String> {
         let wake_callback = wake.clone();
         let saw_wake = Arc::new(AtomicBool::new(false));
         let saw_wake_callback = saw_wake.clone();
+        let weak_engine = Arc::downgrade(&engine);
+        let self_shutdown_probe = Arc::new(AtomicBool::new(false));
+        let self_shutdown_probe_callback = self_shutdown_probe.clone();
+        let self_shutdown_rejected = Arc::new(AtomicBool::new(false));
+        let self_shutdown_rejected_callback = self_shutdown_rejected.clone();
         engine.set_wake_callback(Some(Box::new(move || {
+            // Prove shutdown from the engine thread fails instead of
+            // self-joining/deadlocking the callback thread.
+            if !self_shutdown_probe_callback.swap(true, Ordering::SeqCst)
+                && let Some(engine) = weak_engine.upgrade()
+                && matches!(engine.shutdown(), Err(EngineError::InvalidRequest(_)))
+            {
+                self_shutdown_rejected_callback.store(true, Ordering::SeqCst);
+            }
             saw_wake_callback.store(true, Ordering::SeqCst);
             wake_callback.wake();
         })));
@@ -795,28 +936,14 @@ fn run(options: RealEngineOptions) -> Result<(), String> {
                 "unexpected initial frame dimensions: {initial_dimensions:?}"
             ));
         }
-        let initial_frame_id = context
-            .views
-            .get(&view_id)
-            .and_then(|view| view.latest_frame_id)
-            .ok_or_else(|| "missing frame id".to_string())?;
-        let release_request = context.request_id();
-        context.expected_ok_replies.insert(release_request);
-        engine
-            .send(EngineCommand::ReleaseFrame {
-                request_id: release_request,
-                view_id,
-                frame_id: initial_frame_id,
-            })
-            .map_err(|error| format!("ReleaseFrame send failed: {error}"))?;
         pump_until(
             &engine,
             &wake,
             &mut context,
             &mut seen_wake,
             Instant::now() + Duration::from_secs(10),
-            "release reply",
-            |context| context.completed_requests.contains(&release_request),
+            "initial frame release reply",
+            |context| context.pending_frame_releases.is_empty() && context.released_frames > 0,
         )?;
 
         // Kill the active sandboxed renderer; the view must report Crashed and
@@ -880,6 +1007,12 @@ fn run(options: RealEngineOptions) -> Result<(), String> {
         )?;
 
         // Resize and wait for a frame at the new device size.
+        let frames_before_resize = context
+            .views
+            .get(&view_id)
+            .map(|view| view.seen_dimensions.len())
+            .unwrap_or_default();
+        let released_before_resize = context.released_frames;
         let resize_request = context.request_id();
         context.expected_ok_replies.insert(resize_request);
         engine
@@ -904,29 +1037,50 @@ fn run(options: RealEngineOptions) -> Result<(), String> {
                         .is_some_and(|view| view.latest_dimensions == Some((900, 700)))
             },
         )?;
+        if let Some(view) = context.views.get(&view_id) {
+            for &(w, h) in &view.seen_dimensions[frames_before_resize..] {
+                if !((w == 800 && h == 600) || (w == 900 && h == 700)) {
+                    return Err(format!(
+                        "resize emitted unexpected over-allocated frame dimensions {w}x{h}"
+                    ));
+                }
+            }
+        }
 
-        let resized_frame_id = context
-            .views
-            .get(&view_id)
-            .and_then(|view| view.latest_frame_id)
-            .ok_or_else(|| "missing resized frame id".to_string())?;
-        let release_request = context.request_id();
-        context.expected_ok_replies.insert(release_request);
-        engine
-            .send(EngineCommand::ReleaseFrame {
-                request_id: release_request,
-                view_id,
-                frame_id: resized_frame_id,
-            })
-            .map_err(|error| format!("ReleaseFrame resize send failed: {error}"))?;
         pump_until(
             &engine,
             &wake,
             &mut context,
             &mut seen_wake,
             Instant::now() + Duration::from_secs(10),
-            "release resized frame reply",
-            |context| context.completed_requests.contains(&release_request),
+            "resized frame release reply",
+            |context| {
+                context.pending_frame_releases.is_empty()
+                    && context.released_frames > released_before_resize
+            },
+        )?;
+
+        // Unknown frames are rejected as command-level errors.
+        let unknown_frame_request = context.request_id();
+        context.expected_error_replies.insert(
+            unknown_frame_request,
+            EngineError::InvalidRequest(unknown_frame_request),
+        );
+        engine
+            .send(EngineCommand::ReleaseFrame {
+                request_id: unknown_frame_request,
+                view_id,
+                frame_id: FrameId::new(0xdead_beef),
+            })
+            .map_err(|error| format!("ReleaseFrame unknown send failed: {error}"))?;
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(10),
+            "unknown frame release rejected",
+            |context| context.completed_requests.contains(&unknown_frame_request),
         )?;
 
         // Input, clipboard and dialog commands through the real bridge.
@@ -1246,6 +1400,192 @@ fn run(options: RealEngineOptions) -> Result<(), String> {
             },
         )?;
 
+        // Page clipboard round trip: a page write updates the host clipboard,
+        // and a page read observes external clipboard text. In normal mode the
+        // external read goes through the paste-confirmation callback; the smoke
+        // harness runs LibWebView in test mode, which auto-denies that prompt.
+        let clipboard_url = features.url("/clipboard");
+        let clipboard_view = create_view(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            clipboard_url,
+            ViewportSize::new(400, 300, 1.0),
+        )?;
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(20),
+            "clipboard feature load",
+            |context| {
+                context
+                    .views
+                    .get(&clipboard_view)
+                    .is_some_and(|view| view.loaded || view.load_failed)
+            },
+        )?;
+        if context
+            .views
+            .get(&clipboard_view)
+            .is_some_and(|view| view.load_failed)
+        {
+            return Err("clipboard feature page failed to load".to_string());
+        }
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "focus clipboard view",
+            |request_id| EngineCommand::SetFocus {
+                request_id,
+                view_id: clipboard_view,
+                focused: true,
+            },
+        )?;
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "set initial clipboard text",
+            |request_id| EngineCommand::SetClipboardText {
+                request_id,
+                text: "external clip".to_string(),
+            },
+        )?;
+        let click_clipboard_page = |x: f32,
+                                    engine: &RealEngine,
+                                    wake: &WakeState,
+                                    context: &mut SmokeContext,
+                                    seen_wake: &mut u64,
+                                    what: &str|
+         -> Result<(), String> {
+            for event_type in [MouseEventType::Down, MouseEventType::Up] {
+                send_ok(engine, wake, context, seen_wake, what, |request_id| {
+                    EngineCommand::MouseInput {
+                        request_id,
+                        view_id: clipboard_view,
+                        event: MouseInput {
+                            event_type,
+                            x,
+                            y: 150.0,
+                            button: MouseButton::Primary,
+                            buttons: if event_type == MouseEventType::Down {
+                                click_buttons
+                            } else {
+                                MouseButtons::default()
+                            },
+                            modifiers: default_modifiers(),
+                            click_count: 1,
+                            wheel_delta_x: 0.0,
+                            wheel_delta_y: 0.0,
+                            wheel_precision: WheelPrecision::Discrete,
+                            scroll_phase: ScrollGesturePhase::None,
+                            pointer_type: PointerType::Mouse,
+                        },
+                    }
+                })?;
+            }
+            Ok(())
+        };
+        // Left half: writeText then readText of the page's own data.
+        click_clipboard_page(
+            50.0,
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "click page-clipboard write/read",
+        )?;
+        if let Err(error) = pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(15),
+            "page clipboard write and read",
+            |context| {
+                context
+                    .views
+                    .get(&clipboard_view)
+                    .is_some_and(|view| view.title == "own:page clip")
+                    && context
+                        .clipboard_changes
+                        .contains(&(clipboard_view, "page clip".to_string()))
+            },
+        ) {
+            let title = context
+                .views
+                .get(&clipboard_view)
+                .map(|view| view.title.clone())
+                .unwrap_or_default();
+            return Err(format!(
+                "{error} (clipboard page title {title:?}, clipboard events {:?})",
+                context.clipboard_changes
+            ));
+        }
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "set external clipboard text",
+            |request_id| EngineCommand::SetClipboardText {
+                request_id,
+                text: "external clip".to_string(),
+            },
+        )?;
+        // Right half: readText of the host-supplied external clipboard data.
+        click_clipboard_page(
+            300.0,
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "click external-clipboard read",
+        )?;
+        let expected_clipboard_title = if normal_mode {
+            "clip:external clip"
+        } else {
+            "clip-error:NotAllowedError"
+        };
+        if let Err(error) = pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(15),
+            "external clipboard readText result",
+            |context| {
+                context
+                    .views
+                    .get(&clipboard_view)
+                    .is_some_and(|view| view.title == expected_clipboard_title)
+            },
+        ) {
+            let title = context
+                .views
+                .get(&clipboard_view)
+                .map(|view| view.title.clone())
+                .unwrap_or_default();
+            return Err(format!("{error} (clipboard page title {title:?})"));
+        }
+        send_ok(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            "close clipboard view",
+            |request_id| EngineCommand::CloseView {
+                request_id,
+                view_id: clipboard_view,
+            },
+        )?;
+
         // A renderer crash while an alert is pending must clear the pending dialog map.
         let alert_server =
             FeatureServer::start().map_err(|error| format!("alert server failed: {error}"))?;
@@ -1342,6 +1682,126 @@ fn run(options: RealEngineOptions) -> Result<(), String> {
         drop(alert_server);
 
         if normal_mode {
+            let media_url = features.url("/media");
+            let media_view = create_view(
+                &engine,
+                &wake,
+                &mut context,
+                &mut seen_wake,
+                media_url,
+                ViewportSize::new(400, 300, 1.0),
+            )?;
+            pump_until(
+                &engine,
+                &wake,
+                &mut context,
+                &mut seen_wake,
+                Instant::now() + Duration::from_secs(20),
+                "media feature page load",
+                |context| {
+                    context
+                        .views
+                        .get(&media_view)
+                        .is_some_and(|view| view.loaded || view.load_failed)
+                },
+            )?;
+            pump_until(
+                &engine,
+                &wake,
+                &mut context,
+                &mut seen_wake,
+                Instant::now() + Duration::from_secs(10),
+                "media helper process",
+                |_| {
+                    ladybird_helpers()
+                        .iter()
+                        .any(|helper| helper.comm == "ladybird-media" && helper.state != 'Z')
+                },
+            )?;
+
+            // SIGTERM must reach the host as ShutdownRequested, not tear
+            // down the engine thread behind the UI's back.
+            let pid = std::process::id().to_string();
+            let kill_status = Command::new("kill")
+                .args(["-TERM", &pid])
+                .status()
+                .map_err(|error| format!("failed to run kill -TERM: {error}"))?;
+            if !kill_status.success() {
+                return Err(format!("kill -TERM {pid} failed"));
+            }
+            pump_until(
+                &engine,
+                &wake,
+                &mut context,
+                &mut seen_wake,
+                Instant::now() + Duration::from_secs(10),
+                "ShutdownRequested after SIGTERM",
+                |context| context.shutdown_requested,
+            )?;
+            eprintln!("real-smoke: SIGTERM delivered ShutdownRequested");
+
+            // A second process on the same profile must fail cleanly rather
+            // than abort or steal the profile lock.
+            if let Some(profile) = normal_profile.as_deref() {
+                let current_exe = std::env::current_exe()
+                    .map_err(|error| format!("current_exe failed: {error}"))?;
+                // The bridge's own process manager may reap unknown children, so
+                // let a shell record the child's exit status and stderr to files
+                // instead of waiting on the std::process::Child handle.
+                let marker = std::env::temp_dir().join(format!(
+                    "solene-profile-check-{}.status",
+                    std::process::id()
+                ));
+                let stderr_path = std::env::temp_dir().join(format!(
+                    "solene-profile-check-{}.stderr",
+                    std::process::id()
+                ));
+                let _ = fs::remove_file(&marker);
+                let _ = fs::remove_file(&stderr_path);
+                let mut child = Command::new("/bin/sh")
+                    .arg("-c")
+                    .arg("out=\"$1\"; err=\"$2\"; shift 2; \"$@\" >/dev/null 2>\"$err\"; printf '%s' \"$?\" > \"$out\"")
+                    .arg("sh")
+                    .arg(marker.as_os_str())
+                    .arg(stderr_path.as_os_str())
+                    .arg(&current_exe)
+                    .arg("--normal")
+                    .arg(profile)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(|error| format!("failed to spawn second profile process: {error}"))?;
+                let deadline = Instant::now() + Duration::from_secs(15);
+                while !marker.exists() {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        let stderr = fs::read_to_string(&stderr_path).unwrap_or_default();
+                        return Err(format!(
+                            "second process on the same profile did not exit (stderr {stderr:?})"
+                        ));
+                    }
+                    thread::sleep(Duration::from_millis(25));
+                }
+                let status_text = fs::read_to_string(&marker).unwrap_or_default();
+                let stderr = fs::read_to_string(&stderr_path).unwrap_or_default();
+                let _ = fs::remove_file(&marker);
+                let _ = fs::remove_file(&stderr_path);
+                let _ = child.try_wait();
+                if status_text != "1" {
+                    return Err(format!(
+                        "second process on same profile exited with status {status_text:?}, stderr {stderr:?}"
+                    ));
+                }
+                if !stderr.contains("profile is already in use") {
+                    return Err(format!(
+                        "second process on same profile did not report profile conflict: {stderr:?}"
+                    ));
+                }
+                eprintln!("real-smoke: second profile process rejected cleanly");
+            }
+
             let mut normal_tabs = Vec::new();
             for _ in 0..20 {
                 normal_tabs.push(create_view(
@@ -1398,9 +1858,7 @@ fn run(options: RealEngineOptions) -> Result<(), String> {
         // Keep draining events while the slow page is loading; it must not finish or fail before CloseView.
         let observe_until = Instant::now() + Duration::from_millis(300);
         loop {
-            while let Some(event) = engine.poll_event() {
-                context.process_event(event)?;
-            }
+            drain_bridge_events(&engine, &mut context)?;
             let view = context
                 .views
                 .get(&slow_view_id)
@@ -1469,6 +1927,18 @@ fn run(options: RealEngineOptions) -> Result<(), String> {
         if !saw_wake.load(Ordering::SeqCst) {
             return Err("wake callback was never invoked".to_string());
         }
+        if !self_shutdown_rejected.load(Ordering::SeqCst) {
+            return Err("shutdown from the engine thread was not rejected".to_string());
+        }
+        pump_until(
+            &engine,
+            &wake,
+            &mut context,
+            &mut seen_wake,
+            Instant::now() + Duration::from_secs(10),
+            "all frame release replies",
+            |context| context.pending_frame_releases.is_empty(),
+        )?;
 
         if normal_mode {
             verify_normal_sandbox()?;
@@ -1476,8 +1946,15 @@ fn run(options: RealEngineOptions) -> Result<(), String> {
         engine
             .shutdown()
             .map_err(|error| format!("shutdown failed: {error}"))?;
-        while let Some(event) = engine.poll_event() {
-            context.process_event(event)?;
+        drain_bridge_events(&engine, &mut context)?;
+        if !context.pending_frame_releases.is_empty() {
+            return Err(format!(
+                "{} frame releases still pending after shutdown",
+                context.pending_frame_releases.len()
+            ));
+        }
+        if context.released_frames == 0 {
+            return Err("no frames were released during the smoke test".to_string());
         }
         if let Some((view_id, _)) = context.views.iter().find(|(_, view)| !view.closed) {
             return Err(format!("shutdown did not close view {view_id}"));
@@ -1514,6 +1991,164 @@ fn run(options: RealEngineOptions) -> Result<(), String> {
     })()
 }
 
+struct EngineThreadDropProbe {
+    slot: Mutex<Option<Arc<RealEngine>>>,
+    armed: AtomicBool,
+    done: Mutex<bool>,
+    condition: Condvar,
+    shutdown_rejected: AtomicBool,
+}
+
+fn test_drop_on_engine_thread() -> Result<(), String> {
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .map_err(|error| format!("drop-probe listener failed: {error}"))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| format!("drop-probe nonblocking failed: {error}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|error| format!("drop-probe local_addr failed: {error}"))?
+        .port();
+    let accepted = Arc::new(AtomicBool::new(false));
+    let ready = Arc::new(AtomicBool::new(false));
+    let accepted_server = accepted.clone();
+    let ready_server = ready.clone();
+    let server = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break Some(stream),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    if Instant::now() >= deadline {
+                        break None;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break None,
+            }
+        };
+        let Some(mut stream) = stream else {
+            return;
+        };
+        accepted_server.store(true, Ordering::SeqCst);
+        let mut buffer = [0u8; 1024];
+        let _ = stream.read(&mut buffer);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ready_server.load(Ordering::SeqCst) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let body = "<!doctype html><title>Engine Thread Drop</title><p>done</p>";
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = stream.write_all(response.as_bytes());
+        let _ = stream.flush();
+    });
+
+    let engine = Arc::new(
+        RealEngine::with_options(RealEngineOptions {
+            sdk_directory: None,
+            profile_directory: None,
+            mode: RealEngineMode::SmokeTest,
+        })
+        .map_err(|error| format!("drop-probe engine create failed: {error}"))?,
+    );
+    let probe = Arc::new(EngineThreadDropProbe {
+        slot: Mutex::new(None),
+        armed: AtomicBool::new(false),
+        done: Mutex::new(false),
+        condition: Condvar::new(),
+        shutdown_rejected: AtomicBool::new(false),
+    });
+    let callback_probe = probe.clone();
+    engine.set_wake_callback(Some(Box::new(move || {
+        if !callback_probe.armed.load(Ordering::SeqCst) {
+            return;
+        }
+        let taken = callback_probe
+            .slot
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if let Some(engine) = taken {
+            if matches!(engine.shutdown(), Err(EngineError::InvalidRequest(_))) {
+                callback_probe
+                    .shutdown_rejected
+                    .store(true, Ordering::SeqCst);
+            }
+            // Dropping the last Arc on the engine thread must defer bridge
+            // destruction to a helper thread rather than self-join.
+            drop(engine);
+            *callback_probe
+                .done
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = true;
+            callback_probe.condition.notify_all();
+        }
+    })));
+
+    let request_id = RequestId::new(1);
+    engine
+        .send(EngineCommand::CreateView {
+            request_id,
+            options: CreateViewOptions {
+                url: format!("http://127.0.0.1:{port}/"),
+                viewport: ViewportSize::new(320, 240, 1.0),
+                private: false,
+                opener: None,
+            },
+        })
+        .map_err(|error| format!("drop-probe CreateView failed: {error}"))?;
+
+    // Keep the local Arc until the renderer has connected, so early startup
+    // events do not race the handoff into the callback slot.
+    let accept_deadline = Instant::now() + Duration::from_secs(10);
+    while !accepted.load(Ordering::SeqCst) {
+        if Instant::now() >= accept_deadline {
+            let _ = engine.shutdown();
+            return Err("drop-probe renderer never connected".to_string());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    // Hand the only strong reference to the wake callback while keeping the
+    // callback disarmed until the local Arc is gone.
+    *probe.slot.lock().unwrap_or_else(|error| error.into_inner()) = Some(Arc::clone(&engine));
+    drop(engine);
+    probe.armed.store(true, Ordering::SeqCst);
+    ready.store(true, Ordering::SeqCst);
+
+    let done = probe.condition.wait_timeout_while(
+        probe.done.lock().unwrap_or_else(|error| error.into_inner()),
+        Duration::from_secs(15),
+        |done| !*done,
+    );
+    let (done_guard, _) = done.map_err(|error| format!("drop-probe wait poisoned: {error}"))?;
+    if !*done_guard {
+        return Err("timed out waiting for engine-thread drop callback".to_string());
+    }
+    drop(done_guard);
+    if !probe.shutdown_rejected.load(Ordering::SeqCst) {
+        return Err("engine-thread shutdown was not rejected during drop probe".to_string());
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ladybird_descendants().is_empty() {
+        if Instant::now() >= deadline {
+            return Err("deferred engine destroy left descendants".to_string());
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    thread::sleep(Duration::from_millis(200));
+    if !ladybird_descendants().is_empty() {
+        return Err("deferred engine destroy left descendants".to_string());
+    }
+    let _ = server.join();
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let options = match args.as_slice() {
@@ -1527,8 +2162,20 @@ fn main() {
             profile_directory: Some(profile.into()),
             mode: RealEngineMode::Normal,
         },
+        [flag] if flag == "--drop-on-engine-thread" => {
+            match test_drop_on_engine_thread() {
+                Ok(()) => println!("engine-thread drop probe passed"),
+                Err(error) => {
+                    eprintln!("engine-thread drop probe failed: {error}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
         _ => {
-            eprintln!("usage: real-smoke [--normal <absolute-profile-dir>]");
+            eprintln!(
+                "usage: real-smoke [--normal <absolute-profile-dir> | --drop-on-engine-thread]"
+            );
             std::process::exit(2);
         }
     };

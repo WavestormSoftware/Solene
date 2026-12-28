@@ -18,13 +18,6 @@ BridgeView::BridgeView(BridgeEngine& engine, solene_view_id view_id, Web::Device
     m_device_pixel_ratio = device_pixel_ratio;
     m_window_size = viewport_size.to_type<int>();
     set_current_tab_of_window(true);
-    // A headless window is exactly its viewport, so scripts that resize it change the viewport.
-    on_resize_window = [this](Gfx::IntSize size) {
-        m_viewport_size = size.to_type<Web::DevicePixels>();
-        m_window_size = size;
-        set_window_size(size);
-        handle_resize();
-    };
     install_callbacks();
 }
 
@@ -35,6 +28,7 @@ BridgeView::~BridgeView()
 
 ErrorOr<void> BridgeView::initialize(Web::HTML::VisibilityState visibility_state, Optional<WebView::CanonicalTraversable&> traversable)
 {
+    m_visible = (visibility_state == Web::HTML::VisibilityState::Visible);
     TRY(initialize_tab(visibility_state, traversable));
     // CPU frames keep the fallback path independent of GPU presentation and let the bridge copy
     // the displayed backing store synchronously.
@@ -117,7 +111,13 @@ void BridgeView::install_callbacks()
             return;
         auto* engine = &m_engine;
         auto id = m_bridge_id;
-        Core::deferred_invoke([engine, id] {
+        auto lifetime = m_engine.lifetime_token();
+        Core::deferred_invoke([engine, id, lifetime] {
+            // Application teardown can pump the deferred queue after this engine or
+            // its views are gone; keep the strong token alive across the call.
+            auto token = lifetime.lock();
+            if (!token)
+                return;
             engine->request_view_close_from_page(id);
         });
     };
@@ -150,6 +150,12 @@ void BridgeView::install_callbacks()
     on_request_permission = [](WebView::PermissionPromptRequest const&, WebView::PermissionPromptCallback on_outcome) {
         on_outcome(Web::Permissions::PromptOutcome::Dismissed);
     };
+    // Phase 2 has no paste-confirmation UI; allow page clipboard reads for the
+    // host-mirrored system clipboard (including external clipboard changes).
+    on_request_paste_confirmation = [](Function<void(bool)> on_answer) {
+        on_answer(true);
+    };
+    on_cancel_paste_confirmation = [] {};
 
     install_input_callbacks();
 }
@@ -189,6 +195,8 @@ void BridgeView::detach_handlers()
     on_request_external_url_confirmation = nullptr;
     on_request_permission = nullptr;
     on_cancel_permission_prompts = nullptr;
+    on_request_paste_confirmation = nullptr;
+    on_cancel_paste_confirmation = nullptr;
     on_resize_window = nullptr;
 }
 
@@ -369,7 +377,9 @@ void BridgeView::emit_current_frame()
     auto bitmap = frame->shared_image_buffer->bitmap_if_present();
     if (!bitmap)
         return;
-    m_engine.emit_frame_ready(m_bridge_id, *bitmap);
+    // The compositor may over-allocate backing stores during a resize (for example +256 px on
+    // each axis) or retain a larger store after shrinking; `frame->size` is the painted region.
+    m_engine.emit_frame_ready(m_bridge_id, *bitmap, frame->size);
 }
 
 void BridgeView::did_accept_presented_backing_store(i32, Gfx::IntRect)
@@ -393,12 +403,22 @@ void BridgeView::did_change_state()
 
 Optional<BridgeView::ScreenRects> BridgeView::screen_rects() const
 {
-    static Web::DevicePixelRect const screen_rect { 0, 0, 1920, 1080 };
+    // The C ABI carries no monitor geometry; expose the view's device viewport
+    // instead of a hardcoded desktop size so pages see the actual surface size.
+    auto width = m_viewport_size.width().value();
+    auto height = m_viewport_size.height().value();
+    if (width <= 0)
+        width = 1;
+    if (height <= 0)
+        height = 1;
+    Web::DevicePixelRect screen_rect { 0, 0, width, height };
     return ScreenRects { .rects = { screen_rect }, .available_rects = { screen_rect }, .main_screen_index = 0 };
 }
 
 void BridgeView::resize(Web::DevicePixelSize viewport_size, double device_pixel_ratio)
 {
+    if (m_viewport_size == viewport_size && m_device_pixel_ratio == device_pixel_ratio)
+        return;
     m_viewport_size = viewport_size;
     m_device_pixel_ratio = device_pixel_ratio;
     m_window_size = viewport_size.to_type<int>();
@@ -449,9 +469,11 @@ void BridgeView::activate_after_popup_accept()
 
     auto queued_dialogs = std::move(m_suppressed_dialogs);
     m_suppressed_dialogs.clear();
-    for (auto const& dialog : queued_dialogs)
+    for (auto const& dialog : queued_dialogs) {
+        m_engine.track_dialog(dialog.dialog_id, m_bridge_id, dialog.type);
         m_engine.emit_dialog_requested(dialog.dialog_id, m_bridge_id, dialog.type, dialog.message.view(),
             dialog.default_text.view());
+    }
 
     if (m_suppressed_clipboard_text.has_value()) {
         auto text = m_suppressed_clipboard_text.release_value();

@@ -34,11 +34,6 @@ fn page_card(s: &State, t: &ThemeTokens, cx: &mut Cx<State>) -> El {
     let scale = cx.env().scale;
     let (win_w, win_h) = cx.window_size();
     let mut card = if s.config.layout.page_card {
-        let border = if s.page_focused() {
-            t.accent
-        } else {
-            t.page_card_border
-        };
         col()
             .key("page-card")
             .role("tabpanel")
@@ -47,7 +42,8 @@ fn page_card(s: &State, t: &ThemeTokens, cx: &mut Cx<State>) -> El {
             .h_full()
             .fill(t.page_card_bg)
             .radius(t.radius_card)
-            .border(1.0, border)
+            .border(1.0, t.page_card_border)
+            .padding(1.0)
             .clip_rounded(t.radius_card)
     } else {
         col()
@@ -58,16 +54,17 @@ fn page_card(s: &State, t: &ThemeTokens, cx: &mut Cx<State>) -> El {
             .h_full()
             .fill(t.page_card_bg)
     };
-    card = card.on_drawn_layout_tx(move |s: &mut State, rect: [f32; 4], _tx: &mut Tx| {
-        s.update_viewport(rect, scale);
-    });
-
     if t.grid_lines {
         card = card.child(grid_layer(t, win_w, win_h));
     }
+    let content = page_content(s, t, scale);
+    card = card.child(content);
     if s.page_kind() == PageKind::Loading {
+        // Overlay the loading line so navigation start/finish does not shift the
+        // page surface height by 3 px and trigger redundant engine resizes.
         card = card.child(
             el().key("loading-line")
+                .absolute(0.0, 0.0)
                 .w_full()
                 .h(3.0)
                 .linear_gradient(
@@ -77,8 +74,7 @@ fn page_card(s: &State, t: &ThemeTokens, cx: &mut Cx<State>) -> El {
                 .a11y_hidden(),
         );
     }
-    let content = page_content(s, t);
-    card.child(content)
+    card
 }
 
 fn grid_layer(t: &ThemeTokens, win_w: f32, win_h: f32) -> El {
@@ -102,7 +98,7 @@ fn grid_layer(t: &ThemeTokens, win_w: f32, win_h: f32) -> El {
     layer
 }
 
-fn page_content(s: &State, t: &ThemeTokens) -> El {
+fn page_content(s: &State, t: &ThemeTokens, scale: f32) -> El {
     let pad = page_padding(s.config.appearance.density);
     let mut surface_shown = false;
     let inner = if let Some(tab) = s.browser.active_tab() {
@@ -135,21 +131,21 @@ fn page_content(s: &State, t: &ThemeTokens) -> El {
         new_tab_page(t, pad)
     };
 
-    let shell = col()
+    let mut shell = col()
         .key("page-surface")
         .role("document")
         .label("Page content")
         .w_full()
-        .h_full()
+        .grow(1.0)
         .min_h(0.0)
-        .focusable(true);
-    // The card shows focus with its accent border; without a card fall back
-    // to the normal window focus ring.
-    let mut shell = if s.config.layout.page_card {
-        shell.no_focus_ring()
-    } else {
-        shell
-    };
+        .focusable(true)
+        .no_focus_ring()
+        .on_drawn_layout_tx(move |s: &mut State, rect: [f32; 4], _tx: &mut Tx| {
+            // Measure the page surface shell from frame 0 (even on New Tab before
+            // the first web frame arrives) so CreateView starts at the exact rect
+            // and display scale that Rune will stretch frames into.
+            s.update_viewport(rect, scale);
+        });
     shell = shell
         .cursor(s.page_cursor())
         .on_focus_change(|s: &mut State, focused: bool, _tx: &mut Tx| {

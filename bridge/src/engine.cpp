@@ -25,6 +25,7 @@
 #include <dirent.h>
 #include <cstring>
 #include <fcntl.h>
+#include <functional>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
@@ -38,25 +39,139 @@
 // crates/solene-engine/src/real.rs. These offsets are for x86-64 Linux.
 #if defined(__x86_64__) && defined(__linux__)
 static_assert(sizeof(solene_str) == 16);
+static_assert(offsetof(solene_str, data) == 0);
+static_assert(offsetof(solene_str, len) == 8);
 static_assert(sizeof(solene_reply_event) == 48);
+static_assert(offsetof(solene_reply_event, request_id) == 0);
 static_assert(offsetof(solene_reply_event, view_id) == 8);
 static_assert(offsetof(solene_reply_event, created_view_id) == 16);
 static_assert(offsetof(solene_reply_event, status) == 24);
+static_assert(offsetof(solene_reply_event, reserved) == 28);
 static_assert(offsetof(solene_reply_event, message) == 32);
+static_assert(sizeof(solene_view_url_event) == 24);
+static_assert(offsetof(solene_view_url_event, view_id) == 0);
+static_assert(offsetof(solene_view_url_event, url) == 8);
+static_assert(sizeof(solene_view_title_event) == 24);
+static_assert(offsetof(solene_view_title_event, view_id) == 0);
+static_assert(offsetof(solene_view_title_event, title) == 8);
+static_assert(sizeof(solene_history_changed_event) == 16);
+static_assert(offsetof(solene_history_changed_event, view_id) == 0);
+static_assert(offsetof(solene_history_changed_event, can_go_back) == 8);
+static_assert(offsetof(solene_history_changed_event, can_go_forward) == 12);
+static_assert(sizeof(solene_load_progress_event) == 16);
+static_assert(offsetof(solene_load_progress_event, view_id) == 0);
+static_assert(offsetof(solene_load_progress_event, progress) == 8);
+static_assert(sizeof(solene_load_failed_event) == 40);
+static_assert(offsetof(solene_load_failed_event, view_id) == 0);
+static_assert(offsetof(solene_load_failed_event, url) == 8);
+static_assert(offsetof(solene_load_failed_event, message) == 24);
 static_assert(sizeof(solene_cpu_frame) == 32);
+static_assert(offsetof(solene_cpu_frame, width) == 0);
+static_assert(offsetof(solene_cpu_frame, height) == 4);
+static_assert(offsetof(solene_cpu_frame, stride) == 8);
+static_assert(offsetof(solene_cpu_frame, pixel_format) == 12);
+static_assert(offsetof(solene_cpu_frame, pixels) == 16);
+static_assert(offsetof(solene_cpu_frame, pixels_len) == 24);
+static_assert(sizeof(solene_dmabuf_plane) == 12);
+static_assert(offsetof(solene_dmabuf_plane, object_index) == 0);
+static_assert(offsetof(solene_dmabuf_plane, offset) == 4);
+static_assert(offsetof(solene_dmabuf_plane, pitch) == 8);
 static_assert(sizeof(solene_dmabuf_frame) == 48);
+static_assert(offsetof(solene_dmabuf_frame, width) == 0);
+static_assert(offsetof(solene_dmabuf_frame, height) == 4);
+static_assert(offsetof(solene_dmabuf_frame, drm_format) == 8);
+static_assert(offsetof(solene_dmabuf_frame, object_count) == 12);
+static_assert(offsetof(solene_dmabuf_frame, modifier) == 16);
+static_assert(offsetof(solene_dmabuf_frame, object_fds) == 24);
+static_assert(offsetof(solene_dmabuf_frame, planes) == 32);
+static_assert(offsetof(solene_dmabuf_frame, plane_count) == 40);
+static_assert(offsetof(solene_dmabuf_frame, reserved) == 44);
 static_assert(sizeof(solene_frame_ready_event) == 72);
+static_assert(offsetof(solene_frame_ready_event, view_id) == 0);
+static_assert(offsetof(solene_frame_ready_event, frame_id) == 8);
+static_assert(offsetof(solene_frame_ready_event, frame_kind) == 16);
+static_assert(offsetof(solene_frame_ready_event, reserved) == 20);
+static_assert(offsetof(solene_frame_ready_event, frame) == 24);
+static_assert(sizeof(solene_crashed_event) == 24);
+static_assert(offsetof(solene_crashed_event, view_id) == 0);
+static_assert(offsetof(solene_crashed_event, reason) == 8);
+static_assert(sizeof(solene_view_closed_event) == 8);
+static_assert(offsetof(solene_view_closed_event, view_id) == 0);
 static_assert(sizeof(solene_popup_requested_event) == 40);
+static_assert(offsetof(solene_popup_requested_event, popup_id) == 0);
+static_assert(offsetof(solene_popup_requested_event, opener) == 8);
+static_assert(offsetof(solene_popup_requested_event, url) == 16);
+static_assert(offsetof(solene_popup_requested_event, activate) == 32);
+static_assert(offsetof(solene_popup_requested_event, is_popup) == 36);
 static_assert(sizeof(solene_cursor_changed_event) == 16);
+static_assert(offsetof(solene_cursor_changed_event, view_id) == 0);
+static_assert(offsetof(solene_cursor_changed_event, cursor) == 8);
+static_assert(offsetof(solene_cursor_changed_event, reserved) == 12);
 static_assert(sizeof(solene_input_method_state_event) == 88);
+static_assert(offsetof(solene_input_method_state_event, view_id) == 0);
+static_assert(offsetof(solene_input_method_state_event, enabled) == 8);
+static_assert(offsetof(solene_input_method_state_event, sensitive) == 12);
+static_assert(offsetof(solene_input_method_state_event, cursor_position) == 16);
+static_assert(offsetof(solene_input_method_state_event, anchor_position) == 20);
+static_assert(offsetof(solene_input_method_state_event, text_before_cursor) == 24);
+static_assert(offsetof(solene_input_method_state_event, text_after_cursor) == 40);
+static_assert(offsetof(solene_input_method_state_event, has_caret_rect) == 56);
+static_assert(offsetof(solene_input_method_state_event, caret_x) == 60);
+static_assert(offsetof(solene_input_method_state_event, caret_y) == 64);
+static_assert(offsetof(solene_input_method_state_event, caret_width) == 68);
+static_assert(offsetof(solene_input_method_state_event, caret_height) == 72);
+static_assert(offsetof(solene_input_method_state_event, input_mode) == 76);
+static_assert(offsetof(solene_input_method_state_event, reserved) == 80);
 static_assert(sizeof(solene_clipboard_changed_event) == 24);
+static_assert(offsetof(solene_clipboard_changed_event, view_id) == 0);
+static_assert(offsetof(solene_clipboard_changed_event, text) == 8);
 static_assert(sizeof(solene_dialog_requested_event) == 56);
+static_assert(offsetof(solene_dialog_requested_event, dialog_id) == 0);
+static_assert(offsetof(solene_dialog_requested_event, view_id) == 8);
+static_assert(offsetof(solene_dialog_requested_event, type) == 16);
+static_assert(offsetof(solene_dialog_requested_event, reserved) == 20);
+static_assert(offsetof(solene_dialog_requested_event, message) == 24);
+static_assert(offsetof(solene_dialog_requested_event, default_text) == 40);
 static_assert(sizeof(solene_mouse_event) == 64);
+static_assert(offsetof(solene_mouse_event, view_id) == 0);
+static_assert(offsetof(solene_mouse_event, type) == 8);
+static_assert(offsetof(solene_mouse_event, button) == 12);
+static_assert(offsetof(solene_mouse_event, buttons) == 16);
+static_assert(offsetof(solene_mouse_event, modifiers) == 20);
+static_assert(offsetof(solene_mouse_event, click_count) == 24);
+static_assert(offsetof(solene_mouse_event, x) == 28);
+static_assert(offsetof(solene_mouse_event, y) == 32);
+static_assert(offsetof(solene_mouse_event, wheel_delta_x) == 36);
+static_assert(offsetof(solene_mouse_event, wheel_delta_y) == 40);
+static_assert(offsetof(solene_mouse_event, wheel_precision) == 44);
+static_assert(offsetof(solene_mouse_event, scroll_phase) == 48);
+static_assert(offsetof(solene_mouse_event, pointer_type) == 52);
+static_assert(offsetof(solene_mouse_event, reserved) == 56);
 static_assert(sizeof(solene_key_event) == 48);
+static_assert(offsetof(solene_key_event, view_id) == 0);
+static_assert(offsetof(solene_key_event, type) == 8);
+static_assert(offsetof(solene_key_event, modifiers) == 12);
+static_assert(offsetof(solene_key_event, key_code) == 16);
+static_assert(offsetof(solene_key_event, physical_key) == 20);
+static_assert(offsetof(solene_key_event, unmodified_key) == 24);
+static_assert(offsetof(solene_key_event, code_point) == 28);
+static_assert(offsetof(solene_key_event, repeat) == 32);
+static_assert(offsetof(solene_key_event, should_insert_text) == 36);
+static_assert(offsetof(solene_key_event, reserved) == 40);
 static_assert(sizeof(solene_text_input_event) == 40);
+static_assert(offsetof(solene_text_input_event, view_id) == 0);
+static_assert(offsetof(solene_text_input_event, type) == 8);
+static_assert(offsetof(solene_text_input_event, replacement_start) == 12);
+static_assert(offsetof(solene_text_input_event, replacement_length) == 16);
+static_assert(offsetof(solene_text_input_event, reserved) == 20);
+static_assert(offsetof(solene_text_input_event, text) == 24);
 static_assert(sizeof(solene_event) == 96);
+static_assert(offsetof(solene_event, type) == 0);
 static_assert(offsetof(solene_event, u) == 8);
 static_assert(sizeof(solene_bridge_options) == 48);
+static_assert(offsetof(solene_bridge_options, api_version) == 0);
+static_assert(offsetof(solene_bridge_options, flags) == 4);
+static_assert(offsetof(solene_bridge_options, sdk_directory) == 8);
 static_assert(offsetof(solene_bridge_options, profile_directory) == 24);
 static_assert(offsetof(solene_bridge_options, mode) == 40);
 static_assert(offsetof(solene_bridge_options, reserved) == 44);
@@ -70,13 +185,24 @@ class BridgeApplication final : public WebView::Application {
     WEB_VIEW_APPLICATION(BridgeApplication)
 
 public:
-    BridgeApplication(Optional<ByteString> ladybird_binary_path, bool smoke_test)
+    BridgeApplication(Optional<ByteString> ladybird_binary_path, bool smoke_test, std::function<void()> on_signal)
         : WebView::Application(std::move(ladybird_binary_path))
         , m_smoke_test(smoke_test)
+        , m_on_signal(std::move(on_signal))
     {
     }
 
 private:
+    // LibWebView registers process-wide SIGINT/SIGTERM handlers on the engine
+    // thread. A library host must not silently tear down only the engine while
+    // its UI thread keeps running, so forward the signal request to the host
+    // and leave the engine alive until the host shuts it down.
+    virtual void quit_for_signal() override
+    {
+        if (m_on_signal)
+            m_on_signal();
+    }
+
     virtual void create_platform_options(WebView::BrowserOptions& browser_options, WebView::RequestServerOptions&, WebView::WebContentOptions& web_content_options) override
     {
         // The host has no popup blocker: requests become SOLENE_EVENT_POPUP_REQUESTED.
@@ -105,6 +231,7 @@ private:
     }
 
     bool m_smoke_test { false };
+    std::function<void()> m_on_signal;
 };
 
 bool copy_string(solene_str value, std::string& out)
@@ -373,6 +500,8 @@ bool BridgeEngine::start()
 
 solene_status BridgeEngine::shutdown()
 {
+    if (m_thread.joinable() && std::this_thread::get_id() == m_thread.get_id())
+        return SOLENE_STATUS_INVALID_REQUEST;
     {
         std::unique_lock lock(m_mutex);
         if (m_state == State::Closed) {
@@ -479,55 +608,65 @@ void BridgeEngine::run()
             app_directory = LexicalPath::join(ByteString { SOLENE_BRIDGE_DEFAULT_SDK_DIR }, "bin"sv).string();
         }
 
-        auto app_or_error = BridgeApplication::create(app_arguments, Optional<ByteString> { app_directory }, smoke_test);
+        auto app_or_error = BridgeApplication::create(app_arguments, Optional<ByteString> { app_directory }, smoke_test,
+            std::function<void()> { [this] {
+                emit_shutdown_requested();
+            } });
         if (app_or_error.is_error()) {
             warnln("solene-bridge: failed to initialize LibWebView: {}", app_or_error.error());
         } else {
             OwnPtr<WebView::Application> application = app_or_error.release_value();
 
-            // Telemetry stays off for both modes: no crash uploads/saving, no background networking, no update
-            // checks. Site issue reports have no host hook and are never triggered. The SDK is built with
-            // LADYBIRD_ENABLE_UPDATE_CHECK=OFF, and these settings remain off if that changes.
-            auto& settings = WebView::Application::settings();
-            settings.set_crash_report_sending(WebView::CrashReportSending::NeverSend);
-            settings.set_background_networking_enabled(false);
-            settings.set_filter_list_updates_enabled(false);
-#if defined(LADYBIRD_HAS_UPDATE_CHECK)
-            settings.set_update_checks_enabled(false);
-#endif
-            if (auto result = settings.complete_first_run(); result.is_error())
-                warnln("solene-bridge: could not complete first-run settings: {}", result.error());
-
-            auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
-            auto theme_or_error = Gfx::load_system_theme(theme_path.string());
-            if (theme_or_error.is_error()) {
-                warnln("solene-bridge: failed to load theme '{}': {}", theme_path.string(), theme_or_error.error());
+            if (application->should_exit_after_profile_coordination()) {
+                // Another browser process owns this profile; LibWebView returned
+                // successfully without creating Settings or launching services.
+                warnln("solene-bridge: profile is already in use by another browser process");
             } else {
-                m_theme = theme_or_error.release_value();
-                WebView::Application::the().set_browser_system_theme(m_theme);
+                // Telemetry stays off for both modes: no crash uploads/saving, no background networking, no update
+                // checks. Site issue reports have no host hook and are never triggered. The SDK is built with
+                // LADYBIRD_ENABLE_UPDATE_CHECK=OFF, and these settings remain off if that changes.
+                auto& settings = WebView::Application::settings();
+                settings.set_crash_report_sending(WebView::CrashReportSending::NeverSend);
+                settings.set_background_networking_enabled(false);
+                settings.set_filter_list_updates_enabled(false);
+#if defined(LADYBIRD_HAS_UPDATE_CHECK)
+                settings.set_update_checks_enabled(false);
+#endif
+                if (auto result = settings.complete_first_run(); result.is_error())
+                    warnln("solene-bridge: could not complete first-run settings: {}", result.error());
 
-                m_wake_notifier = Core::Notifier::construct(m_wake_read_fd, Core::Notifier::Type::Read);
-                m_wake_notifier->on_activation = [this] {
-                    drain_wake_pipe();
-                    process_commands();
-                };
+                auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
+                auto theme_or_error = Gfx::load_system_theme(theme_path.string());
+                if (theme_or_error.is_error()) {
+                    warnln("solene-bridge: failed to load theme '{}': {}", theme_path.string(), theme_or_error.error());
+                } else {
+                    m_theme = theme_or_error.release_value();
+                    WebView::Application::the().set_browser_system_theme(m_theme);
 
-                {
-                    std::lock_guard lock(m_mutex);
-                    m_init_status = SOLENE_STATUS_OK;
-                    m_state = State::Running;
-                }
-                m_condition.notify_all();
-                initialized = true;
+                    m_wake_notifier = Core::Notifier::construct(m_wake_read_fd, Core::Notifier::Type::Read);
+                    m_wake_notifier->on_activation = [this] {
+                        drain_wake_pipe();
+                        process_commands();
+                    };
 
-                event_loop.exec();
+                    {
+                        std::lock_guard lock(m_mutex);
+                        m_init_status = SOLENE_STATUS_OK;
+                        m_state = State::Running;
+                    }
+                    m_condition.notify_all();
+                    initialized = true;
 
-                destroy_all_views(true);
-                helper_pids = collect_helper_pids();
-                if (m_wake_notifier) {
-                    m_wake_notifier->on_activation = nullptr;
-                    m_wake_notifier->close();
-                    m_wake_notifier = nullptr;
+                    event_loop.exec();
+
+                    m_tearing_down = true;
+                    destroy_all_views(true);
+                    helper_pids = collect_helper_pids();
+                    if (m_wake_notifier) {
+                        m_wake_notifier->on_activation = nullptr;
+                        m_wake_notifier->close();
+                        m_wake_notifier = nullptr;
+                    }
                 }
             }
         }
@@ -560,7 +699,37 @@ void BridgeEngine::process_commands()
         }
         if (batch.empty())
             break;
-        for (auto const& command : batch) {
+        for (size_t i = 0; i < batch.size(); ++i) {
+            auto const& command = batch[i];
+            if (command.kind == CommandKind::Resize) {
+                // Coalesce consecutive valid Resize commands for the same view in one batch
+                // so fast window/sidebar drags do not queue stale intermediate compositor resizes.
+                bool superseded = false;
+                for (size_t j = i + 1; j < batch.size(); ++j) {
+                    auto const& later = batch[j];
+                    if (later.kind == CommandKind::Shutdown)
+                        break;
+                    if (later.view_id != command.view_id)
+                        continue;
+                    if (later.kind == CommandKind::Resize) {
+                        if (device_viewport_size(later.viewport_width, later.viewport_height, later.scale).has_value())
+                            superseded = true;
+                        break;
+                    }
+                    // An order-sensitive command for this view sits between the two resizes.
+                    break;
+                }
+                if (superseded) {
+                    if (!m_views.contains(command.view_id)) {
+                        emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
+                    } else if (!device_viewport_size(command.viewport_width, command.viewport_height, command.scale).has_value()) {
+                        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid viewport"sv);
+                    } else {
+                        emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
+                    }
+                    continue;
+                }
+            }
             handle_command(command);
             if (command.kind == CommandKind::Shutdown) {
                 stopped = true;
@@ -628,7 +797,10 @@ void BridgeEngine::handle_command(Command const& command)
         handle_resize(command);
         break;
     case CommandKind::ReleaseFrame:
-        handle_release_frame(command);
+        handle_release_frame(command, true);
+        break;
+    case CommandKind::ReleaseFrameSilent:
+        handle_release_frame(command, false);
         break;
     case CommandKind::AnswerPopup:
         handle_answer_popup(command);
@@ -750,22 +922,21 @@ void BridgeEngine::handle_resize(Command const& command)
     emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
 }
 
-void BridgeEngine::handle_release_frame(Command const& command)
+void BridgeEngine::handle_release_frame(Command const& command, bool send_reply)
 {
     if (!m_views.contains(command.view_id)) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
+        if (send_reply)
+            emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
         return;
     }
     auto frames = m_outstanding_frames.find(command.view_id);
-    if (frames != m_outstanding_frames.end()) {
-        auto it = std::find(frames->second.begin(), frames->second.end(), command.frame_id);
-        if (it != frames->second.end()) {
-            frames->second.erase(it);
+    if (frames != m_outstanding_frames.end() && frames->second.erase(command.frame_id) > 0) {
+        if (send_reply)
             emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
-            return;
-        }
+        return;
     }
-    emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "unknown frame"sv);
+    if (send_reply)
+        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "unknown frame"sv);
 }
 
 void BridgeEngine::handle_answer_popup(Command const& command)
@@ -867,19 +1038,22 @@ String BridgeEngine::create_popup_view(BridgeView& opener, WebView::CanonicalTra
         return {};
     }
 
-    auto* view_pointer = view.get();
+    auto view_handle = view->handle();
+    auto opener_id = opener.bridge_id();
     auto url_bytes = traversable.active_document_url().serialize().to_byte_string();
     m_views.emplace(id, std::move(view));
 
     auto popup_id = m_next_popup_id++;
     m_pending_popups.emplace(popup_id, id);
-    emit_popup_requested(popup_id, opener.bridge_id(), url_bytes.view(), activate_tab, is_popup);
+    emit_popup_requested(popup_id, opener_id, url_bytes.view(), activate_tab, is_popup);
 
-    return view_pointer->handle();
+    return view_handle;
 }
 
 void BridgeEngine::request_view_close_from_page(solene_view_id view_id)
 {
+    if (m_tearing_down)
+        return;
     auto view = m_views.find(view_id);
     if (view == m_views.end())
         return;
@@ -984,17 +1158,23 @@ void BridgeEngine::emit_load_failed(solene_view_id view_id, StringView url, Stri
     emit(event);
 }
 
-void BridgeEngine::emit_frame_ready(solene_view_id view_id, Gfx::Bitmap const& bitmap)
+void BridgeEngine::emit_frame_ready(solene_view_id view_id, Gfx::Bitmap const& bitmap, Gfx::IntSize frame_size)
 {
+    if (!m_callback)
+        return;
     int32_t pixel_format = 0;
     switch (bitmap.format()) {
     case Gfx::BitmapFormat::BGRA8888:
-    case Gfx::BitmapFormat::BGRx8888:
         pixel_format = SOLENE_PIXEL_FORMAT_BGRA8888_PREMULTIPLIED;
         break;
+    case Gfx::BitmapFormat::BGRx8888:
+        pixel_format = SOLENE_PIXEL_FORMAT_BGRX8888;
+        break;
     case Gfx::BitmapFormat::RGBA8888:
-    case Gfx::BitmapFormat::RGBx8888:
         pixel_format = SOLENE_PIXEL_FORMAT_RGBA8888_PREMULTIPLIED;
+        break;
+    case Gfx::BitmapFormat::RGBx8888:
+        pixel_format = SOLENE_PIXEL_FORMAT_RGBX8888;
         break;
     default:
         return;
@@ -1002,17 +1182,24 @@ void BridgeEngine::emit_frame_ready(solene_view_id view_id, Gfx::Bitmap const& b
 
     if (bitmap.width() <= 0 || bitmap.height() <= 0)
         return;
+    int painted_width = frame_size.width() > 0 ? std::min(frame_size.width(), bitmap.width()) : bitmap.width();
+    int painted_height = frame_size.height() > 0 ? std::min(frame_size.height(), bitmap.height()) : bitmap.height();
+    if (painted_width <= 0 || painted_height <= 0)
+        return;
+
     auto const* pixels = bitmap.scanline_u8(0);
     if (!pixels)
         return;
-    size_t pixels_len = bitmap.data_size();
+    size_t stride = bitmap.pitch();
+    size_t row_bytes = static_cast<size_t>(painted_width) * 4;
+    if (stride < row_bytes)
+        return;
+    size_t pixels_len = static_cast<size_t>(painted_height) * stride;
+    if (pixels_len > bitmap.data_size())
+        return;
 
     auto frame_id = m_next_frame_id++;
-    auto& outstanding = m_outstanding_frames[view_id];
-    outstanding.push_back(frame_id);
-    static constexpr size_t maximum_outstanding_frames = 256;
-    if (outstanding.size() > maximum_outstanding_frames)
-        outstanding.pop_front();
+    m_outstanding_frames[view_id].insert(frame_id);
 
     solene_event event {};
     event.type = SOLENE_EVENT_FRAME_READY;
@@ -1020,9 +1207,9 @@ void BridgeEngine::emit_frame_ready(solene_view_id view_id, Gfx::Bitmap const& b
     event.u.frame_ready.frame_id = frame_id;
     event.u.frame_ready.frame_kind = SOLENE_FRAME_KIND_CPU;
     event.u.frame_ready.reserved = 0;
-    event.u.frame_ready.frame.cpu.width = static_cast<uint32_t>(bitmap.width());
-    event.u.frame_ready.frame.cpu.height = static_cast<uint32_t>(bitmap.height());
-    event.u.frame_ready.frame.cpu.stride = static_cast<uint32_t>(bitmap.pitch());
+    event.u.frame_ready.frame.cpu.width = static_cast<uint32_t>(painted_width);
+    event.u.frame_ready.frame.cpu.height = static_cast<uint32_t>(painted_height);
+    event.u.frame_ready.frame.cpu.stride = static_cast<uint32_t>(stride);
     event.u.frame_ready.frame.cpu.pixel_format = pixel_format;
     event.u.frame_ready.frame.cpu.pixels = pixels;
     event.u.frame_ready.frame.cpu.pixels_len = pixels_len;
@@ -1059,6 +1246,13 @@ void BridgeEngine::emit_view_closed(solene_view_id view_id)
     emit(event);
 }
 
+void BridgeEngine::emit_shutdown_requested()
+{
+    solene_event event {};
+    event.type = SOLENE_EVENT_SHUTDOWN_REQUESTED;
+    emit(event);
+}
+
 }
 
 extern "C" {
@@ -1084,6 +1278,8 @@ solene_status solene_bridge_create(solene_bridge_options const* options, solene_
         return SOLENE_STATUS_INVALID_REQUEST;
     if (options->profile_directory.len > 0 && !options->profile_directory.data)
         return SOLENE_STATUS_INVALID_REQUEST;
+    if (solene::contains_nul(options->sdk_directory) || solene::contains_nul(options->profile_directory))
+        return SOLENE_STATUS_INVALID_REQUEST;
     if (options->reserved != 0)
         return SOLENE_STATUS_INVALID_REQUEST;
     if (options->mode != SOLENE_BRIDGE_MODE_NORMAL && options->mode != SOLENE_BRIDGE_MODE_SMOKE_TEST)
@@ -1092,6 +1288,8 @@ solene_status solene_bridge_create(solene_bridge_options const* options, solene_
         if (options->profile_directory.len == 0)
             return SOLENE_STATUS_INVALID_REQUEST;
         if (options->profile_directory.data[0] != '/')
+            return SOLENE_STATUS_INVALID_REQUEST;
+        if (!solene::is_well_formed_utf8(options->profile_directory))
             return SOLENE_STATUS_INVALID_REQUEST;
     }
 
@@ -1102,7 +1300,9 @@ solene_status solene_bridge_create(solene_bridge_options const* options, solene_
     auto engine = std::make_unique<solene::BridgeEngine>(*options, callback, user_data);
     if (!engine->start()) {
         engine.reset();
-        solene::s_engine_exists.store(false);
+        // LibWebView/LibCore process-global state may already have been
+        // touched by the failed start, so keep the one-engine restriction for
+        // the rest of this process's lifetime.
         return SOLENE_STATUS_BACKEND_ERROR;
     }
     *out_bridge = reinterpret_cast<solene_bridge*>(engine.release());
@@ -1123,7 +1323,8 @@ void solene_bridge_destroy(solene_bridge* bridge)
     auto* engine = reinterpret_cast<solene::BridgeEngine*>(bridge);
     (void)engine->shutdown();
     delete engine;
-    solene::s_engine_exists.store(false);
+    // LibCore's process-global event loop/signal state cannot be restarted safely;
+    // keep the one-engine-per-process restriction for the lifetime of the process.
 }
 
 static solene_status enqueue_for(solene_bridge* bridge, solene::Command command)
@@ -1236,11 +1437,22 @@ solene_status solene_bridge_resize(solene_bridge* bridge, solene_request_id requ
 
 solene_status solene_bridge_release_frame(solene_bridge* bridge, solene_request_id request_id, solene_view_id view_id, solene_frame_id frame_id)
 {
-    if (!bridge)
+    if (!bridge || frame_id == 0)
         return SOLENE_STATUS_INVALID_REQUEST;
     solene::Command command;
     command.kind = solene::CommandKind::ReleaseFrame;
     command.request_id = request_id;
+    command.view_id = view_id;
+    command.frame_id = frame_id;
+    return enqueue_for(bridge, std::move(command));
+}
+
+solene_status solene_bridge_release_frame_silent(solene_bridge* bridge, solene_view_id view_id, solene_frame_id frame_id)
+{
+    if (!bridge || frame_id == 0)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    solene::Command command;
+    command.kind = solene::CommandKind::ReleaseFrameSilent;
     command.view_id = view_id;
     command.frame_id = frame_id;
     return enqueue_for(bridge, std::move(command));
@@ -1262,6 +1474,8 @@ solene_status solene_bridge_answer_popup(solene_bridge* bridge, solene_request_i
 solene_status solene_bridge_send_mouse_event(solene_bridge* bridge, solene_request_id request_id, solene_mouse_event const* event)
 {
     if (!bridge || !event)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    if (event->reserved != 0 || !solene::modifiers_are_valid(event->modifiers))
         return SOLENE_STATUS_INVALID_REQUEST;
     solene::Command command;
     command.kind = solene::CommandKind::SendMouseEvent;
@@ -1286,6 +1500,8 @@ solene_status solene_bridge_send_key_event(solene_bridge* bridge, solene_request
 {
     if (!bridge || !event)
         return SOLENE_STATUS_INVALID_REQUEST;
+    if (event->reserved != 0 || !solene::modifiers_are_valid(event->modifiers))
+        return SOLENE_STATUS_INVALID_REQUEST;
     solene::Command command;
     command.kind = solene::CommandKind::SendKeyEvent;
     command.request_id = request_id;
@@ -1303,7 +1519,7 @@ solene_status solene_bridge_send_key_event(solene_bridge* bridge, solene_request
 
 solene_status solene_bridge_send_text_input(solene_bridge* bridge, solene_request_id request_id, solene_text_input_event const* event)
 {
-    if (!bridge || !event)
+    if (!bridge || !event || event->reserved != 0)
         return SOLENE_STATUS_INVALID_REQUEST;
     solene::Command command;
     command.kind = solene::CommandKind::SendTextInput;
@@ -1344,6 +1560,8 @@ solene_status solene_bridge_set_view_visible(solene_bridge* bridge, solene_reque
 solene_status solene_bridge_set_clipboard_text(solene_bridge* bridge, solene_request_id request_id, solene_str text)
 {
     if (!bridge)
+        return SOLENE_STATUS_INVALID_REQUEST;
+    if (!solene::is_well_formed_utf8(text))
         return SOLENE_STATUS_INVALID_REQUEST;
     solene::Command command;
     command.kind = solene::CommandKind::SetClipboardText;

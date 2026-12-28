@@ -11,11 +11,12 @@ void BridgeView::request_alert(Utf16String const& message)
     if (m_detached)
         return;
     auto message_utf8 = message.to_well_formed_utf8().to_byte_string();
-    auto dialog_id = m_engine.register_dialog(m_bridge_id, SOLENE_DIALOG_ALERT);
+    auto dialog_id = m_engine.allocate_dialog_id();
     if (m_suppressed) {
         m_suppressed_dialogs.append(QueuedDialog { dialog_id, SOLENE_DIALOG_ALERT, message_utf8, {} });
         return;
     }
+    m_engine.track_dialog(dialog_id, m_bridge_id, SOLENE_DIALOG_ALERT);
     m_engine.emit_dialog_requested(dialog_id, m_bridge_id, SOLENE_DIALOG_ALERT, message_utf8.view(), {});
 }
 
@@ -24,11 +25,12 @@ void BridgeView::request_confirm(Utf16String const& message)
     if (m_detached)
         return;
     auto message_utf8 = message.to_well_formed_utf8().to_byte_string();
-    auto dialog_id = m_engine.register_dialog(m_bridge_id, SOLENE_DIALOG_CONFIRM);
+    auto dialog_id = m_engine.allocate_dialog_id();
     if (m_suppressed) {
         m_suppressed_dialogs.append(QueuedDialog { dialog_id, SOLENE_DIALOG_CONFIRM, message_utf8, {} });
         return;
     }
+    m_engine.track_dialog(dialog_id, m_bridge_id, SOLENE_DIALOG_CONFIRM);
     m_engine.emit_dialog_requested(dialog_id, m_bridge_id, SOLENE_DIALOG_CONFIRM, message_utf8.view(), {});
 }
 
@@ -38,11 +40,12 @@ void BridgeView::request_prompt(Utf16String const& message, Utf16String const& d
         return;
     auto message_utf8 = message.to_well_formed_utf8().to_byte_string();
     auto default_utf8 = default_text.to_well_formed_utf8().to_byte_string();
-    auto dialog_id = m_engine.register_dialog(m_bridge_id, SOLENE_DIALOG_PROMPT);
+    auto dialog_id = m_engine.allocate_dialog_id();
     if (m_suppressed) {
         m_suppressed_dialogs.append(QueuedDialog { dialog_id, SOLENE_DIALOG_PROMPT, message_utf8, default_utf8 });
         return;
     }
+    m_engine.track_dialog(dialog_id, m_bridge_id, SOLENE_DIALOG_PROMPT);
     m_engine.emit_dialog_requested(dialog_id, m_bridge_id, SOLENE_DIALOG_PROMPT, message_utf8.view(),
         default_utf8.view());
 }
@@ -138,11 +141,21 @@ void BridgeEngine::emit_dialog_requested(solene_dialog_id dialog_id, solene_view
     emit(event);
 }
 
+solene_dialog_id BridgeEngine::allocate_dialog_id()
+{
+    return m_next_dialog_id++;
+}
+
 solene_dialog_id BridgeEngine::register_dialog(solene_view_id view_id, int32_t dialog_type)
 {
-    auto dialog_id = m_next_dialog_id++;
-    m_pending_dialogs.emplace(dialog_id, PendingDialog { view_id, dialog_type });
+    auto dialog_id = allocate_dialog_id();
+    track_dialog(dialog_id, view_id, dialog_type);
     return dialog_id;
+}
+
+void BridgeEngine::track_dialog(solene_dialog_id dialog_id, solene_view_id view_id, int32_t dialog_type)
+{
+    m_pending_dialogs.emplace(dialog_id, PendingDialog { view_id, dialog_type });
 }
 
 void BridgeEngine::remove_pending_dialogs_for_view(solene_view_id view_id)
@@ -163,16 +176,38 @@ void BridgeEngine::handle_set_visible(Command const& command)
         return;
     }
     auto visible = command.flag != 0;
+    bool was_visible = view->is_visible();
+    view->set_visible_state(visible);
     view->set_system_visibility_state(visible ? Web::HTML::VisibilityState::Visible : Web::HTML::VisibilityState::Hidden);
     view->set_current_tab_of_window(visible);
     view->set_accepts_input(visible);
     if (!visible)
         view->set_has_system_focus(false);
     emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
+    // When a hidden tab becomes visible again (for example after loading in the background),
+    // immediately surface its latest displayed backing store without forcing a resize.
+    if (visible && !was_visible && view->should_emit())
+        view->emit_current_frame();
+}
+
+void BridgeEngine::set_clipboard_text(std::string text)
+{
+    m_clipboard_text = std::move(text);
+    if (!WebView::Application::is_initialized())
+        return;
+    // Keep Application::m_clipboard in step with the host-supplied clipboard so
+    // page reads and paste-confirmation origin checks see the same text.
+    StringView view { m_clipboard_text.data(), m_clipboard_text.size() };
+    auto app_text = String::from_utf8_without_validation(view.bytes());
+    WebView::Application::the().set_clipboard_text(move(app_text), WebView::Application::ClipboardType::Text);
 }
 
 void BridgeEngine::handle_set_clipboard_text(Command const& command)
 {
+    if (!is_well_formed_utf8({ command.text.data(), command.text.size() })) {
+        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, 0, 0, "invalid UTF-8 clipboard text"sv);
+        return;
+    }
     set_clipboard_text(command.text);
     emit_reply(command.request_id, SOLENE_STATUS_OK);
 }
@@ -182,6 +217,10 @@ void BridgeEngine::handle_copy_selection(Command const& command)
     auto* view = m_views.contains(command.view_id) ? m_views.at(command.view_id).get() : nullptr;
     if (!view) {
         emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
+        return;
+    }
+    if (!view->accepts_input()) {
+        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "view is hidden"sv);
         return;
     }
     view->copy_selection();
@@ -195,6 +234,10 @@ void BridgeEngine::handle_cut_selection(Command const& command)
         emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
         return;
     }
+    if (!view->accepts_input()) {
+        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "view is hidden"sv);
+        return;
+    }
     view->cut_selection();
     emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
 }
@@ -204,6 +247,10 @@ void BridgeEngine::handle_paste_from_clipboard(Command const& command)
     auto* view = m_views.contains(command.view_id) ? m_views.at(command.view_id).get() : nullptr;
     if (!view) {
         emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
+        return;
+    }
+    if (!view->accepts_input()) {
+        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "view is hidden"sv);
         return;
     }
     view->paste_from_clipboard(Web::Clipboard::PasteMode::AllMimeTypes);
@@ -225,6 +272,11 @@ void BridgeEngine::handle_answer_dialog(Command const& command)
         return;
     }
     auto* view = view_iterator->second.get();
+    if (view->is_suppressed()) {
+        m_pending_dialogs.erase(pending);
+        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, info.view_id, 0, "dialog is suppressed"sv);
+        return;
+    }
     Optional<Utf16String> prompt_text;
     if (info.type == SOLENE_DIALOG_PROMPT && command.flag != 0) {
         auto parsed = utf8_to_utf16(StringView { command.text.data(), command.text.size() });
