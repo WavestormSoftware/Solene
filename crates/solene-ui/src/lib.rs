@@ -1,7 +1,6 @@
 pub mod theme;
 
 pub(crate) mod app;
-pub(crate) mod basics;
 pub(crate) mod icons;
 pub(crate) mod input_map;
 pub(crate) mod state;

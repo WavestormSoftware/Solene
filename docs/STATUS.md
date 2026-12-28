@@ -500,3 +500,583 @@ page at startup.
 - Phase 2 ASan: bridge+bridge-smoke built with `-fsanitize=address`;
   `detect_leaks=0` run exit 0; default LSan reports 599 B system fontconfig
   leak (see Gate checks).
+
+## Phase 3-5 work on `phase-3-5` (started 28 Dec 2026)
+
+### Part A: foundation
+
+- `crates/solene-ui/src/state.rs` split into `state/{mod,tabs,address,frames,
+  input,dialogs,config,actions,scenes}.rs` with tests split under
+  `state/tests/{core,tabs,address,frames,input,dialogs,config,actions}.rs`
+  (behaviour preserved; all 62 UI tests still pass before new tests).
+  `state/dialogs.rs` now owns page dialogs, clipboard, errors, popups and the
+  shared prompt queue.
+- `bridge/src/engine.cpp` split into `engine.cpp` (host/lifecycle), 
+  `commands.cpp` (command dispatch/handlers), `frames.cpp` (frame emit/release
+  and view frame hooks), `api.cpp` (C ABI wrappers) and a new `prompts.cpp`.
+  `crates/solene-engine/src/real.rs` split into `real/{mod,ffi,events,commands,
+  tests}.rs`. Bridge builds cleanly.
+- Bridge API version raised to 3. Clipboard reads no longer auto-accept:
+  `SOLENE_EVENT_CLIPBOARD_READ_REQUESTED` + `solene_bridge_answer_clipboard_read`
+  replace the automatic `on_answer(true)`; pending reads are denied on view
+  close/crash. The UI shows a modal prompt naming the site; safe choice is
+  `Block` and focused; navigating away/crashing/closing the view closes the
+  prompt and denies the read. `real-smoke --normal` now waits for the prompt
+  event and answers allow explicitly; smoke/test mode keeps LibWebView's
+  auto-deny.
+- Shared prompt system in `state/dialogs.rs` +
+  `view/prompts.rs`: one queue/renderer for clipboard, popups and future
+  permissions/downloads/extensions; modal prompts are rendered last at the root
+  over a hit-blocking scrim, labelled `alertdialog`, with the safe action
+  autofocused and the site named; prompts are tied to their tab/view and closed
+  on navigation/crash/close.
+- Popup blocker: popups need a recent user gesture on the active, visible
+  opener tab (within 5 s) or an `allow for this site` entry; otherwise
+  `AnswerPopup` is rejected and a small `popup-blocked-notice` card (with `Keep
+  blocked` and `Allow for this site`) is shown for that tab. One gesture
+  authorizes one popup; navigation clears it, and background tabs cannot use an
+  old gesture. Allowing records the origin (scheme, host and port; private
+  origins use a separate `private:` scope), opens the blocked URL in a tab, and
+  allows later popups from that origin. Notices close on navigation/tab close.
+  Review fixes: crash cancels pending clipboard reads, view destruction detaches
+  handlers before cancelling reads (and detached/no-callback views deny
+  immediately), and `PopupRequest` keeps the opener's private flag so a popup
+  whose opener closed before `ViewCreated` still opens private.
+- Action list in `solene-core/src/actions.rs` (36 named actions, labels, default
+  chords); `state/actions.rs` dispatches through it, menus and toolbar buttons
+  call `run_action`, and shortcut defaults/fallback come from the same list.
+- Keyboard-only focus outline: removed transparent/no-focus-ring overrides on
+  chrome and set Rune's default `focus_ring(2.0, 2.0, accent)`; Rune shows it
+  only after keyboard focus, not after mouse presses.
+- Multi-window design: Rune supports shared-state secondary windows
+  (`SharedWindowSpec` + `App::shared_window`/`Tx::open_shared_window`) and
+  LibWebView supports many views in one Application; added `WindowId`,
+  `WindowState` and `WindowSet` to `solene-core` (main window ID 1, private flag,
+  active/focus/visibility) for phase 3 private windows and phase 4 window
+  reports.
+
+### Part B: phase 3 everyday features
+
+State: implemented and verified on branch `phase-3-5` (uncommitted at the
+time of writing this section; committed together with this note).
+
+#### What works
+
+- **Session restore and closed tabs:** tabs (URL, title, pinned, active index)
+  persist to `<data>/session.toml` through `solene-core::SessionStore` using
+  atomic temp+rename writes. Restore creates only the saved active tab's engine
+  view; background tabs are lazy and load when selected. Session saves are
+  debounced (~1 s) on tab changes and flushed on close/quit. Closing a non-private
+  tab records it on a 20-entry reopen stack (`Ctrl+Shift+T` / action). Private
+  windows neither restore nor write a session file.
+- **History and bookmarks:** `solene://history` and `solene://bookmarks` are
+  native Rune pages (no engine view). History uses LibWebView `HistoryStore`
+  backed by `<profile-data>/History.db` (SQLite, with FaviconStore schema
+  migrations; temporary profiles and smoke tests use the transient in-memory
+  store). Loaded pages are recorded by `BridgeView::did_visit_page` /
+  `did_change_visited_page_title`; private views and internal schemes are
+  skipped. The page lists entries with title/URL/visits/last-visited time,
+  filters by query, opens entries, removes entries (`HistoryRemove`) and shows
+  loading/empty states. Bookmarks persist to `<data>/bookmarks.toml`, support
+  add/remove/open, and import Netscape HTML bookmark files from an in-page path
+  panel (`~/` expansion; private windows reject writes). Navigating directly to
+  `solene://history` or `solene://downloads` triggers the corresponding engine
+  sync request.
+- **Downloads:** `FileDownloaderObserver` streams added/updated/removed events
+  with status, progress, sizes, retry/resume flags and error. `solene://downloads`
+  lists rows with progress bars, status-specific Pause/Cancel/Resume/Retry/
+  Remove actions and Open/Show in folder for completed local files (only
+  absolute engine-supplied paths; `xdg-open`), filtered by private mode.
+  Downloads start from links/context menu or `DownloadUrl`; path confirmation
+  uses a modal prompt (`Save download as`, safe Cancel, validated absolute
+  path) when the host is not headless. Smoke/test mode saves downloads to a
+  per-process temporary directory instead of the user's Downloads folder.
+- **Find in page:** action/shortcut opens a focusable bar (`Ctrl+F`, F3 etc.);
+  typing sends `FindInPage`, Enter/Shift+Enter and prev/next buttons send
+  next/previous, count shows `n of total` or `No results`, Escape closes and
+  sends `FindEnd`. Results are active-view scoped via LibWebView's find
+  callback.
+- **Per-site zoom:** Zoom in/out/reset send engine commands; `ZoomChanged`
+  updates a toolbar zoom indicator (e.g. `110%`) and reset; LibWebView persists
+  zoom per host through its Settings store.
+- **Context menus:** Right-click emits `ContextMenuRequested` with kind/position
+  and page/link/image/media/selection fields; native overlay menus offer link
+  (open new tab, copy link, download/save link), image (copy, open, save), media
+  (play/pause, mute, controls, loop, statistics, PiP, fullscreen), edit
+  (cut/copy/paste/select all when editable), selection search/copy, page
+  back/forward/reload/open in another browser. Escape/scrim closes; keyboard
+  focus restores to the page.
+- **Permission prompts, HTTP auth, file picker and download path dialogs:**
+  `PermissionRequest` (camera, geolocation, microphone, notifications; question
+  and system-denied notice) shows a modal naming the site with safe `Block`,
+  `Allow once` and `Allow always` (system-denied has only safe Close);
+  `AnswerPermission` maps all outcomes and cancels stale prompts on navigation/
+  crash/close. HTTP 401 `AuthenticationRequest` shows host + username/password
+  modal (password secure input, safe Cancel focused, no logging); answers send
+  credentials or cancel. File picker modal lists directories/files (dirs first,
+  cap 200), supports single/multiple selection, accepted types text, Up and
+  Cancel/Open, and sends absolute selected paths. Download path modal is
+  app-level, prefilled with the suggested path, validates absolute non-NUL
+  paths and safe Cancel.
+- **Search engines, bangs, suggestions:** address bar supports configured
+  engines (duckduckgo, google, bing, brave, startpage, kagi, ecosia, mojeek,
+  qwant, yahoo, yandex), config bangs, and recent/bookmark/history/suggestions
+  merging with dedup/cap 8. `ConfigureSearch` sends the configured engine and
+  `suggestions` flag once at app setup and on config reload/typing;
+  `search.suggestions` defaults to **false**. With suggestions off, the bridge
+  never starts a remote request; autocomplete returns local history only.
+  When enabled, remote suggestions use LibWebView's configured search engine
+  suggestions URL via RequestServer and JSON parsing, merging with local
+  results.
+- **Open in another browser:** action launches the active non-internal URL via
+  `SOLENE_OTHER_BROWSER`/`BROWSER`, then common browsers, then `xdg-open`,
+  passing the URL as a literal argument (no shell).
+- **Private windows:** `--private` (and the `window.private` action, which
+  spawns the current executable with tooling/URL flags stripped and `--private`
+  added) starts a separate process with an ephemeral LibWebView profile under
+  `/tmp/solene-private-<pid>-<nanos>` and an ephemeral Solene data directory
+  (`session`, bookmarks, downloads). Engine views use LibWebView's private
+  browsing session. Bookmarks toggling/import and session saves are disabled;
+  page downloads stay private-session. Private mode calls Rune's
+  `orderly_exit()` so post-run cleanup executes before Rune's default fast exit;
+  a graceful close removes both temporary directories and leaves the configured
+  XDG data/config directories untouched (verified live with mock and real
+  engines).
+- **GPU frames (dma-buf):** Bridge API v5 adds `ConfigurePresentationGpu` and
+  `SetViewCpuFrames`; `BridgeApplication` probes LibGfx's default Vulkan device
+  identity so the Compositor picks the same discrete GPU, and forwards Rune's
+  render node (`/dev/dri/renderD*` major:minor) and `import_formats()` DRM
+  modifiers. `BridgeView` sets `presents_from_cpu_memory(false)` once enabled
+  and overrides `release_backing_store` to defer release until the host's frame
+  acknowledgement. The UI converts `SOLENE_FRAME_KIND_DMABUF` frames via
+  `DmabufBuffer::from_planes` + `GpuFrame::from_dmabuf`, keeps the frame alive
+  until Rune's `on_release` callback wakes the UI, and sends `ReleaseFrame`
+  then. Dma-buf events clamp to the painted viewport rect like CPU frames (so a
+  larger over-allocated backing store cannot crop/scale the page). Any
+  conversion/push error, or `NativeSurface::last_error()`, switches
+  the affected view to CPU frames (`SetViewCpuFrames use_cpu=true`) without a
+  restart; diagnostics offers Retry GPU frames and Use CPU frames for live
+  fallback/retry. Frame delivery accepts scale factors above 2× (clamp 1–4×).
+- **Diagnostics:** `solene://diagnostics` shows presentation mode (GPU dma-buf /
+  CPU / fallback), GPU configuration, render node, modifier count, dma-buf vs
+  CPU frame counts, last import error, fallback view list, engine capabilities,
+  viewport size/scale, active view and private flag.
+- **Mock scenes / screenshots:** added 13 scenes (`history`, `bookmarks`,
+  `bookmarks-import`, `downloads`, `find`, `context-menu`, `popup-blocked`,
+  `prompt-permission`, `prompt-auth`, `prompt-file-picker`,
+  `prompt-download-path`, `diagnostics-gpu`, `diagnostics-cpu`) rendered in
+  neutral light, neutral dark and wavestorm at 1280×800 @2×:
+  `target/ui-check/{neutral-light,neutral-dark,wavestorm}-<scene>.png` (39 new
+  images; reviewed via contact sheets).
+
+#### Tests and checks
+
+- `cargo xtask check` (fmt, clippy `-D warnings`, workspace tests, boundary
+  checks, layout/forbidden-name checks) — passed after Part B changes and after
+  the Part B review fixes.
+- UI tests: **127 passed** (`cargo test -p solene-ui`), including new session,
+  history/bookmark view, downloads, find/zoom, context-menu, dialogs/permission/
+  auth/file picker/download path, address suggestions/bangs, private window,
+  diagnostics and scene tests. Core tests: 29 passed (including bare-ampersand
+  bookmark import coverage).
+- `cargo test -p solene-engine --features real` — 6 passed, including updated
+  C ABI layout assertions for all API v4/v5 structs (event size 104).
+- `real-smoke` smoke and `--normal` pass with added end-to-end checks on the
+  local feature server: find in page (2 matches), zoom in/reset events,
+  history list/remove, autocomplete local results with suggestions off,
+  right-click context menu request, download completion (path prompt answered
+  in normal mode; safe temp dir in smoke mode), Basic auth prompt + credentials,
+  multiple file picker selection, and geolocation permission block.
+- `bridge-smoke` passed twice consecutively after the new API v5 wrappers
+  and download smoke-directory changes.
+- Live real-window verification (Wayland/X11, AMD RX 7900 XTX):
+  `solene://diagnostics` reported **GPU presentation (dma-buf frames)**,
+  render node `226:128`, 11 modifiers, 6,646 dma-buf frames / 1 CPU frame on a
+  loaded Wikipedia page. Using diagnostics' **Use CPU frames** button switched
+  view 2 to **CPU fallback for views** and subsequent frames incremented CPU
+  frames (1→4) while dma-buf stayed 6; **Retry GPU frames** returned to GPU
+  mode. No import errors were logged. `solene://history` listed the SQLite-
+  persisted visits and removed entries correctly; session restore reopened the
+  active internal page lazily. Private mock/real runs left no
+  `/tmp/solene-private-*` directories and no XDG files after graceful quit.
+- **CPU vs GPU frame measurement** (debug measurement build
+  `--features real,rune/frame-profile`, `RUNE_FRAME_LOG`, local 200-paragraph
+  `/scroll.html`, 30 wheel events = 30 scroll frames; CPU run switched via
+  diagnostics before scrolling):
+  - GPU dma-buf: total frame median **5.43 ms**, p95 6.37 ms, max 6.65 ms;
+    build 4.83 ms, paint 2.95 ms, upload 0.20 ms, encode 0.13 ms, submit 0.12 ms,
+    present 0.08 ms.
+  - CPU frames: total frame median **10.20 ms**, p95 11.33 ms, max 12.31 ms;
+    build 9.30 ms, paint 6.63 ms, upload 0.54 ms, encode 0.14 ms, submit 0.09 ms,
+    present 0.08 ms.
+
+#### Known problems / limitations
+
+- Clipboard/popup approval still attributes iframe requests to the top-level
+  site (LibWebView callbacks do not include the requesting frame origin); see
+  Part A note. This is a privacy-limitation caveat, not a functional blocker for
+  top-level prompts.
+- Remote search suggestions are implemented only when `search.suggestions=true`
+  and the configured engine has a suggestions URL; live network suggestions
+  were not required for the default (off) configuration and real-smoke verifies
+  local-only behavior plus the opt-in flag path. Provider-specific suggestion
+  JSON shapes outside the common `[query,[...]]` / `suggestions` / `ac` arrays
+  are ignored.
+- Downloads in LibWebView smoke/test mode bypass the path prompt by design
+  (`headless_mode` chooses `default_path_for_downloaded_file`); Solene keeps
+  those files in a temp directory and normal mode exercises the real prompt.
+  Pause/resume/retry buttons are rendered and wired; real-smoke exercises
+  completion/remove, not network interruption/resume.
+- Permission prompts cover camera/geolocation/microphone/notifications but do
+  not expose multi-device selection from `PermissionPromptRequest.devices`;
+  system-denied notice has only Close. Real-smoke covers geolocation Block.
+- File picker uses a native Rune directory browser capped at 200 entries and
+  absolute OS paths; there is no manual path entry or type-ahead filter yet.
+- Search engine choosing/management UI and settings editing UI arrive in phase
+  5; phase 3 uses `solene.toml` `[search]`.
+- GPU fallback is tested by unit test for invalid dma-buf frames and live via
+  the diagnostics CPU switch; a real GPU import failure was not induced on this
+  machine (AMD RADV imported successfully). If Vulkan probing or modifier/device
+  matching fails, views stay on CPU frames automatically.
+- Private cleanup runs on graceful quit/close (enforced with `orderly_exit`);
+  an unclean kill (`SIGKILL`/crash) can leave the populated private profile/data
+  under `/tmp/solene-private-*` until the OS temp cleaner runs. Both temporary
+  directories are created atomically with mode 0700, so other local users
+  cannot read them, and graceful quit removes them. Real engine SIGTERM path is
+  covered by normal-mode smoke plus the real private graceful quit check.
+- Session restore stores one window's tabs; multi-window session persistence is
+  deferred to phase 5. Closed-tab history keeps URLs/titles/pinned only.
+
+### Part C: phase 4 extensions
+
+State: implemented and verified live on `phase-3-5` (committed as the Part C
+commit; Phase 5 settings/theme work landed alongside as groundwork, with
+palette/horizontal-tab additions in Part D).
+
+#### What works
+
+- **Bridge API v6 (`SOLENE_BRIDGE_API_VERSION 6`):** extension list/state
+  queries, install/answer install, answer permission, enable/disable/remove,
+  pin/unpin, private-browsing-allowed toggle, allow-unsigned developer setting,
+  click action, open options page, toggle sidebar, dispatch command shortcut,
+  reserve browser shortcuts, close popup, window reports and window-request
+  acknowledgements. Events: `EXTENSIONS_CHANGED`, `EXTENSIONS_STATE`,
+  `EXTENSION_INSTALL_PROMPT`, `EXTENSION_PERMISSION_PROMPT`,
+  `EXTENSION_PERMISSION_CLOSED`, `EXTENSION_NOTICE`,
+  `EXTENSION_WINDOW_REQUEST`. Layout tests/static asserts cover all new
+  structs (event size remains 104) and `bridge-smoke` passes with API 6.
+- **Engine integration:** `BridgeApplication` overrides the extension hooks
+  and routes them to the Rust UI; `ExtensionRegistry`, `ExtensionActions`,
+  `ExtensionTabs` and `ExtensionToolbarIcons` are used directly (no duplicate
+  extension database in Rust). Installed-state JSON includes name/version/
+  enabled/loaded/blocked/load_error/private flags/pin state/permissions/
+  action title/badge text and RGBA colors/icons present/options/sidebar flags.
+  Toolbar items and action state are hidden for extensions that may not run in
+  the current (private) view. Install errors include the engine's detailed
+  message (e.g. unsupported MV3 background service worker) instead of the
+  generic “extension is damaged” sentence. Options pages open in a new tab via
+  the existing popup-request view path.
+- **Prompts:** install confirmation modal (permission groups, kept groups,
+  unsigned warning, notice/version/intro, Cancel focused safe default, Add),
+  optional-permission modal (Deny focused, Allow), and dismissible notice
+  toasts/banner. Prompt answers send `AnswerExtensionInstall` /
+  `AnswerExtensionPermission`; permission-closed events remove stale prompts.
+  Verified live with a popup that requested an optional `bookmarks` permission:
+  modal showed the permission group, Allow closed it and the popup changed to
+  `granted`.
+- **Toolbar and menus:** pinned extension buttons (`tb-ext-action-<index>`)
+  with title/badge text and badge colors (fallback theme colors), disabled state
+  and click actions; extensions menu lists installed extensions and wires
+  Install from file/Manage extensions. Unpinned extensions stay in the manager
+  and can be pinned/unpinned there.
+- **Manager page (`solene://extensions`):** native Rune page with honest limits
+  (MV3 background-service-worker-only extensions refused, preliminary support,
+  unsigned blocked by default with developer toggle, no Chrome Web Store
+  promise), absolute-path `.xpi` install field, Refresh, Allow unsigned
+  developer switch with warning, installed cards with loaded/disabled/blocked
+  status and load error, permissions list, pin/unpin, enable/disable, remove,
+  private-window toggle (disabled with explanation when `private_refused`),
+  Options when supported, and action badge preview. Works in neutral
+  light/dark and Wavestorm.
+- **Popups and side panel:** real `BridgeView`-backed `ExtensionPopup` and
+  `ExtensionSidebar` subclasses render extension pages through the normal
+  frame pipeline (CPU/dma-buf) with pointer, wheel, keyboard, clipboard and IME
+  forwarding. Popup panel is anchored to its toolbar button
+  (`El::anchored(...)`), closes on scrim/close button/Escape, sizes from the
+  extension page (clamped 25..800×600), and renders early frames that arrive
+  before the first extension state refresh. Side panel renders beside the page
+  (opposite vertical tab sidebar, right in horizontal layout), has a close
+  button, resizes its bridge view to the measured panel, and is opened by
+  `sidebar_action`/`_execute_sidebar_action` shortcuts. Optional sidebar
+  headers keep close controls reachable.
+- **Tabs/windows model:** bridge reports
+  `ui_places_tabs_in_windows() == true`, installs
+  `set_ui_window_request_handler`, validates/forwards `WindowReport`, and
+  translates bridge view ids to extension tab ids. UI sends single-window
+  reports (`window_key: 1`, bounds, view ids, current index, focused/private,
+  moved tab) after view creation/tab create-close-activate-pin-move/before close
+  and on shutdown, and handles window requests (activate, pin, move, create
+  tabs/urls, update acknowledge; close is refused with a clear single-window
+  message). Verified live with a probe extension whose badge became `1/1` from
+  `tabs.query({currentWindow:true})` and `windows.getAll()`.
+- **Shortcuts:** browser chords from config + action defaults are reserved via
+  `ExtensionReserveShortcuts` and re-sent when config keys change; extension
+  command chords from the state JSON are dispatched (case-insensitive chord
+  normalization) while browser shortcuts win. Verified live with Bitwarden
+  (`Alt+Shift+U` opened its side panel).
+- **Private windows and extensions:** `--private` copies the main profile's
+  extension metadata/storage/Settings and installed packages into the 0700
+  ephemeral profile, rewriting ExtensionUUIDs.json source-profile package paths
+  to the ephemeral copy so Ladybird's ID-to-package-path binding stays valid;
+  nothing is written to the main profile and cleanup removes all temp dirs on
+  graceful quit. Extensions are loaded but do not run
+  in private views by default (`privateBrowsingAllowed=false` hides toolbar/
+  shortcuts). After enabling the manager's “Allow in private windows” toggle
+  for uBlock Origin, the private window showed its toolbar button and blocked
+  12 requests on The Verge; default-off private test showed no toolbar action
+  and the manager listed uBlock as loaded/unchecked. Private history remains
+  memory-only (`SOLENE_BRIDGE_FLAG_PRIVATE_PROFILE`), with a real-smoke
+  regression check (`--private-history`) and unit test.
+- **GPU fallback bug fixed while verifying Phase 4:** a `NativeSurface` error
+  was never cleared by `clear()`, so the error loop wiped every fresh CPU frame
+  after a GPU import failure (static pages/popups stayed blank). The UI now
+  clears the error once when requesting fallback, the bridge re-emits the
+  current frame as a CPU bitmap and requests a repaint after
+  `SetViewCpuFrames`, and `emit_current_frame` respects per-view CPU
+  presentation. Live auto-fallback now renders pages/popups; regression test
+  added (`surface_error_fallback_clears_error_once_and_keeps_later_cpu_frames`).
+  Diagnostics still reports the last import error for visibility.
+
+#### Extension test set results (live real engine)
+
+Fixtures were downloaded/build under `/tmp/opencode/ext-fixtures` (not in the
+repo): AMO current signed XPIs for uBlock Origin 1.78.2, Bitwarden Password
+Manager 2026.11.2 and Dark Reader 4.9.138; small test XPIs for a working MV3
+extension (action popup + content script, no service worker), a refused MV3
+service-worker-only extension, an MV2 sidebar/sidebar-action extension, a tabs/
+window probe, and an optional-permission probe.
+
+| Extension | Install / load | Popup / UI | Restart | Notes |
+|---|---|---|---|---|
+| uBlock Origin 1.78.2 (signed AMO) | Install prompt accepted via engine harness; pinned toolbar button live | Popup 252×394 live; The Verge showed badge 12 and popup “Blocked on this page 12 (3%)”, “Domains connected 13 out of 19”, “Blocked since install 18 (3%)” | Loaded after fresh process restart; live profile reopened | Private off by default; after Allow in private windows, private Verge badge 12 |
+| Bitwarden 2026.11.2 (signed AMO) | Install prompt accepted | Popup 480×600 rendered live; `Alt+Shift+U` opened 360 px side panel beside page | Loaded after fresh process restart | Has both browser_action and sidebar_action; shortcut dispatch verified live |
+| Dark Reader 4.9.138 (signed AMO) | Install prompt accepted | Popup 276×580 rendered live; page dark theme applied automatically | Loaded after fresh process restart | `Alt+Shift+D` shortcut present in state |
+| Working MV3 1.0.0 (unsigned fixture) | Blocked by default with clear notice; after Allow unsigned: install prompt with groups → Add → loaded | Popup 172×120 rendered; Tab+Enter clicked button and repainted “Clicked!”; manager card Loaded with Unpin/Disable/Remove/Private toggle | Loaded after app restart; toolbar popup worked again | Unsigned setting persisted in profile Settings.json |
+| Refused MV3 service-worker 1.0.0 (unsigned fixture) | Refused before prompt with notice: `Couldn’t install extension: The extension is damaged. Invalid manifest.json: background.service_worker: Background service workers are not supported: the background needs "scripts" or "page"` | No card added | — | Clear message includes engine detail |
+| Sidebar MV2 fixture | Loaded | Sidebar 360×600 rendered via extension harness; live Bitwarden sidebar also verified | — | Bridge toggle sidebar emits state + frames |
+| Tabs/window probe MV2 | Loaded | Badge `1/1` after one window report (tabs.query/windows.getAll) | — | Validates reports/events |
+| Permission probe MV2 | Loaded | Popup button → optional permission modal (“Read and change your bookmarks”, Deny safe); Allow changed popup to `granted` | — | Optional permission prompt verified live |
+
+- **AMO “Add to Solene”** was not added: file install works, but Mozilla's
+  Websites & Communications Terms of Use (`mozilla.org/about/legal/terms/mozilla/`,
+  section 3) restrict use of Mozilla content/trademarks without advance written
+  permission, and Solene has no AMO content-injection integration. The manager
+  page documents file install only; no Chrome Web Store promise.
+- **Bridge/engine/UI tests:** `cargo xtask check` passed; UI tests **179
+  passed** (extensions, palette, frames, settings, scenes); core **42 passed**;
+  engine workspace **17 passed**; `cargo test -p solene-engine --features real`
+  passed; `bridge-smoke` passed; `real-smoke` smoke and `--normal` passed;
+  `real-smoke --private-history` passed (no `History.db` in private profile).
+- **Screenshots:** 12 scenes updated/added in neutral-light, neutral-dark and
+  wavestorm at 1280×800 @2× (`target/ui-check/`): `horizontal-tabs`,
+  `layout-wide`, `palette`, `settings`, `theme-error`, `extensions`,
+  `extensions-manager`, `extensions-install-prompt`,
+  `extensions-permission-prompt`, `extensions-toolbar-popup`,
+  `extensions-sidebar`, `menu-extensions` (36 images; reviewed via contact
+  sheets plus full-size popup/manager/prompt checks).
+
+#### Known problems / limitations (Phase 4)
+
+- Icons are not drawn from extension RGBA: toolbar/manager use the puzzle
+  glyph plus title/badge (state exposes `has_icon`/icon serial but no bitmap
+  transfer). Many extensions still look identifiable by title/badge.
+- Support is preliminary: MV3 extensions whose only background is a service
+  worker are refused by Ladybird; some installed extensions may still
+  misbehave. Test set uses Firefox builds / MV2 where needed.
+- Unsigned extensions are blocked by default and only installable after the
+  developer setting is enabled; setting can be toggled in the manager (warning
+  shown). Signed AMO XPIs are the normal path.
+- Single-window model: extension `windows.create` opens tabs in the existing
+  window; `windows.update` bounds/state is acknowledged only; `windows.remove`
+  is refused with a clear error. A window report uses key `1`.
+- Popup/sidebar rendering has an app-added thin header with title/close; content
+  area is panel height minus 32 px. Popup input works (keyboard focused/forwarded;
+  live typing/Tab/Enter verified); synthetic mouse click on popup content was
+  less reliable in the inspector harness than keyboard activation.
+- Extension context menus (`ExtensionMenus`) and native messaging are not wired
+  to Solene menus. Extension icons decode is unused.
+- Options pages open in a new tab each time (no dedupe/show-existing focus).
+- Private windows use a copied ephemeral profile; toggling private allowed
+  inside a private window changes only that ephemeral copy (main profile toggle
+  persists for future private windows). README/Status notes the ephemeral copy.
+- Test-fixture paths under `/tmp` and AMO downloads are not committed;
+  re-download/build for repeated test runs.
+
+### Part D: phase 5 customization
+
+State: implemented and verified live on `phase-3-5` (palette/horizontal tab
+files and Part D docs committed as Part D; Settings/theme foundation from
+D-Config was already in the Part C commit alongside its side-by-side work).
+
+#### What works
+
+- **Config editing (`~/.config/solene/solene.toml`):** `ConfigStore::save_config`
+  writes atomically and keeps in-memory store metadata in sync; strict config
+  parse reports line-numbered errors and keeps the last good config on reload.
+  `update_config_text` updates known keys in place while preserving full-line
+  and trailing comments, ordering, blank lines and multi-line arrays; missing
+  sections/keys are appended; `[keys]` bindings add/update/remove cleanly;
+  strings/arrays/enums/bools/ints round-trip through TOML. Settings edits save
+  live through this path.
+- **Full Settings page (`solene://settings`):** scrollable native Rune page in
+  all three themes with Appearance (mode, built-in/custom themes + refresh,
+  density, five accent palettes with swatches), Layout (Classic/Wide presets,
+  vertical/horizontal tabs, sidebar side/width 160–360, collapsed/frameless/
+  page-card switches), Toolbar (left/right reorder, remove, add without
+  duplicates, address bar centered/fill and host/full), Search (11 engines,
+  bangs, opt-in suggestions off by default with privacy note), Shortcuts
+  (action list, effective bindings from config+defaults, chord validation,
+  conflict editor naming the conflicting action with Replace/Cancel, per-action
+  reset, reset all), and About (config/themes path, version/engine, reload).
+  Every control has role/key/label and focus styling; filtered a11y audit over
+  settings controls is clean in all themes.
+- **Theme folder (`<config dir>/themes/*.toml`):** data-only TOML files parsed
+  with line-numbered errors, supporting `base`, boolean flags (`dark`,
+  `square`, `uppercase_mono`, `grid_lines`), `spacing` 0.8–1.4, `[colors]`
+  (28 theme color fields), `[radii]` (window/card/tab/address/button) and
+  `[fonts]` (`sans`/`mono`). Selected custom themes overlay built-in tokens
+  with configured accent; `spacing` scales page/section/card/menu/sidebar
+  paddings, gaps and row heights, `sans` selects the UI/input font family,
+  `mono` the uppercase/mono font family, and `radius_window` controls the main
+  window corner radius (zeroed by `square`); mtime changes live-reload on the
+  0.5 s config poll; a bad file shows a banner + inline Settings error with
+  file/line while keeping the last good theme; fixing the file clears the error. Built-ins and
+  Wavestorm preserve exact existing colors/radii/fonts. Accent choices sunset,
+  ocean, forest, amethyst, mono keep accent-text contrast >= 4.5.
+- **Toolbar editing and shortcut dispatch:** toolbar layout comes from
+  `config.toolbar` and updates live; Settings reorders/removes/adds and writes
+  the config file. Keyboard dispatch uses config overrides + shared action
+  defaults; conflict replacement unbinds the other action and writes the
+  override. Browser chords are reserved with the extension registry whenever
+  config keys change; extension chords dispatch after browser actions.
+- **Command palette:** `Ctrl+Shift+P` opens a modal searchable palette over
+  the shared action list (filters id/label, Up/Down wraps, Enter runs, Esc/scrim
+  closes and restores focus, 38 actions excluding palette loop/dismiss and
+  unimplemented single-window `window.new`); scene `palette` plus live run of
+  “new tab” verified.
+- **Horizontal tabs & sidebar sides:** horizontal layout renders a scrollable
+  tab strip under the toolbar (pinned tabs, badges, pin/close on hover/active,
+  new-tab button) and hides the vertical sidebar; vertical layout keeps the
+  existing left/right sidebar and resizes page viewport. Scenes
+  `horizontal-tabs` and `layout-wide` cover both; live Wide preset screenshot
+  verified Wavestorm square corners and fill address bar.
+- **Theme/config error banners:** `config-banner` and `theme-banner` appear at
+  the top of chrome with line-numbered File errors and keep the last good
+  view; Settings also shows inline errors.
+
+#### Live gate verification (Phase 5)
+
+Using an isolated config `/tmp/opencode/p5-config/solene.toml` with comments and
+custom theme `themes/aurora.toml` (spacing 1.1, custom colours/radii/font):
+- **Reachable from Settings alone + survive restart:** Settings → Classic
+  preset wrote vertical/left/neutral/centered values, tree showed `sidebar` and
+  no `tab-bar`; quit/relaunch same config/data still showed vertical sidebar and
+  Settings page. Settings → Wide preset wrote horizontal/right/320/fill/
+  wavestorm; tree showed `tab-bar` and no `sidebar`; quit/relaunch still showed
+  horizontal tab strip, Wavestorm, and Settings page. Comments (top file,
+  inline `# keep mode comment`, `# keep bangs comment`) survived edits.
+- **Bad config value:** editing `tabs = "diagonal"` live produced
+  `config-banner` “Settings error — line 3: invalid layout.tabs value
+  `diagonal`; expected one of: `vertical`, `horizontal`. Keeping the last good
+  settings.” while horizontal `tab-bar` stayed active; fixing the file removed
+  the banner. (Unknown top-level sections are treated as invalid config with a
+  line error and keep the last good config; Settings refuses to overwrite an
+  invalid on-disk file.)
+- **Theme folder live reload:** selecting `aurora` saved `theme = "aurora"`
+  and rendered warm background/green accent/spacing 1.10; editing the theme file
+  to purple accent live-reloaded accent_soft pixels to `(233,221,251)` without
+  restart; writing invalid `accent = "#12"` showed banner/inline “line 6:
+  theme color `colors.accent` must be #rrggbb or #rrggbbaa, got `#12`” while
+  keeping the last good theme; restoring removed the error.
+- **Other Settings controls:** accent ocean and density compact saved live;
+  removing Back from left toolbar changed config and add-back restored it;
+  shortcut conflict on `ctrl+w` showed “Ctrl+W is already bound to Close tab.
+  Choose Replace…” with config unchanged on Cancel and `"ctrl+w" = "tab.new"`
+  plus Close tab unbound on Replace; Reset all restored defaults; sidebar right
+  produced sidebar bounds x=1080 (right side) and saved
+  `sidebar_side = "right"`.
+- **Command palette:** `Ctrl+Shift+P` opened 38-action palette; typing “new tab”
+  and Enter created a New Tab tab and closed/restored focus.
+
+#### Tests and checks (Parts C + D)
+
+- `cargo xtask check` — passes (fmt, clippy `-D warnings` mock workspace,
+  workspace tests, boundary/forbidden-name/notice checks).
+- UI: **182 passed**; Core: **42 passed**; workspace engine: **17 passed**;
+  `cargo test -p solene-engine --features real` passed (layout assertions for
+  API v6); `cargo clippy -p solene-engine --features real --all-targets --
+  -D warnings` passed (fixed two stale doc-comment clippy warnings and one
+  real-smoke clippy issue). Bridge-smoke passed; real-smoke smoke and
+  `--normal` passed; `real-smoke --private-history` passed; extension-smoke
+  install/manage/restart/popup/sidebar probes passed; ASan `bridge-smoke`
+  (`ASAN_OPTIONS=detect_leaks=0`, clang++ 23 `-fsanitize=address`, built in
+  `target/asan-bridge`) passed with no AddressSanitizer errors.
+- Live real-window checks (Wayland/X11, AMD RX 7900 XTX) covered uBlock,
+  Bitwarden, Dark Reader, working MV3, refused MV3, permission probe, private
+  windows, layout/theme/config gates. GPU diagnostics on this environment
+  reported `VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT` on first
+  import; automatic CPU fallback now recovers and renders pages/popups
+  (verified live; regression test added). Diagnostics still shows last import
+  error and Retry GPU.
+- **Screenshots:** 36 new scene images (12 scenes × 3 themes) plus 3 settings
+  small-window (720×480) images in `target/ui-check/`, plus live captures in
+  `/tmp/opencode/` for uBlock news/popup, Bitwarden popup/sidebar, Dark Reader
+  popup, install/permission prompts, private window, custom theme and Wide
+  layout.
+
+#### Known problems / limitations (Phase 5 / overall, ordered by daily impact)
+
+1. **MV3 service-worker-only extensions are refused** by the engine; many
+   Chrome extensions cannot install. Firefox MV2/MV3 builds are more likely to
+   work. Shown clearly in install refusal notice and manager limits.
+2. **Preliminary extension support / icon gaps:** some installed extensions
+   may misbehave; toolbar icons are not rendered from extension RGBA (badge/
+   title shown instead); extension context menus/native messaging not wired.
+3. **Single window only:** extension `windows.create` opens tabs in the one
+   window, `windows.update` bounds ignored, `windows.remove` refused; session
+   persistence stores one window; multi-window deferred.
+4. **Custom theme dark flag:** tokens render dark when `dark = true`, but Rune's
+   requested window color scheme follows `appearance.mode`/Wavestorm only;
+   titlebar/widget tint can stay light until the scheme helper is extended.
+5. **Unknown config keys/sections** are rejected by the strict parser (line
+   error and last-good config retained) rather than passed through; the
+   comment-preserving writer itself can keep unknown entries only when editing
+   a valid parsed config.
+6. **AMO “Add to Solene” not implemented** (Mozilla terms/trademarks and no AMO
+   integration); file install only. No Chrome Web Store compatibility claim.
+7. **Private windows copy extension packages/metadata/storage into the ephemeral
+   profile** and rewrite package path bindings for that copy; if the main
+   profile removes/changes an extension while a private window is open, that
+   window keeps its own copy. Copying large extensions (e.g. Bitwarden) adds a
+   small startup delay to private windows. Private profile cleanup on SIGKILL
+   still relies on OS temp cleanup (graceful quit removes dirs, verified).
+8. **GPU import on this environment can fail with a Vulkan format-modifier
+   error**; automatic CPU fallback works (fixed error-clear bug) and Retry GPU
+   re-enables attempts, but GPU presentation was not re-verified on this run
+   after the Vulkan error appeared (Part B earlier verified GPU presentation).
+9. **Command palette** omits `window.new` (unimplemented) and does not list
+   extension commands; it uses browser actions only. Mouse click on popup
+   content was less reliable under the inspector than keyboard activation.
+10. **Placeholder/header chrome:** popup/sidebar add a 32 px app header for
+    close/title, slightly reducing popup content height.
+
+### Part E: final pass
+
+- **Fresh whole-diff review** covered Phase 5 (`settings_edit.rs`, theme parser/application, palette, horizontal tabs, integration). It found three blockers, all fixed before this commit:
+  1. `settings_edit.rs` now marks known section headers (including empty `[appearance]`/`[keys]` sections) as present, so missing keys are inserted into the existing section instead of duplicating headers and failing save; regression test added (`empty_known_sections_get_missing_keys_without_duplicating_headers`).
+  2. Horizontal tab strip no longer shrinks fixed-width tabs inside the scroll viewport (`.shrink_by(0.0)` + explicit min width, so tabs overflow and scroll); pinned tabs render their unpin and close controls instead of returning early; regression test added (`horizontal_pinned_tabs_expose_unpin_and_close_controls`).
+  3. Custom theme `spacing`, `[fonts] sans`/`mono` and `radius_window` are now applied to rendering helpers/views (page/section/card/menu/sidebar layout scale, named Rune font families, window shell radius with square override); widget regression tests added (`spacing_and_font_tokens_are_applied_to_widget_helpers`, `radius_window_is_honoured_by_radius_for`).
+- Non-blocking review items also addressed: palette scrim dismissal uses Rune modal outside-click handling; canonical chord lookup now matches hand-edited uppercase `[keys]` chords; extension shortcut reservation uses effective bindings (removed default bindings are not over-reserved); `windows.create({private:true})` in a normal window is refused instead of creating a per-tab private tab; `scene_theme_error` no longer writes into `/tmp/themes` (removed test pollution); restored `# Safety` docs for `copy_solene_str`/`convert_event`; window report view count and current index validated; popup close prefers the popup's owner view; deferred sidebar-opened checks the sidebar record and teardown flag.
+- **Final checks:** `cargo xtask check` passed; UI tests 182 passed; core tests 42 passed; engine workspace 17 passed; `cargo test -p solene-engine --features real` 6 passed; `cargo clippy -p solene-engine --features real --all-targets -- -D warnings` clean; `bridge-smoke` passed twice consecutively after one earlier run hit the known intermittent `mouse leave did not reach the page` flake (runs: fail, pass, pass, pass — final two consecutive passes logged); ASan `bridge-smoke` (`target/asan-bridge`, `ASAN_OPTIONS=detect_leaks=0`) passed with no AddressSanitizer errors; `real-smoke` smoke, `--normal`, `--private-history` (no History.db), `--drop-on-engine-thread` passed; `rune check --a11y` no issues (62 files) and `rune check --pins-only` pins agree.
+- **Screenshots:** regenerated the 36 new scene images + 3 small-window settings images after the root-radius/theme/tab fixes and reviewed the contact sheets and full-size settings/manager/popup/prompt/theme/horizontal-tab images. Live captures retained in `/tmp/opencode/`.
+- **PR:** opened against `main` (not merged) from `phase-3-5`.

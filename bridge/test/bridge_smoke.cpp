@@ -3299,8 +3299,8 @@ int main(int argc, char** argv)
         ok = ok && expect_preflight(bad, SOLENE_STATUS_BACKEND_ERROR, "mismatched API version");
 
         bad = options;
-        bad.flags = 1;
-        ok = ok && expect_preflight(bad, SOLENE_STATUS_BACKEND_ERROR, "nonzero options flags");
+        bad.flags = 2;
+        ok = ok && expect_preflight(bad, SOLENE_STATUS_BACKEND_ERROR, "unknown options flags");
 
         bad = options;
         bad.reserved = 1;

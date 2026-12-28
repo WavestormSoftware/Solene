@@ -13,10 +13,28 @@ pub enum TabsLayout {
     Horizontal,
 }
 
+impl TabsLayout {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Vertical => "vertical",
+            Self::Horizontal => "horizontal",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarSide {
     Left,
     Right,
+}
+
+impl SidebarSide {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,10 +43,28 @@ pub enum AddressBarLayout {
     Fill,
 }
 
+impl AddressBarLayout {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Centered => "centered",
+            Self::Fill => "fill",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddressShows {
     Host,
     Full,
+}
+
+impl AddressShows {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Host => "host",
+            Self::Full => "full",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,11 +74,31 @@ pub enum AppearanceMode {
     Dark,
 }
 
+impl AppearanceMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Density {
     Compact,
     Normal,
     Roomy,
+}
+
+impl Density {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Compact => "compact",
+            Self::Normal => "normal",
+            Self::Roomy => "roomy",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +175,9 @@ impl Default for AppearanceConfig {
 pub struct SearchConfig {
     pub default: String,
     pub bangs: bool,
+    /// Remote search suggestions send the typed query to the search engine.
+    /// Off unless the user turns them on.
+    pub suggestions: bool,
 }
 
 impl Default for SearchConfig {
@@ -126,6 +185,7 @@ impl Default for SearchConfig {
         Self {
             default: "duckduckgo".to_string(),
             bangs: true,
+            suggestions: false,
         }
     }
 }
@@ -289,6 +349,7 @@ struct RawAppearance {
 struct RawSearch {
     default: Option<String>,
     bangs: Option<bool>,
+    suggestions: Option<bool>,
 }
 
 fn line_number(source: &str, byte_offset: usize) -> usize {
@@ -350,6 +411,232 @@ fn parse_sidebar_width(
         ));
     }
     Ok(width as u16)
+}
+
+/// All colour fields a custom theme file may set in `[colors]` (ThemeTokens
+/// snake_case names).
+pub const THEME_COLOR_FIELDS: &[&str] = &[
+    "window_bg",
+    "toolbar_bg",
+    "sidebar_bg",
+    "sidebar_border",
+    "tab_hover_bg",
+    "tab_active_bg",
+    "tab_text",
+    "tab_text_muted",
+    "page_bg",
+    "page_card_bg",
+    "page_card_border",
+    "text",
+    "text_secondary",
+    "text_muted",
+    "address_bg",
+    "address_border",
+    "address_text",
+    "address_placeholder",
+    "control_hover",
+    "control_pressed",
+    "divider",
+    "accent",
+    "accent_text",
+    "accent_soft",
+    "gradient_start",
+    "gradient_end",
+    "danger",
+    "grid_line",
+];
+
+/// All radius fields a custom theme file may set in `[radii]`.
+pub const THEME_RADII_FIELDS: &[&str] = &[
+    "radius_window",
+    "radius_card",
+    "radius_tab",
+    "radius_address",
+    "radius_button",
+];
+
+/// Parsed data-only custom theme file from `<config>/themes/<name>.toml`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ThemeFileConfig {
+    pub base: Option<String>,
+    pub dark: Option<bool>,
+    pub square: Option<bool>,
+    pub uppercase_mono: Option<bool>,
+    pub grid_lines: Option<bool>,
+    pub spacing: Option<f32>,
+    /// `[colors]` values are validated `#rrggbb` / `#rrggbbaa` strings.
+    pub colors: BTreeMap<String, String>,
+    /// `[radii]` corner radii in logical pixels.
+    pub radii: BTreeMap<String, f32>,
+    pub font_sans: Option<String>,
+    pub font_mono: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawThemeFile {
+    base: Option<toml::Spanned<String>>,
+    dark: Option<bool>,
+    square: Option<bool>,
+    uppercase_mono: Option<bool>,
+    grid_lines: Option<bool>,
+    spacing: Option<toml::Spanned<toml::Value>>,
+    colors: Option<BTreeMap<String, toml::Spanned<String>>>,
+    radii: Option<BTreeMap<String, toml::Spanned<toml::Value>>>,
+    fonts: Option<RawThemeFonts>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawThemeFonts {
+    sans: Option<toml::Spanned<String>>,
+    mono: Option<toml::Spanned<String>>,
+}
+
+fn theme_number(value: &toml::Spanned<toml::Value>) -> Option<f64> {
+    match value.get_ref() {
+        toml::Value::Float(number) => Some(*number),
+        toml::Value::Integer(number) => Some(*number as f64),
+        _ => None,
+    }
+}
+
+fn validate_hex_color(value: &str) -> bool {
+    let Some(hex) = value.strip_prefix('#') else {
+        return false;
+    };
+    (hex.len() == 6 || hex.len() == 8) && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Parses and validates a custom theme file. Only data is accepted: unknown
+/// fields, invalid colours, out-of-range spacing or unknown base names are
+/// rejected with the 1-based line number.
+pub fn parse_theme_file(source: &str) -> Result<ThemeFileConfig, ConfigError> {
+    let raw: RawThemeFile =
+        toml::from_str(source).map_err(|error| config_error_from_toml(source, &error))?;
+    let base = match raw.base {
+        Some(base) => {
+            let value = base.get_ref().as_str();
+            if !matches!(value, "neutral" | "dark" | "wavestorm") {
+                return Err(ConfigError::new(
+                    Some(line_number(source, base.span().start)),
+                    format!(
+                        "invalid theme base `{value}`; expected one of: `neutral`, `dark`, `wavestorm`"
+                    ),
+                ));
+            }
+            Some(value.to_string())
+        }
+        None => None,
+    };
+    let spacing = match raw.spacing {
+        Some(spacing) => {
+            let line = Some(line_number(source, spacing.span().start));
+            let Some(value) = theme_number(&spacing) else {
+                return Err(ConfigError::new(
+                    line,
+                    "theme spacing must be a number between 0.8 and 1.4",
+                ));
+            };
+            if !value.is_finite() || !(0.8..=1.4).contains(&value) {
+                return Err(ConfigError::new(
+                    line,
+                    format!("theme spacing must be between 0.8 and 1.4, got {value}"),
+                ));
+            }
+            Some(value as f32)
+        }
+        None => None,
+    };
+    let mut colors = BTreeMap::new();
+    if let Some(raw_colors) = raw.colors {
+        for (field, value) in raw_colors {
+            let line = Some(line_number(source, value.span().start));
+            if !THEME_COLOR_FIELDS.contains(&field.as_str()) {
+                return Err(ConfigError::new(
+                    line,
+                    format!(
+                        "unknown theme color field `colors.{field}`; expected one of: {}",
+                        THEME_COLOR_FIELDS.join(", ")
+                    ),
+                ));
+            }
+            let hex = value.get_ref().as_str();
+            if !validate_hex_color(hex) {
+                return Err(ConfigError::new(
+                    line,
+                    format!(
+                        "theme color `colors.{field}` must be #rrggbb or #rrggbbaa, got `{hex}`"
+                    ),
+                ));
+            }
+            colors.insert(field, hex.to_ascii_lowercase());
+        }
+    }
+    let mut radii = BTreeMap::new();
+    if let Some(raw_radii) = raw.radii {
+        for (field, value) in raw_radii {
+            let line = Some(line_number(source, value.span().start));
+            if !THEME_RADII_FIELDS.contains(&field.as_str()) {
+                return Err(ConfigError::new(
+                    line,
+                    format!(
+                        "unknown theme radius field `radii.{field}`; expected one of: {}",
+                        THEME_RADII_FIELDS.join(", ")
+                    ),
+                ));
+            }
+            let Some(radius) = theme_number(&value) else {
+                return Err(ConfigError::new(
+                    line,
+                    format!("theme radius `radii.{field}` must be a number between 0 and 64"),
+                ));
+            };
+            if !radius.is_finite() || !(0.0..=64.0).contains(&radius) {
+                return Err(ConfigError::new(
+                    line,
+                    format!("theme radius `radii.{field}` must be between 0 and 64, got {radius}"),
+                ));
+            }
+            radii.insert(field, radius as f32);
+        }
+    }
+    let mut font_sans = None;
+    let mut font_mono = None;
+    if let Some(fonts) = raw.fonts {
+        if let Some(sans) = fonts.sans {
+            let value = sans.get_ref().trim().to_string();
+            if value.is_empty() {
+                return Err(ConfigError::new(
+                    Some(line_number(source, sans.span().start)),
+                    "theme font `fonts.sans` cannot be empty",
+                ));
+            }
+            font_sans = Some(value);
+        }
+        if let Some(mono) = fonts.mono {
+            let value = mono.get_ref().trim().to_string();
+            if value.is_empty() {
+                return Err(ConfigError::new(
+                    Some(line_number(source, mono.span().start)),
+                    "theme font `fonts.mono` cannot be empty",
+                ));
+            }
+            font_mono = Some(value);
+        }
+    }
+    Ok(ThemeFileConfig {
+        base,
+        dark: raw.dark,
+        square: raw.square,
+        uppercase_mono: raw.uppercase_mono,
+        grid_lines: raw.grid_lines,
+        spacing,
+        colors,
+        radii,
+        font_sans,
+        font_mono,
+    })
 }
 
 /// Parses a Solene configuration file, filling in defaults for omitted
@@ -443,6 +730,9 @@ pub fn parse_config(source: &str) -> Result<Config, ConfigError> {
     let search = SearchConfig {
         default: raw_search.default.unwrap_or(defaults.search.default),
         bangs: raw_search.bangs.unwrap_or(defaults.search.bangs),
+        suggestions: raw_search
+            .suggestions
+            .unwrap_or(defaults.search.suggestions),
     };
 
     let keys = raw.keys.unwrap_or(defaults.keys);
@@ -538,6 +828,77 @@ impl ConfigStore {
                 ReloadResult::Failed(error)
             }
         }
+    }
+
+    /// Writes `config` to `solene.toml`, preserving comments, ordering and
+    /// unknown lines in the existing file. Refuses to overwrite a file that
+    /// does not currently parse and verifies the generated file round-trips to
+    /// `config` before writing atomically. Updates the cached config/contents so
+    /// the next `reload_if_changed` does not re-read the just-saved file.
+    pub fn save_config(&mut self, config: &Config) -> Result<(), ConfigError> {
+        let existing = match std::fs::read_to_string(&self.path) {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => {
+                let error =
+                    ConfigError::new(None, format!("cannot read config before save: {error}"));
+                self.last_error = Some(error.clone());
+                return Err(error);
+            }
+        };
+        if let Err(error) = parse_config(&existing) {
+            let error = ConfigError::new(
+                error.line,
+                format!(
+                    "cannot save: existing solene.toml is invalid: {}",
+                    error.message
+                ),
+            );
+            self.last_error = Some(error.clone());
+            return Err(error);
+        }
+        let updated = crate::settings_edit::update_config_text(&existing, config);
+        match parse_config(&updated) {
+            Ok(parsed) if parsed == *config => {}
+            Ok(_) => {
+                let error = ConfigError::new(
+                    None,
+                    "refusing to save: solene.toml cannot represent these settings without changing other values",
+                );
+                self.last_error = Some(error.clone());
+                return Err(error);
+            }
+            Err(error) => {
+                let error = ConfigError::new(
+                    error.line,
+                    format!("refusing to save invalid solene.toml: {}", error.message),
+                );
+                self.last_error = Some(error.clone());
+                return Err(error);
+            }
+        }
+        if let Err(error) = crate::storage::write_atomic(&self.path, updated.as_bytes()) {
+            let error = ConfigError::new(None, format!("cannot write config: {error}"));
+            self.last_error = Some(error.clone());
+            return Err(error);
+        }
+        self.config = config.clone();
+        self.last_contents = Some(updated);
+        self.last_modified = std::fs::metadata(&self.path)
+            .ok()
+            .and_then(|metadata| metadata.modified().ok());
+        self.last_error = None;
+        Ok(())
+    }
+
+    /// Folder that contains `solene.toml` (empty for a bare relative filename).
+    pub fn config_dir(&self) -> &Path {
+        self.path.parent().unwrap_or_else(|| Path::new(""))
+    }
+
+    /// User theme folder: `<config folder>/themes`.
+    pub fn themes_dir(&self) -> PathBuf {
+        self.config_dir().join("themes")
     }
 
     /// Reloads only when the file's modification time changed. A missing file
@@ -650,11 +1011,19 @@ page_card = false
         assert_eq!(config.appearance.accent, "sunset");
         assert_eq!(config.search.default, "duckduckgo");
         assert!(config.search.bangs);
+        assert!(!config.search.suggestions);
         assert_eq!(config.keys.len(), 3);
         assert_eq!(
             config.keys.get("ctrl+t").map(String::as_str),
             Some("tab.new")
         );
+    }
+
+    #[test]
+    fn search_suggestions_are_off_unless_enabled() {
+        assert!(!Config::default().search.suggestions);
+        let config = parse_config("[search]\nsuggestions = true\n").unwrap();
+        assert!(config.search.suggestions);
     }
 
     #[test]

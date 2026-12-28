@@ -28,10 +28,7 @@ fn main() {
         "CMakeLists.txt",
         "include/solene_bridge.h",
         "src/bridge_internal.h",
-        "src/engine.cpp",
-        "src/view.cpp",
-        "src/input.cpp",
-        "src/basics.cpp",
+        "src",
     ] {
         println!(
             "cargo:rerun-if-changed={}",

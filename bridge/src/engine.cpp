@@ -2,10 +2,12 @@
 
 #include <AK/ByteString.h>
 #include <AK/LexicalPath.h>
+#include <AK/StringBuilder.h>
 #include <AK/Vector.h>
 #include <LibCore/Directory.h>
 #include <LibCore/ThreadEventQueue.h>
 #include <LibGfx/SystemTheme.h>
+#include <LibGfx/VulkanContext.h>
 #include <LibMain/Main.h>
 #include <LibURL/Parser.h>
 #include <LibWebView/Process.h>
@@ -165,7 +167,91 @@ static_assert(offsetof(solene_text_input_event, replacement_start) == 12);
 static_assert(offsetof(solene_text_input_event, replacement_length) == 16);
 static_assert(offsetof(solene_text_input_event, reserved) == 20);
 static_assert(offsetof(solene_text_input_event, text) == 24);
-static_assert(sizeof(solene_event) == 96);
+static_assert(sizeof(solene_clipboard_read_requested_event) == 16);
+static_assert(offsetof(solene_clipboard_read_requested_event, read_id) == 0);
+static_assert(offsetof(solene_clipboard_read_requested_event, view_id) == 8);
+static_assert(sizeof(solene_find_in_page_event) == 24);
+static_assert(offsetof(solene_find_in_page_event, view_id) == 0);
+static_assert(offsetof(solene_find_in_page_event, current_match) == 8);
+static_assert(offsetof(solene_find_in_page_event, has_total) == 12);
+static_assert(offsetof(solene_find_in_page_event, total_matches) == 16);
+static_assert(offsetof(solene_find_in_page_event, reserved) == 20);
+static_assert(sizeof(solene_zoom_changed_event) == 16);
+static_assert(offsetof(solene_zoom_changed_event, view_id) == 0);
+static_assert(offsetof(solene_zoom_changed_event, zoom) == 8);
+static_assert(sizeof(solene_context_menu_requested_event) == 96);
+static_assert(offsetof(solene_context_menu_requested_event, view_id) == 0);
+static_assert(offsetof(solene_context_menu_requested_event, link_url) == 32);
+static_assert(offsetof(solene_context_menu_requested_event, page_url) == 48);
+static_assert(offsetof(solene_context_menu_requested_event, selected_text) == 64);
+static_assert(offsetof(solene_context_menu_requested_event, image_mime_type) == 80);
+static_assert(sizeof(solene_permission_requested_event) == 48);
+static_assert(offsetof(solene_permission_requested_event, permission_id) == 0);
+static_assert(offsetof(solene_permission_requested_event, view_id) == 8);
+static_assert(offsetof(solene_permission_requested_event, permission) == 16);
+static_assert(offsetof(solene_permission_requested_event, kind) == 20);
+static_assert(offsetof(solene_permission_requested_event, is_file) == 24);
+static_assert(offsetof(solene_permission_requested_event, show_os_hint) == 28);
+static_assert(offsetof(solene_permission_requested_event, origin) == 32);
+static_assert(sizeof(solene_permission_cancelled_event) == 16);
+static_assert(sizeof(solene_auth_requested_event) == 40);
+static_assert(offsetof(solene_auth_requested_event, auth_id) == 0);
+static_assert(offsetof(solene_auth_requested_event, view_id) == 8);
+static_assert(offsetof(solene_auth_requested_event, navigates_top_level) == 16);
+static_assert(offsetof(solene_auth_requested_event, url) == 24);
+static_assert(sizeof(solene_auth_cancelled_event) == 16);
+static_assert(sizeof(solene_file_picker_requested_event) == 40);
+static_assert(offsetof(solene_file_picker_requested_event, picker_id) == 0);
+static_assert(offsetof(solene_file_picker_requested_event, view_id) == 8);
+static_assert(offsetof(solene_file_picker_requested_event, allow_multiple) == 16);
+static_assert(offsetof(solene_file_picker_requested_event, accepted_types) == 24);
+static_assert(sizeof(solene_download_path_requested_event) == 24);
+static_assert(offsetof(solene_download_path_requested_event, path_id) == 0);
+static_assert(offsetof(solene_download_path_requested_event, suggested_path) == 8);
+static_assert(sizeof(solene_download_event) == 96);
+static_assert(offsetof(solene_download_event, download_id) == 0);
+static_assert(offsetof(solene_download_event, change) == 8);
+static_assert(offsetof(solene_download_event, status) == 12);
+static_assert(offsetof(solene_download_event, is_private) == 16);
+static_assert(offsetof(solene_download_event, can_resume) == 20);
+static_assert(offsetof(solene_download_event, can_retry) == 24);
+static_assert(offsetof(solene_download_event, waiting_to_retry) == 28);
+static_assert(offsetof(solene_download_event, downloaded_size) == 32);
+static_assert(offsetof(solene_download_event, total_size) == 40);
+static_assert(offsetof(solene_download_event, url) == 48);
+static_assert(offsetof(solene_download_event, destination) == 64);
+static_assert(offsetof(solene_download_event, error) == 80);
+static_assert(sizeof(solene_history_entry) == 48);
+static_assert(offsetof(solene_history_entry, url) == 0);
+static_assert(offsetof(solene_history_entry, title) == 16);
+static_assert(offsetof(solene_history_entry, visit_count) == 32);
+static_assert(offsetof(solene_history_entry, last_visited_unix) == 40);
+static_assert(sizeof(solene_history_list_event) == 24);
+static_assert(offsetof(solene_history_list_event, request_id) == 0);
+static_assert(offsetof(solene_history_list_event, entry_count) == 8);
+static_assert(offsetof(solene_history_list_event, entries) == 16);
+static_assert(sizeof(solene_autocomplete_entry) == 56);
+static_assert(offsetof(solene_autocomplete_entry, url) == 0);
+static_assert(offsetof(solene_autocomplete_entry, title) == 16);
+static_assert(offsetof(solene_autocomplete_entry, subtitle) == 32);
+static_assert(offsetof(solene_autocomplete_entry, source) == 48);
+static_assert(sizeof(solene_autocomplete_results_event) == 24);
+static_assert(offsetof(solene_autocomplete_results_event, request_id) == 0);
+static_assert(offsetof(solene_autocomplete_results_event, entry_count) == 8);
+static_assert(offsetof(solene_autocomplete_results_event, entries) == 16);
+static_assert(sizeof(solene_extensions_changed_event) == 8);
+static_assert(sizeof(solene_extensions_state_event) == 24);
+static_assert(offsetof(solene_extensions_state_event, request_id) == 0);
+static_assert(offsetof(solene_extensions_state_event, json) == 8);
+static_assert(sizeof(solene_extension_prompt_event) == 24);
+static_assert(offsetof(solene_extension_prompt_event, prompt_id) == 0);
+static_assert(offsetof(solene_extension_prompt_event, json) == 8);
+static_assert(sizeof(solene_extension_permission_closed_event) == 16);
+static_assert(sizeof(solene_extension_notice_event) == 32);
+static_assert(sizeof(solene_extension_window_request_event) == 24);
+static_assert(offsetof(solene_extension_window_request_event, request_id) == 0);
+static_assert(offsetof(solene_extension_window_request_event, json) == 8);
+static_assert(sizeof(solene_event) == 104);
 static_assert(offsetof(solene_event, type) == 0);
 static_assert(offsetof(solene_event, u) == 8);
 static_assert(sizeof(solene_bridge_options) == 48);
@@ -185,11 +271,133 @@ class BridgeApplication final : public WebView::Application {
     WEB_VIEW_APPLICATION(BridgeApplication)
 
 public:
-    BridgeApplication(Optional<ByteString> ladybird_binary_path, bool smoke_test, std::function<void()> on_signal)
+    BridgeApplication(Optional<ByteString> ladybird_binary_path, bool smoke_test, std::function<void()> on_signal, BridgeEngine* engine)
         : WebView::Application(std::move(ladybird_binary_path))
         , m_smoke_test(smoke_test)
         , m_on_signal(std::move(on_signal))
+        , m_engine(engine)
     {
+    }
+
+    virtual NonnullRefPtr<Core::Promise<ByteString>> ask_user_for_download_path(ByteString const& file) const override
+    {
+        if (m_engine)
+            return m_engine->ask_user_for_download_path(file);
+        return WebView::Application::ask_user_for_download_path(file);
+    }
+
+    virtual ErrorOr<LexicalPath> default_path_for_downloaded_file(ByteString const& file) const override
+    {
+        if (!m_smoke_test)
+            return WebView::Application::default_path_for_downloaded_file(file);
+        // Smoke tests run with headless_mode set, which bypasses the path
+        // prompt and saves into the default downloads directory. Keep those
+        // files inside a temporary directory instead of the user's Downloads.
+        auto directory = ByteString::formatted("/tmp/solene-bridge-smoke-{}-downloads", getpid());
+        auto created = Core::Directory::create(directory, Core::Directory::CreateDirectories::Yes);
+        if (created.is_error())
+            return created.release_error();
+        StringBuilder name;
+        for (size_t i = 0; i < file.length(); ++i) {
+            char ch = file.characters()[i];
+            name.append(ch == '/' || ch == '\\' || ch == 0 ? '_' : ch);
+        }
+        if (name.is_empty())
+            name.append("download"sv);
+        return LexicalPath::join(directory, name.to_byte_string());
+    }
+
+    virtual void extensions_did_change() override
+    {
+        if (m_engine)
+            m_engine->extensions_did_change(0);
+    }
+
+    virtual void show_extension_install_prompt(WebView::ExtensionInstallPrompt const& prompt) override
+    {
+        if (m_engine)
+            m_engine->handle_show_extension_install_prompt(prompt);
+        else
+            WebView::Application::show_extension_install_prompt(prompt);
+    }
+
+    virtual void show_extension_permission_prompt(WebView::ExtensionPermissionPrompt const& prompt) override
+    {
+        if (m_engine)
+            m_engine->handle_show_extension_permission_prompt(prompt);
+        else
+            WebView::Application::show_extension_permission_prompt(prompt);
+    }
+
+    virtual void close_extension_permission_prompt(u64 request_id) override
+    {
+        if (m_engine)
+            m_engine->handle_close_extension_permission_prompt(request_id);
+    }
+
+    virtual void show_extension_notice(String const& title, String const& text) override
+    {
+        if (m_engine)
+            m_engine->handle_show_extension_notice(title, text);
+        else
+            WebView::Application::show_extension_notice(title, text);
+    }
+
+    virtual OwnPtr<WebView::ExtensionPopup> create_extension_popup(WebView::ViewImplementation& owner_view, String extension_id) override
+    {
+        if (m_engine)
+            return m_engine->create_extension_popup(owner_view, move(extension_id));
+        return WebView::Application::create_extension_popup(owner_view, move(extension_id));
+    }
+
+    virtual OwnPtr<WebView::ExtensionSidebar> create_extension_sidebar(WebView::ViewImplementation& owner, u64 window_id, String extension_id) override
+    {
+        if (m_engine)
+            return m_engine->create_extension_sidebar(owner, window_id, move(extension_id));
+        return WebView::Application::create_extension_sidebar(owner, window_id, move(extension_id));
+    }
+
+    virtual Vector<String> browser_shortcuts() const override
+    {
+        if (m_engine)
+            return m_engine->browser_shortcuts();
+        return {};
+    }
+
+    virtual bool ui_places_tabs_in_windows() const override
+    {
+        return true;
+    }
+
+    virtual Optional<Gfx::GpuDeviceIdentity> platform_presentation_gpu_device() const override
+    {
+        if (m_smoke_test)
+            return {};
+        if (!m_probed_presentation_gpu) {
+            m_probed_presentation_gpu = true;
+            // Pick the same default discrete GPU the UI process presents on so the
+            // compositor allocates dma-buf backing stores that Rune can import.
+            auto context_or_error = Gfx::create_vulkan_context();
+            if (!context_or_error.is_error()) {
+                auto context = context_or_error.release_value();
+                m_presentation_gpu_identity = context.device_identity;
+            }
+        }
+        return m_presentation_gpu_identity;
+    }
+
+    virtual Optional<Gfx::DrmRenderNode> platform_presentation_render_node() const override
+    {
+        if (m_engine)
+            return m_engine->presentation_render_node();
+        return {};
+    }
+
+    virtual Vector<u64> platform_presentation_drm_format_modifiers() const override
+    {
+        if (m_engine)
+            return m_engine->presentation_drm_format_modifiers();
+        return {};
     }
 
 private:
@@ -202,6 +410,9 @@ private:
         if (m_on_signal)
             m_on_signal();
     }
+
+    mutable bool m_probed_presentation_gpu { false };
+    mutable Optional<Gfx::GpuDeviceIdentity> m_presentation_gpu_identity;
 
     virtual void create_platform_options(WebView::BrowserOptions& browser_options, WebView::RequestServerOptions&, WebView::WebContentOptions& web_content_options) override
     {
@@ -232,36 +443,13 @@ private:
 
     bool m_smoke_test { false };
     std::function<void()> m_on_signal;
+    BridgeEngine* m_engine { nullptr };
 };
 
-bool copy_string(solene_str value, std::string& out)
-{
-    if (value.len == 0) {
-        out.clear();
-        return true;
-    }
-    if (!value.data)
-        return false;
-    out.assign(value.data, value.len);
-    return true;
-}
 
-Optional<Web::DevicePixelSize> device_viewport_size(uint32_t width, uint32_t height, float scale)
-{
-    if (width == 0 || height == 0 || !std::isfinite(scale) || scale <= 0.0f)
-        return {};
-    double scaled_width = static_cast<double>(width) * static_cast<double>(scale);
-    double scaled_height = static_cast<double>(height) * static_cast<double>(scale);
-    if (!(scaled_width > 0.0) || !(scaled_height > 0.0) || scaled_width > 65536.0 || scaled_height > 65536.0)
-        return {};
-    int device_width = static_cast<int>(std::lround(scaled_width));
-    int device_height = static_cast<int>(std::lround(scaled_height));
-    if (device_width <= 0 || device_height <= 0)
-        return {};
-    return Web::DevicePixelSize { device_width, device_height };
-}
 
-std::atomic<bool> s_engine_exists { false };
+
+
 
 struct ProcEntry {
     pid_t pid { 0 };
@@ -459,6 +647,7 @@ BridgeEngine::BridgeEngine(solene_bridge_options const& options, solene_event_ca
     if (options.profile_directory.data && options.profile_directory.len > 0)
         m_profile_directory.assign(options.profile_directory.data, options.profile_directory.len);
     m_mode = options.mode;
+    m_private_profile = (options.flags & SOLENE_BRIDGE_FLAG_PRIVATE_PROFILE) != 0;
 }
 
 BridgeEngine::~BridgeEngine()
@@ -611,7 +800,7 @@ void BridgeEngine::run()
         auto app_or_error = BridgeApplication::create(app_arguments, Optional<ByteString> { app_directory }, smoke_test,
             std::function<void()> { [this] {
                 emit_shutdown_requested();
-            } });
+            } }, this);
         if (app_or_error.is_error()) {
             warnln("solene-bridge: failed to initialize LibWebView: {}", app_or_error.error());
         } else {
@@ -642,6 +831,9 @@ void BridgeEngine::run()
                 } else {
                     m_theme = theme_or_error.release_value();
                     WebView::Application::the().set_browser_system_theme(m_theme);
+                    initialize_history();
+                    initialize_downloads();
+                    initialize_extensions();
 
                     m_wake_notifier = Core::Notifier::construct(m_wake_read_fd, Core::Notifier::Type::Read);
                     m_wake_notifier->on_activation = [this] {
@@ -660,7 +852,11 @@ void BridgeEngine::run()
                     event_loop.exec();
 
                     m_tearing_down = true;
+                    shutdown_extensions();
                     destroy_all_views(true);
+                    shutdown_downloads();
+                    shutdown_history();
+                    shutdown_autocomplete();
                     helper_pids = collect_helper_pids();
                     if (m_wake_notifier) {
                         m_wake_notifier->on_activation = nullptr;
@@ -687,323 +883,6 @@ void BridgeEngine::run()
     }
     m_condition.notify_all();
 }
-
-void BridgeEngine::process_commands()
-{
-    bool stopped = false;
-    while (!stopped) {
-        std::deque<Command> batch;
-        {
-            std::lock_guard lock(m_mutex);
-            batch.swap(m_commands);
-        }
-        if (batch.empty())
-            break;
-        for (size_t i = 0; i < batch.size(); ++i) {
-            auto const& command = batch[i];
-            if (command.kind == CommandKind::Resize) {
-                // Coalesce consecutive valid Resize commands for the same view in one batch
-                // so fast window/sidebar drags do not queue stale intermediate compositor resizes.
-                bool superseded = false;
-                for (size_t j = i + 1; j < batch.size(); ++j) {
-                    auto const& later = batch[j];
-                    if (later.kind == CommandKind::Shutdown)
-                        break;
-                    if (later.view_id != command.view_id)
-                        continue;
-                    if (later.kind == CommandKind::Resize) {
-                        if (device_viewport_size(later.viewport_width, later.viewport_height, later.scale).has_value())
-                            superseded = true;
-                        break;
-                    }
-                    // An order-sensitive command for this view sits between the two resizes.
-                    break;
-                }
-                if (superseded) {
-                    if (!m_views.contains(command.view_id)) {
-                        emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
-                    } else if (!device_viewport_size(command.viewport_width, command.viewport_height, command.scale).has_value()) {
-                        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid viewport"sv);
-                    } else {
-                        emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
-                    }
-                    continue;
-                }
-            }
-            handle_command(command);
-            if (command.kind == CommandKind::Shutdown) {
-                stopped = true;
-                break;
-            }
-        }
-    }
-}
-
-void BridgeEngine::handle_command(Command const& command)
-{
-    switch (command.kind) {
-    case CommandKind::CreateView:
-        handle_create_view(command);
-        break;
-    case CommandKind::CloseView:
-        handle_close_view(command);
-        break;
-    case CommandKind::Navigate:
-        handle_navigate(command);
-        break;
-    case CommandKind::Reload: {
-        auto* view = m_views.contains(command.view_id) ? m_views.at(command.view_id).get() : nullptr;
-        if (!view) {
-            emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
-            break;
-        }
-        view->reload_from_host();
-        emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
-        break;
-    }
-    case CommandKind::Stop: {
-        auto* view = m_views.contains(command.view_id) ? m_views.at(command.view_id).get() : nullptr;
-        if (!view) {
-            emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
-            break;
-        }
-        view->stop_loading_from_host();
-        emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
-        break;
-    }
-    case CommandKind::GoBack: {
-        auto* view = m_views.contains(command.view_id) ? m_views.at(command.view_id).get() : nullptr;
-        if (!view) {
-            emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
-            break;
-        }
-        if (view->can_navigate_back())
-            view->traverse_the_history_by_delta(-1);
-        emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
-        break;
-    }
-    case CommandKind::GoForward: {
-        auto* view = m_views.contains(command.view_id) ? m_views.at(command.view_id).get() : nullptr;
-        if (!view) {
-            emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
-            break;
-        }
-        if (view->can_navigate_forward())
-            view->traverse_the_history_by_delta(1);
-        emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
-        break;
-    }
-    case CommandKind::Resize:
-        handle_resize(command);
-        break;
-    case CommandKind::ReleaseFrame:
-        handle_release_frame(command, true);
-        break;
-    case CommandKind::ReleaseFrameSilent:
-        handle_release_frame(command, false);
-        break;
-    case CommandKind::AnswerPopup:
-        handle_answer_popup(command);
-        break;
-    case CommandKind::SendMouseEvent:
-        handle_mouse_event(command);
-        break;
-    case CommandKind::SendKeyEvent:
-        handle_key_event(command);
-        break;
-    case CommandKind::SendTextInput:
-        handle_text_input(command);
-        break;
-    case CommandKind::SetFocus:
-        handle_set_focus(command);
-        break;
-    case CommandKind::SetVisible:
-        handle_set_visible(command);
-        break;
-    case CommandKind::SetClipboardText:
-        handle_set_clipboard_text(command);
-        break;
-    case CommandKind::CopySelection:
-        handle_copy_selection(command);
-        break;
-    case CommandKind::CutSelection:
-        handle_cut_selection(command);
-        break;
-    case CommandKind::PasteFromClipboard:
-        handle_paste_from_clipboard(command);
-        break;
-    case CommandKind::AnswerDialog:
-        handle_answer_dialog(command);
-        break;
-    case CommandKind::Shutdown:
-        destroy_all_views(true);
-        if (m_event_loop)
-            m_event_loop->quit(0);
-        break;
-    }
-}
-
-void BridgeEngine::handle_create_view(Command const& command)
-{
-    Optional<URL::URL> parsed_url;
-    if (!command.text.empty()) {
-        parsed_url = URL::Parser::basic_parse(StringView { command.text.data(), command.text.size() });
-        if (!parsed_url.has_value()) {
-            emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, 0, 0, "invalid URL"sv);
-            return;
-        }
-    }
-
-    auto device_size = device_viewport_size(command.viewport_width, command.viewport_height, command.scale);
-    if (!device_size.has_value()) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, 0, 0, "invalid viewport"sv);
-        return;
-    }
-
-    auto id = m_next_view_id++;
-    auto view = std::make_unique<BridgeView>(*this, id, *device_size, static_cast<double>(command.scale),
-        command.flag != 0 ? WebView::IsPrivate::Yes : WebView::IsPrivate::No, m_theme, true, command.opener);
-    if (parsed_url.has_value())
-        view->set_pending_initial_url(*parsed_url);
-    else
-        view->set_waiting_for_initial_about_blank(true);
-
-    auto init_result = view->initialize(Web::HTML::VisibilityState::Visible);
-    if (init_result.is_error()) {
-        warnln("solene-bridge: failed to create view: {}", init_result.error());
-        emit_reply(command.request_id, SOLENE_STATUS_BACKEND_ERROR, 0, 0, "failed to create view"sv);
-        return;
-    }
-
-    m_views.emplace(id, std::move(view));
-    emit_reply(command.request_id, SOLENE_STATUS_OK, 0, id);
-    m_views.at(id)->begin_event_reporting();
-}
-
-void BridgeEngine::handle_close_view(Command const& command)
-{
-    if (!destroy_view(command.view_id, false)) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
-        return;
-    }
-    emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
-    emit_view_closed(command.view_id);
-}
-
-void BridgeEngine::handle_navigate(Command const& command)
-{
-    auto* view = m_views.contains(command.view_id) ? m_views.at(command.view_id).get() : nullptr;
-    if (!view) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
-        return;
-    }
-    auto parsed = URL::Parser::basic_parse(StringView { command.text.data(), command.text.size() });
-    if (!parsed.has_value()) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid URL"sv);
-        return;
-    }
-    view->navigate_to(*parsed);
-    emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
-}
-
-void BridgeEngine::handle_resize(Command const& command)
-{
-    auto* view = m_views.contains(command.view_id) ? m_views.at(command.view_id).get() : nullptr;
-    if (!view) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
-        return;
-    }
-    auto device_size = device_viewport_size(command.viewport_width, command.viewport_height, command.scale);
-    if (!device_size.has_value()) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid viewport"sv);
-        return;
-    }
-    view->resize(*device_size, static_cast<double>(command.scale));
-    emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
-}
-
-void BridgeEngine::handle_release_frame(Command const& command, bool send_reply)
-{
-    if (!m_views.contains(command.view_id)) {
-        if (send_reply)
-            emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
-        return;
-    }
-    auto frames = m_outstanding_frames.find(command.view_id);
-    if (frames != m_outstanding_frames.end() && frames->second.erase(command.frame_id) > 0) {
-        if (send_reply)
-            emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
-        return;
-    }
-    if (send_reply)
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "unknown frame"sv);
-}
-
-void BridgeEngine::handle_answer_popup(Command const& command)
-{
-    auto popup = m_pending_popups.find(command.popup_id);
-    if (popup == m_pending_popups.end()) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, 0, 0, "unknown popup"sv);
-        return;
-    }
-    auto view_id = popup->second;
-    m_pending_popups.erase(popup);
-
-    if (command.flag == 0) {
-        // Rejecting a pending popup drops its suppressed view and tracked state; no events were emitted for the
-        // unexposed view ID.
-        destroy_view(view_id, false);
-        emit_reply(command.request_id, SOLENE_STATUS_OK);
-        return;
-    }
-
-    auto view = m_views.find(view_id);
-    if (view == m_views.end()) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, 0, 0, "popup view is gone"sv);
-        return;
-    }
-    emit_reply(command.request_id, SOLENE_STATUS_OK, 0, view_id);
-    view->second->activate_after_popup_accept();
-}
-
-bool BridgeEngine::destroy_view(solene_view_id view_id, bool notify_closed, bool prepare_close)
-{
-    auto it = m_views.find(view_id);
-    if (it == m_views.end())
-        return false;
-
-    auto view = std::move(it->second);
-    m_views.erase(it);
-    m_outstanding_frames.erase(view_id);
-    for (auto popup = m_pending_popups.begin(); popup != m_pending_popups.end();) {
-        if (popup->second == view_id)
-            popup = m_pending_popups.erase(popup);
-        else
-            ++popup;
-    }
-    for (auto dialog = m_pending_dialogs.begin(); dialog != m_pending_dialogs.end();) {
-        if (dialog->second.view_id == view_id)
-            dialog = m_pending_dialogs.erase(dialog);
-        else
-            ++dialog;
-    }
-
-    view->detach_handlers();
-    if (prepare_close && view->has_traversable()) {
-        if (view->needs_beforeunload_check()) {
-            auto close = view->prepare_for_close_without_prompting();
-            close();
-        } else {
-            view->prepare_for_immediate_close();
-        }
-    }
-    view.reset();
-
-    if (notify_closed)
-        emit_view_closed(view_id);
-    return true;
-}
-
 void BridgeEngine::destroy_all_views(bool notify)
 {
     Vector<solene_view_id> view_ids;
@@ -1071,7 +950,6 @@ void BridgeEngine::request_view_close_from_page(solene_view_id view_id)
     // The page has already closed itself; do not ask it to prepare for a close again.
     destroy_view(view_id, true, false);
 }
-
 void BridgeEngine::emit(solene_event const& event)
 {
     if (!m_callback)
@@ -1157,65 +1035,6 @@ void BridgeEngine::emit_load_failed(solene_view_id view_id, StringView url, Stri
     event.u.load_failed.message = to_c_str(message);
     emit(event);
 }
-
-void BridgeEngine::emit_frame_ready(solene_view_id view_id, Gfx::Bitmap const& bitmap, Gfx::IntSize frame_size)
-{
-    if (!m_callback)
-        return;
-    int32_t pixel_format = 0;
-    switch (bitmap.format()) {
-    case Gfx::BitmapFormat::BGRA8888:
-        pixel_format = SOLENE_PIXEL_FORMAT_BGRA8888_PREMULTIPLIED;
-        break;
-    case Gfx::BitmapFormat::BGRx8888:
-        pixel_format = SOLENE_PIXEL_FORMAT_BGRX8888;
-        break;
-    case Gfx::BitmapFormat::RGBA8888:
-        pixel_format = SOLENE_PIXEL_FORMAT_RGBA8888_PREMULTIPLIED;
-        break;
-    case Gfx::BitmapFormat::RGBx8888:
-        pixel_format = SOLENE_PIXEL_FORMAT_RGBX8888;
-        break;
-    default:
-        return;
-    }
-
-    if (bitmap.width() <= 0 || bitmap.height() <= 0)
-        return;
-    int painted_width = frame_size.width() > 0 ? std::min(frame_size.width(), bitmap.width()) : bitmap.width();
-    int painted_height = frame_size.height() > 0 ? std::min(frame_size.height(), bitmap.height()) : bitmap.height();
-    if (painted_width <= 0 || painted_height <= 0)
-        return;
-
-    auto const* pixels = bitmap.scanline_u8(0);
-    if (!pixels)
-        return;
-    size_t stride = bitmap.pitch();
-    size_t row_bytes = static_cast<size_t>(painted_width) * 4;
-    if (stride < row_bytes)
-        return;
-    size_t pixels_len = static_cast<size_t>(painted_height) * stride;
-    if (pixels_len > bitmap.data_size())
-        return;
-
-    auto frame_id = m_next_frame_id++;
-    m_outstanding_frames[view_id].insert(frame_id);
-
-    solene_event event {};
-    event.type = SOLENE_EVENT_FRAME_READY;
-    event.u.frame_ready.view_id = view_id;
-    event.u.frame_ready.frame_id = frame_id;
-    event.u.frame_ready.frame_kind = SOLENE_FRAME_KIND_CPU;
-    event.u.frame_ready.reserved = 0;
-    event.u.frame_ready.frame.cpu.width = static_cast<uint32_t>(painted_width);
-    event.u.frame_ready.frame.cpu.height = static_cast<uint32_t>(painted_height);
-    event.u.frame_ready.frame.cpu.stride = static_cast<uint32_t>(stride);
-    event.u.frame_ready.frame.cpu.pixel_format = pixel_format;
-    event.u.frame_ready.frame.cpu.pixels = pixels;
-    event.u.frame_ready.frame.cpu.pixels_len = pixels_len;
-    emit(event);
-}
-
 void BridgeEngine::emit_crashed(solene_view_id view_id, StringView reason)
 {
     solene_event event {};
@@ -1253,368 +1072,4 @@ void BridgeEngine::emit_shutdown_requested()
     emit(event);
 }
 
-}
-
-extern "C" {
-
-uint32_t solene_bridge_api_version(void)
-{
-    return SOLENE_BRIDGE_API_VERSION;
-}
-
-char const* solene_bridge_version(void)
-{
-    return "solene-bridge 0.2.0";
-}
-
-solene_status solene_bridge_create(solene_bridge_options const* options, solene_event_callback callback, void* user_data, solene_bridge** out_bridge)
-{
-    if (!options || !out_bridge)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    *out_bridge = nullptr;
-    if (options->api_version != SOLENE_BRIDGE_API_VERSION || options->flags != 0)
-        return SOLENE_STATUS_BACKEND_ERROR;
-    if (options->sdk_directory.len > 0 && !options->sdk_directory.data)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    if (options->profile_directory.len > 0 && !options->profile_directory.data)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    if (solene::contains_nul(options->sdk_directory) || solene::contains_nul(options->profile_directory))
-        return SOLENE_STATUS_INVALID_REQUEST;
-    if (options->reserved != 0)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    if (options->mode != SOLENE_BRIDGE_MODE_NORMAL && options->mode != SOLENE_BRIDGE_MODE_SMOKE_TEST)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    if (options->mode == SOLENE_BRIDGE_MODE_NORMAL) {
-        if (options->profile_directory.len == 0)
-            return SOLENE_STATUS_INVALID_REQUEST;
-        if (options->profile_directory.data[0] != '/')
-            return SOLENE_STATUS_INVALID_REQUEST;
-        if (!solene::is_well_formed_utf8(options->profile_directory))
-            return SOLENE_STATUS_INVALID_REQUEST;
-    }
-
-    bool expected = false;
-    if (!solene::s_engine_exists.compare_exchange_strong(expected, true))
-        return SOLENE_STATUS_BACKEND_ERROR;
-
-    auto engine = std::make_unique<solene::BridgeEngine>(*options, callback, user_data);
-    if (!engine->start()) {
-        engine.reset();
-        // LibWebView/LibCore process-global state may already have been
-        // touched by the failed start, so keep the one-engine restriction for
-        // the rest of this process's lifetime.
-        return SOLENE_STATUS_BACKEND_ERROR;
-    }
-    *out_bridge = reinterpret_cast<solene_bridge*>(engine.release());
-    return SOLENE_STATUS_OK;
-}
-
-solene_status solene_bridge_shutdown(solene_bridge* bridge)
-{
-    if (!bridge)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    return reinterpret_cast<solene::BridgeEngine*>(bridge)->shutdown();
-}
-
-void solene_bridge_destroy(solene_bridge* bridge)
-{
-    if (!bridge)
-        return;
-    auto* engine = reinterpret_cast<solene::BridgeEngine*>(bridge);
-    (void)engine->shutdown();
-    delete engine;
-    // LibCore's process-global event loop/signal state cannot be restarted safely;
-    // keep the one-engine-per-process restriction for the lifetime of the process.
-}
-
-static solene_status enqueue_for(solene_bridge* bridge, solene::Command command)
-{
-    if (!bridge)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    return reinterpret_cast<solene::BridgeEngine*>(bridge)->enqueue(std::move(command));
-}
-
-solene_status solene_bridge_create_view(solene_bridge* bridge, solene_request_id request_id, solene_str url,
-    uint32_t viewport_width, uint32_t viewport_height, float scale, int32_t is_private, solene_view_id opener)
-{
-    if (!bridge)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    solene::Command command;
-    command.kind = solene::CommandKind::CreateView;
-    command.request_id = request_id;
-    command.viewport_width = viewport_width;
-    command.viewport_height = viewport_height;
-    command.scale = scale;
-    command.flag = is_private != 0 ? 1 : 0;
-    command.opener = opener;
-    if (!solene::copy_string(url, command.text))
-        return SOLENE_STATUS_INVALID_REQUEST;
-    return enqueue_for(bridge, std::move(command));
-}
-
-solene_status solene_bridge_close_view(solene_bridge* bridge, solene_request_id request_id, solene_view_id view_id)
-{
-    if (!bridge)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    solene::Command command;
-    command.kind = solene::CommandKind::CloseView;
-    command.request_id = request_id;
-    command.view_id = view_id;
-    return enqueue_for(bridge, std::move(command));
-}
-
-solene_status solene_bridge_navigate(solene_bridge* bridge, solene_request_id request_id, solene_view_id view_id, solene_str url)
-{
-    if (!bridge)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    solene::Command command;
-    command.kind = solene::CommandKind::Navigate;
-    command.request_id = request_id;
-    command.view_id = view_id;
-    if (!solene::copy_string(url, command.text))
-        return SOLENE_STATUS_INVALID_REQUEST;
-    return enqueue_for(bridge, std::move(command));
-}
-
-solene_status solene_bridge_reload(solene_bridge* bridge, solene_request_id request_id, solene_view_id view_id)
-{
-    if (!bridge)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    solene::Command command;
-    command.kind = solene::CommandKind::Reload;
-    command.request_id = request_id;
-    command.view_id = view_id;
-    return enqueue_for(bridge, std::move(command));
-}
-
-solene_status solene_bridge_stop(solene_bridge* bridge, solene_request_id request_id, solene_view_id view_id)
-{
-    if (!bridge)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    solene::Command command;
-    command.kind = solene::CommandKind::Stop;
-    command.request_id = request_id;
-    command.view_id = view_id;
-    return enqueue_for(bridge, std::move(command));
-}
-
-solene_status solene_bridge_go_back(solene_bridge* bridge, solene_request_id request_id, solene_view_id view_id)
-{
-    if (!bridge)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    solene::Command command;
-    command.kind = solene::CommandKind::GoBack;
-    command.request_id = request_id;
-    command.view_id = view_id;
-    return enqueue_for(bridge, std::move(command));
-}
-
-solene_status solene_bridge_go_forward(solene_bridge* bridge, solene_request_id request_id, solene_view_id view_id)
-{
-    if (!bridge)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    solene::Command command;
-    command.kind = solene::CommandKind::GoForward;
-    command.request_id = request_id;
-    command.view_id = view_id;
-    return enqueue_for(bridge, std::move(command));
-}
-
-solene_status solene_bridge_resize(solene_bridge* bridge, solene_request_id request_id, solene_view_id view_id,
-    uint32_t viewport_width, uint32_t viewport_height, float scale)
-{
-    if (!bridge)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    solene::Command command;
-    command.kind = solene::CommandKind::Resize;
-    command.request_id = request_id;
-    command.view_id = view_id;
-    command.viewport_width = viewport_width;
-    command.viewport_height = viewport_height;
-    command.scale = scale;
-    return enqueue_for(bridge, std::move(command));
-}
-
-solene_status solene_bridge_release_frame(solene_bridge* bridge, solene_request_id request_id, solene_view_id view_id, solene_frame_id frame_id)
-{
-    if (!bridge || frame_id == 0)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    solene::Command command;
-    command.kind = solene::CommandKind::ReleaseFrame;
-    command.request_id = request_id;
-    command.view_id = view_id;
-    command.frame_id = frame_id;
-    return enqueue_for(bridge, std::move(command));
-}
-
-solene_status solene_bridge_release_frame_silent(solene_bridge* bridge, solene_view_id view_id, solene_frame_id frame_id)
-{
-    if (!bridge || frame_id == 0)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    solene::Command command;
-    command.kind = solene::CommandKind::ReleaseFrameSilent;
-    command.view_id = view_id;
-    command.frame_id = frame_id;
-    return enqueue_for(bridge, std::move(command));
-}
-
-solene_status solene_bridge_answer_popup(solene_bridge* bridge, solene_request_id request_id, solene_popup_id popup_id, int32_t accept)
-{
-    if (!bridge)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    solene::Command command;
-    command.kind = solene::CommandKind::AnswerPopup;
-    command.request_id = request_id;
-    command.popup_id = popup_id;
-    command.flag = accept != 0 ? 1 : 0;
-    return enqueue_for(bridge, std::move(command));
-}
-
-// Input events.
-solene_status solene_bridge_send_mouse_event(solene_bridge* bridge, solene_request_id request_id, solene_mouse_event const* event)
-{
-    if (!bridge || !event)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    if (event->reserved != 0 || !solene::modifiers_are_valid(event->modifiers))
-        return SOLENE_STATUS_INVALID_REQUEST;
-    solene::Command command;
-    command.kind = solene::CommandKind::SendMouseEvent;
-    command.request_id = request_id;
-    command.view_id = event->view_id;
-    command.mouse_type = event->type;
-    command.mouse_button = event->button;
-    command.buttons = event->buttons;
-    command.modifiers = event->modifiers;
-    command.click_count = event->click_count;
-    command.x = event->x;
-    command.y = event->y;
-    command.wheel_delta_x = event->wheel_delta_x;
-    command.wheel_delta_y = event->wheel_delta_y;
-    command.wheel_precision = event->wheel_precision;
-    command.scroll_phase = event->scroll_phase;
-    command.pointer_type = event->pointer_type;
-    return enqueue_for(bridge, std::move(command));
-}
-
-solene_status solene_bridge_send_key_event(solene_bridge* bridge, solene_request_id request_id, solene_key_event const* event)
-{
-    if (!bridge || !event)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    if (event->reserved != 0 || !solene::modifiers_are_valid(event->modifiers))
-        return SOLENE_STATUS_INVALID_REQUEST;
-    solene::Command command;
-    command.kind = solene::CommandKind::SendKeyEvent;
-    command.request_id = request_id;
-    command.view_id = event->view_id;
-    command.key_type = event->type;
-    command.modifiers = event->modifiers;
-    command.key_code = event->key_code;
-    command.physical_key = event->physical_key;
-    command.unmodified_key = event->unmodified_key;
-    command.code_point = event->code_point;
-    command.repeat = event->repeat;
-    command.should_insert_text = event->should_insert_text;
-    return enqueue_for(bridge, std::move(command));
-}
-
-solene_status solene_bridge_send_text_input(solene_bridge* bridge, solene_request_id request_id, solene_text_input_event const* event)
-{
-    if (!bridge || !event || event->reserved != 0)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    solene::Command command;
-    command.kind = solene::CommandKind::SendTextInput;
-    command.request_id = request_id;
-    command.view_id = event->view_id;
-    command.text_input_type = event->type;
-    command.replacement_start = event->replacement_start;
-    command.replacement_length = event->replacement_length;
-    if (!solene::copy_string(event->text, command.text))
-        return SOLENE_STATUS_INVALID_REQUEST;
-    return enqueue_for(bridge, std::move(command));
-}
-
-solene_status solene_bridge_set_view_focus(solene_bridge* bridge, solene_request_id request_id, solene_view_id view_id, int32_t focused)
-{
-    if (!bridge)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    solene::Command command;
-    command.kind = solene::CommandKind::SetFocus;
-    command.request_id = request_id;
-    command.view_id = view_id;
-    command.flag = focused != 0 ? 1 : 0;
-    return enqueue_for(bridge, std::move(command));
-}
-
-solene_status solene_bridge_set_view_visible(solene_bridge* bridge, solene_request_id request_id, solene_view_id view_id, int32_t visible)
-{
-    if (!bridge)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    solene::Command command;
-    command.kind = solene::CommandKind::SetVisible;
-    command.request_id = request_id;
-    command.view_id = view_id;
-    command.flag = visible != 0 ? 1 : 0;
-    return enqueue_for(bridge, std::move(command));
-}
-
-solene_status solene_bridge_set_clipboard_text(solene_bridge* bridge, solene_request_id request_id, solene_str text)
-{
-    if (!bridge)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    if (!solene::is_well_formed_utf8(text))
-        return SOLENE_STATUS_INVALID_REQUEST;
-    solene::Command command;
-    command.kind = solene::CommandKind::SetClipboardText;
-    command.request_id = request_id;
-    if (!solene::copy_string(text, command.text))
-        return SOLENE_STATUS_INVALID_REQUEST;
-    return enqueue_for(bridge, std::move(command));
-}
-
-solene_status solene_bridge_copy_selection(solene_bridge* bridge, solene_request_id request_id, solene_view_id view_id)
-{
-    if (!bridge)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    solene::Command command;
-    command.kind = solene::CommandKind::CopySelection;
-    command.request_id = request_id;
-    command.view_id = view_id;
-    return enqueue_for(bridge, std::move(command));
-}
-
-solene_status solene_bridge_cut_selection(solene_bridge* bridge, solene_request_id request_id, solene_view_id view_id)
-{
-    if (!bridge)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    solene::Command command;
-    command.kind = solene::CommandKind::CutSelection;
-    command.request_id = request_id;
-    command.view_id = view_id;
-    return enqueue_for(bridge, std::move(command));
-}
-
-solene_status solene_bridge_paste_from_clipboard(solene_bridge* bridge, solene_request_id request_id, solene_view_id view_id)
-{
-    if (!bridge)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    solene::Command command;
-    command.kind = solene::CommandKind::PasteFromClipboard;
-    command.request_id = request_id;
-    command.view_id = view_id;
-    return enqueue_for(bridge, std::move(command));
-}
-
-solene_status solene_bridge_answer_dialog(solene_bridge* bridge, solene_request_id request_id, solene_dialog_id dialog_id, int32_t accept, solene_str text)
-{
-    if (!bridge)
-        return SOLENE_STATUS_INVALID_REQUEST;
-    solene::Command command;
-    command.kind = solene::CommandKind::AnswerDialog;
-    command.request_id = request_id;
-    command.dialog_id = dialog_id;
-    command.flag = accept != 0 ? 1 : 0;
-    if (!solene::copy_string(text, command.text))
-        return SOLENE_STATUS_INVALID_REQUEST;
-    return enqueue_for(bridge, std::move(command));
-}
 }

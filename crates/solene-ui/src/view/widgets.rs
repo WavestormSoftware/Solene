@@ -9,22 +9,32 @@ use crate::theme::ThemeTokens;
 pub(crate) const ADDRESS_HEIGHT: f32 = 30.0;
 pub(crate) const CONTROL_SIZE: f32 = 32.0;
 
-pub(crate) fn ui_font(t: &ThemeTokens, size: f32, weight: f32) -> TextStyle {
-    if t.uppercase_mono {
-        TextStyle::new(size, weight)
-            .family(Family::Mono)
-            .tracking(0.35)
+/// Scale a spacing value by the active theme's spacing factor (0.8..=1.4).
+pub(crate) fn sp(t: &ThemeTokens, value: f32) -> f32 {
+    value * t.spacing
+}
+
+fn family_for(t: &ThemeTokens, mono: bool) -> Family {
+    let (name, fallback) = if mono {
+        (t.font_mono.trim(), Family::Mono)
     } else {
-        TextStyle::new(size, weight)
+        (t.font_sans.trim(), Family::Sans)
+    };
+    if name.is_empty() || name == "Inter" || name == "ui-monospace" {
+        fallback
+    } else {
+        Family::try_intern(name).unwrap_or(fallback)
     }
 }
 
+pub(crate) fn ui_font(t: &ThemeTokens, size: f32, weight: f32) -> TextStyle {
+    let mono = t.uppercase_mono;
+    let style = TextStyle::new(size, weight).family(family_for(t, mono));
+    if mono { style.tracking(0.35) } else { style }
+}
+
 pub(crate) fn input_font(t: &ThemeTokens, size: f32, weight: f32) -> TextStyle {
-    if t.uppercase_mono {
-        TextStyle::new(size, weight).family(Family::Mono)
-    } else {
-        TextStyle::new(size, weight)
-    }
+    TextStyle::new(size, weight).family(family_for(t, t.uppercase_mono))
 }
 
 pub(crate) fn ui_label(value: impl Into<String>, t: &ThemeTokens) -> String {
@@ -60,7 +70,8 @@ pub(crate) fn focus_border(
     _focused: bool,
     idle_border: Option<Color>,
 ) -> El {
-    el = el.no_focus_ring();
+    // Leave Rune's keyboard-only focus ring intact; only apply the optional
+    // idle border.
     if let Some(color) = idle_border {
         el = el.border(1.0, color);
     }
@@ -202,11 +213,7 @@ pub(crate) fn action_button(
     if let Some(description) = spec.description {
         button = button.description(description);
     }
-    if spec.focused {
-        focus_border(button, t, true, None)
-    } else {
-        button.no_focus_ring()
-    }
+    focus_border(button, t, spec.focused, None)
 }
 
 pub(crate) fn primary_button(
@@ -254,4 +261,38 @@ pub(crate) fn skeleton_block(height: f32, t: &ThemeTokens) -> El {
         .h(height)
         .radius(radius_for(t, 6.0))
         .fill(t.control_hover)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spacing_and_font_tokens_are_applied_to_widget_helpers() {
+        let mut t = ThemeTokens::neutral_light();
+        assert_eq!(sp(&t, 10.0), 10.0);
+        t.spacing = 1.4;
+        assert!((sp(&t, 10.0) - 14.0).abs() < 1e-6);
+
+        assert_eq!(ui_font(&t, 12.0, 400.0).family, Family::Sans);
+        t.font_sans = "Example Sans".to_string();
+        let sans = Family::try_intern("Example Sans").expect("intern sans");
+        assert_eq!(ui_font(&t, 12.0, 400.0).family, sans);
+        assert_eq!(input_font(&t, 12.0, 400.0).family, sans);
+
+        t.uppercase_mono = true;
+        t.font_mono = "Example Mono".to_string();
+        let mono = Family::try_intern("Example Mono").expect("intern mono");
+        assert_eq!(ui_font(&t, 12.0, 400.0).family, mono);
+        assert_eq!(input_font(&t, 12.0, 400.0).family, mono);
+        assert!((ui_font(&t, 12.0, 400.0).tracking - 0.35).abs() < 1e-6);
+    }
+
+    #[test]
+    fn radius_window_is_honoured_by_radius_for() {
+        let mut t = ThemeTokens::neutral_light();
+        assert_eq!(radius_for(&t, t.radius_window), t.radius_window);
+        t.square = true;
+        assert_eq!(radius_for(&t, t.radius_window), 0.0);
+    }
 }

@@ -44,9 +44,19 @@ find_package(Lagom CONFIG REQUIRED PATHS "${SOLENE_ENGINE_SDK}/share/Lagom" NO_D
 
 add_library(solene_bridge SHARED
     src/engine.cpp
+    src/commands.cpp
+    src/frames.cpp
+    src/api.cpp
     src/view.cpp
     src/input.cpp
     src/basics.cpp
+    src/prompts.cpp
+    src/history.cpp
+    src/downloads.cpp
+    src/permissions_auth_files.cpp
+    src/find_zoom_context.cpp
+    src/autocomplete.cpp
+    src/extensions.cpp
 )
 
 target_compile_features(solene_bridge PRIVATE cxx_std_23)

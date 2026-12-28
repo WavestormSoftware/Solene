@@ -2,19 +2,19 @@
 
 use rune::{
     Align, AutoComplete, Color, Cx, El, HasPopup, Key, KeyEvent, Side, Tx, col, el, icon, row,
-    text_input,
+    text, text_input,
 };
 use solene_core::AddressBarLayout;
 
 use crate::icons::{
     ARROW_LEFT, ARROW_RIGHT, CLOCK, COPY, ELLIPSIS, GLOBE, LOCK, MINUS, PANEL_LEFT, PUZZLE,
-    ROTATE_CW, SEARCH, SHIELD, SQUARE, STAR, USER, X,
+    ROTATE_CW, SEARCH, SQUARE, STAR, USER, X,
 };
 use crate::state::{MenuKind, State, TOOLBAR_HEIGHT};
 use crate::theme::ThemeTokens;
 use crate::view::widgets::{
     ADDRESS_HEIGHT, CONTROL_SIZE, IconButtonSpec, action_button, focus_border, input_font,
-    ui_label, ui_text,
+    radius_for, ui_font, ui_label, ui_text,
 };
 
 pub(crate) struct ToolbarMetrics {
@@ -63,8 +63,13 @@ pub(crate) fn toolbar_metrics(
         .filter(|name| recognized_toolbar_item(name))
         .count();
     let window_buttons = if cx.is_full_screen() { 0 } else { 3 };
-    let right_count = right_config + s.extensions.len() + window_buttons;
-    let side_slot = group_width(left_count).max(group_width(right_count));
+    let zoom_extra = if s.active_zoom_percent().is_some() {
+        46.0
+    } else {
+        0.0
+    };
+    let right_count = right_config + s.extensions.toolbar.len() + window_buttons;
+    let side_slot = group_width(left_count).max(group_width(right_count) + zoom_extra);
     let available = (win_w - pad_l - pad_r - 2.0 * side_slot - 16.0).max(120.0);
     let address_w = match s.config.toolbar.address_bar {
         AddressBarLayout::Centered => (win_w * 0.5).min(available).max(120.0),
@@ -88,14 +93,83 @@ pub(crate) fn toolbar(s: &State, t: &ThemeTokens, cx: &mut Cx<State>, win_w: f32
     }
 
     let mut right_buttons = Vec::new();
-    for extension in &s.extensions {
-        let key = format!("tb-ext-{extension}");
+    if let Some(percent) = s.active_zoom_percent() {
+        right_buttons.push(zoom_indicator(s, t, percent));
+    }
+    for (index, item) in s.extensions.toolbar.iter().enumerate() {
+        let key = format!("tb-ext-action-{index}");
         let focused = s.focused_key.as_deref() == Some(key.as_str());
-        let spec = IconButtonSpec::new(key, format!("Extension: {extension}"), &SHIELD, focused)
-            .description("Extension placeholder; extensions arrive in phase 4");
-        right_buttons.push(action_button(t, spec, |s, tx| {
-            s.toggle_menu(MenuKind::Extensions, Some(tx));
-        }));
+        let enabled = item.action.enabled;
+        let title = item.title();
+        let badge = item.action.badge_text.trim();
+        let label = if badge.is_empty() {
+            format!("Extension: {title}")
+        } else {
+            format!("Extension: {title} ({badge})")
+        };
+        let description = if item.name.trim().is_empty() {
+            "Extension action".to_string()
+        } else {
+            format!("{} extension action", item.name.trim())
+        };
+        let (badge_bg, badge_fg) = crate::view::extensions::badge_colors(&item.action, t);
+        let mut button = el()
+            .key(key.clone())
+            .role("button")
+            .label(label)
+            .description(description)
+            .size(CONTROL_SIZE, CONTROL_SIZE)
+            .center()
+            .radius(t.radius_button)
+            .fill(Color::TRANSPARENT)
+            .hover(if enabled {
+                t.control_hover
+            } else {
+                Color::TRANSPARENT
+            })
+            .press(if enabled {
+                t.control_pressed
+            } else {
+                Color::TRANSPARENT
+            })
+            .focusable(enabled)
+            .disabled(!enabled)
+            .press_on_return()
+            .child(
+                icon(&PUZZLE, 16.0)
+                    .color(if enabled {
+                        t.text_secondary
+                    } else {
+                        t.text_muted
+                    })
+                    .a11y_hidden(),
+            );
+        if enabled {
+            let extension_id = item.extension_id.clone();
+            button = button.on_press(move |s: &mut State, _tx: &mut Tx| {
+                s.extension_click_action(&extension_id);
+            });
+        }
+        if !badge.is_empty() {
+            button = button.child(
+                row()
+                    .key(format!("tb-ext-badge-{index}"))
+                    .absolute(15.0, 1.0)
+                    .min_w(13.0)
+                    .h(14.0)
+                    .px(3.0)
+                    .center()
+                    .radius(radius_for(t, 7.0))
+                    .fill(badge_bg)
+                    .child(
+                        text(badge.to_string())
+                            .font(ui_font(t, 9.0, 700.0))
+                            .color(badge_fg)
+                            .a11y_hidden(),
+                    ),
+            );
+        }
+        right_buttons.push(focus_border(button, t, focused, None));
     }
     for name in &s.config.toolbar.right {
         if let Some(button) = toolbar_item_button(s, t, name) {
@@ -163,7 +237,9 @@ fn toolbar_item_button(s: &State, t: &ThemeTokens, name: &str) -> Option<El> {
             if let Some(shortcut) = s.shortcut_label("sidebar.toggle") {
                 spec = spec.description(format!("Toggle sidebar ({shortcut})"));
             }
-            Some(action_button(t, spec, |s, _tx| s.toggle_sidebar()))
+            Some(action_button(t, spec, |s, tx| {
+                let _ = crate::state::run_action(s, "sidebar.toggle", None, tx);
+            }))
         }
         "back" => {
             let key = "tb-back";
@@ -173,7 +249,9 @@ fn toolbar_item_button(s: &State, t: &ThemeTokens, name: &str) -> Option<El> {
             if let Some(shortcut) = s.shortcut_label("page.back") {
                 spec = spec.description(format!("Go back ({shortcut})"));
             }
-            Some(action_button(t, spec, |s, _tx| s.go_back()))
+            Some(action_button(t, spec, |s, tx| {
+                let _ = crate::state::run_action(s, "page.back", None, tx);
+            }))
         }
         "forward" => {
             let key = "tb-forward";
@@ -182,7 +260,9 @@ fn toolbar_item_button(s: &State, t: &ThemeTokens, name: &str) -> Option<El> {
             Some(action_button(
                 t,
                 IconButtonSpec::new(key, "Forward", &ARROW_RIGHT, focused).enabled(enabled),
-                |s, _tx| s.go_forward(),
+                |s, tx| {
+                    let _ = crate::state::run_action(s, "page.forward", None, tx);
+                },
             ))
         }
         "reload" => {
@@ -195,7 +275,14 @@ fn toolbar_item_button(s: &State, t: &ThemeTokens, name: &str) -> Option<El> {
             Some(action_button(
                 t,
                 IconButtonSpec::new(key, label, glyph, focused).enabled(enabled),
-                |s, _tx| s.reload_or_stop(),
+                |s, tx| {
+                    let action = if s.active_is_loading() {
+                        "page.stop"
+                    } else {
+                        "page.reload"
+                    };
+                    let _ = crate::state::run_action(s, action, None, tx);
+                },
             ))
         }
         "newtab" => {
@@ -205,7 +292,9 @@ fn toolbar_item_button(s: &State, t: &ThemeTokens, name: &str) -> Option<El> {
             if let Some(shortcut) = s.shortcut_label("tab.new") {
                 spec = spec.description(format!("Open a new tab ({shortcut})"));
             }
-            Some(action_button(t, spec, |s, _tx| s.new_tab()))
+            Some(action_button(t, spec, |s, tx| {
+                let _ = crate::state::run_action(s, "tab.new", None, tx);
+            }))
         }
         "extensions" => Some(menu_button(
             s,
@@ -248,12 +337,42 @@ fn menu_button(
     let button = action_button(
         t,
         IconButtonSpec::new(key, label, glyph, focused).active(active),
-        move |s, tx| s.toggle_menu(kind, Some(tx)),
+        move |s, tx| {
+            let action = match kind {
+                MenuKind::Main => "menu.main",
+                MenuKind::Profile => "menu.profile",
+                MenuKind::Extensions => "menu.extensions",
+                MenuKind::SiteControls => "menu.site",
+            };
+            let _ = crate::state::run_action(s, action, None, tx);
+        },
     );
     button
         .has_popup(HasPopup::Menu)
         .expanded(active)
         .controls(format!("menu-{}", key.trim_start_matches("tb-")))
+}
+
+fn zoom_indicator(s: &State, t: &ThemeTokens, percent: u32) -> El {
+    let key = "zoom-indicator";
+    let focused = s.focused_key.as_deref() == Some(key);
+    let button = row()
+        .key(key)
+        .role("button")
+        .label(format!("Zoom {percent}%"))
+        .description("Zoom for this site. Click to reset.")
+        .h(24.0)
+        .px(7.0)
+        .center_y()
+        .radius(t.radius_button)
+        .fill(t.control_hover)
+        .hover(t.control_pressed)
+        .press(t.divider)
+        .focusable(true)
+        .press_on_return()
+        .on_press(|s: &mut State, _tx: &mut Tx| s.zoom_reset())
+        .child(ui_text(format!("{percent}%"), t, 11.0, 600.0, t.text_secondary).a11y_hidden());
+    focus_border(button, t, focused, None)
 }
 
 fn window_minimize_button(s: &State, t: &ThemeTokens) -> El {
@@ -284,7 +403,10 @@ fn window_close_button(s: &State, t: &ThemeTokens) -> El {
     action_button(
         t,
         IconButtonSpec::new(key, "Close", &X, focused),
-        |_s, tx| tx.quit(),
+        |s, tx| {
+            s.send_closing_extension_window_report();
+            tx.quit();
+        },
     )
 }
 
@@ -306,13 +428,15 @@ fn address_bar(s: &State, t: &ThemeTokens, cx: &mut Cx<State>, width: f32) -> El
             .size(26.0, 14.0)
             .description(s.site_security())
             .active(s.menu == Some(MenuKind::SiteControls)),
-        |s, tx| s.toggle_site_menu(tx),
+        |s, tx| {
+            let _ = crate::state::run_action(s, "menu.site", None, tx);
+        },
     )
     .has_popup(HasPopup::Menu)
     .expanded(s.menu == Some(MenuKind::SiteControls));
 
     let selected = s.selected_suggestion;
-    let suggestion_count = s.suggestions().len();
+    let suggestion_count = s.suggestions_combined().len();
     let active_descendant = if s.suggestions_open && suggestion_count > 0 {
         Some(format!(
             "suggestion-{}",
@@ -343,18 +467,15 @@ fn address_bar(s: &State, t: &ThemeTokens, cx: &mut Cx<State>, width: f32) -> El
             ui_label("Search or enter address", t),
             t.address_placeholder,
         )
-        .no_focus_ring()
         .on_edit(|s: &mut State| &mut s.address_edit)
         .on_input_change(|s: &mut State, _tx: &mut Tx| {
-            s.suggestions_open = true;
-            s.selected_suggestion = 0;
-            s.menu = None;
+            s.on_address_typed();
         })
         .on_input_key(|s: &mut State, ev: &KeyEvent, _tx: &mut Tx| match ev.key {
             Key::Down => s.move_suggestion(1),
             Key::Up => s.move_suggestion(-1),
             Key::Escape if s.suggestions_open => {
-                s.suggestions_open = false;
+                s.close_suggestions();
                 true
             }
             _ => false,
@@ -415,7 +536,7 @@ fn address_bar(s: &State, t: &ThemeTokens, cx: &mut Cx<State>, width: f32) -> El
 
 pub(crate) fn suggestions_panel(s: &State, t: &ThemeTokens, cx: &mut Cx<State>, win_w: f32) -> El {
     let metrics = toolbar_metrics(s, t, cx, win_w);
-    let list = s.suggestions();
+    let list = s.suggestions_combined();
     if list.is_empty() {
         return el().key("suggestions-empty");
     }

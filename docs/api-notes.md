@@ -500,3 +500,335 @@ Rune `46d482a99c575cacd11a435662526dd2b35d618f`:
   (`rune-el/src/runtime/cx.rs:340`) overrides the default keyboard focus ring,
   and `El::no_focus_ring()` (`rune-el/src/el/focus/ring.rs:155-160`) suppresses
   focus rings per element while keeping keyboard focus and accessibility.
+
+### Part A foundation notes (28 Dec 2026)
+
+Rune `46d482a99c575cacd11a435662526dd2b35d618f`:
+
+- Secondary windows sharing one app state are supported on Linux through
+  `App::shared_window(SharedWindowSpec<S>)` (`crates/rune-host/src/app.rs:598`),
+  `Tx::open_shared_window(spec)` (`crates/rune-el/src/el/tx/window.rs:794`), and
+  `AppHandle::open_shared_window(spec)` (`crates/rune-host/src/app/handle.rs:339`).
+  `SharedWindowSpec::new(key, title, (w, h), view)` lives in
+  `crates/rune-host/src/window/spec/shared.rs`; each window has a stable
+  `window_key` (`Cx::window_key` / `Tx::window_key`) and shares `S` with the
+  primary window. This is enough for several Solene windows from one Rune app
+  and one engine.
+- Keyboard-only focus rings are built into Rune: `Cx::focus_ring(width, offset,
+  color)` (`crates/rune-el/src/runtime/cx.rs:340,428`) sets the default ring and
+  shows it only for keyboard focus; `El::no_focus_ring`
+  (`crates/rune-el/src/el/focus/ring.rs:155`) suppresses it.
+  `Tx::focus_visible()` (`crates/rune-el/src/el/tx/focus.rs:159`) reports the
+  current modality; `Cx::keyboard_focus_only` (`cx.rs:618`) keeps pointer
+  presses from focusing controls; `El::focus_ring_always` (`ring.rs:132`) opts
+  into modality-agnostic rings. Solene sets `cx.focus_ring(2.0, 2.0, accent)`
+  and no longer calls `no_focus_ring` on chrome controls, so the outline appears
+  after keyboard navigation and not after a mouse click.
+
+Ladybird `2026.52.0` bridge facts for Part A:
+
+- `BridgeView::on_request_paste_confirmation` is
+  `Function<void(Function<void(bool)>)>` and `on_cancel_paste_confirmation` is
+  `Function<void()>` (`LibWebView/ViewImplementation.h:849-850`). The callback
+  is installed per view; the bridge now emits
+  `SOLENE_EVENT_CLIPBOARD_READ_REQUESTED` and waits for
+  `solene_bridge_answer_clipboard_read()` (API v3). Suppressed/inactive views
+  deny immediately; view close/crash cancels pending reads with `false`.
+- A single `WebView::Application` can own many `ViewImplementation` views;
+  `ViewImplementation::for_each_view` (`ViewImplementation.h:165`) and
+  `Application::active_web_view()` exist, but `Application.h` has no
+  create-window/register-window hook. Window identity is a host concept;
+  LibWebView's extension window reporting uses opaque `u64 window_id` values
+  (`ExtensionTabs::window_id_of`, `WindowReport` in `LibWebView/ExtensionTabs.h`).
+  Design: `WindowId` is allocated in `solene-core`; each UI window has its own
+  `BrowserState`; view IDs stay global; `WindowId::get()` is passed to the
+  bridge for extension tab/window reports and (later) window-scoped extension
+  sidebars.
+- Rune multi-window check result: yes for the UI (shared state secondary
+  windows) and yes for LibWebView (multiple views per Application). One engine
+  process stays the rule; private windows are separate `WindowState`s whose
+  views use `CreateViewOptions.private = true`, so LibWebView keeps a separate
+  private browsing session.
+
+### Part B notes: phase 3 features (28 Dec 2026)
+
+Ladybird `839165a3e293f736395ac4268ce3c5ea1f489e99`:
+
+- History: `WebView::HistoryStore` (`LibWebView/HistoryStore.h:58,66-67,85-86`)
+  is created from a `Database::Database` (`LibDatabase/Database.h:129-130`,
+  `HistoryStore::migrate_schema(CheckOnly/Apply)`). The Hub pattern
+  (`UI/Qt/Application.cpp:1478-1521`) opens `<data>/History`, checks both
+  migrations before applying, and falls back to a transient store on failure.
+  `BridgeView::did_visit_page` / `did_change_visited_page_title`
+  (`ViewImplementation.h:926-927`) call the store unless `is_private()`
+  (`ViewImplementation.h:168`). `list_entries(query, offset, limit)` and
+  `remove_entry_for_url(url, RemoveHistoryEntryEngagements::Yes)` back
+  `HistoryList`/`HistoryRemove`. `Profile::paths().data` and
+  `Profile::is_temporary()` (`LibWebView/Profile.h:54-56`) select persistent vs
+  memory-backed storage; temporary/test profiles use an in-memory database so
+  tests leave nothing on disk.
+- Downloads: `FileDownloader` (`LibWebView/FileDownloader.h:52-190`) owns
+  downloads; `Application::the().file_downloader()`, observer registration
+  `add_observer(Badge<FileDownloaderObserver>, ...)`, `downloads()`, and the
+  state transitions `cancel_download`, `pause_download`, `resume_download`,
+  `retry_download`, `remove_inactive_download` (`:98-116`). The path prompt is
+  the virtual `Application::ask_user_for_download_path` returning
+  `Core::Promise<ByteString>`; the bridge application forwards it to the engine
+  and resolves/rejects with `ECANCELED`.
+- Permissions/auth/file picker: `ViewImplementation` callbacks
+  `on_request_permission`, `on_cancel_permission_prompts`,
+  `on_request_authentication`, `on_cancel_authentication`,
+  `on_request_file_picker` are installed in `view.cpp`; `PermissionPromptRequest`
+  fields (`ViewImplementation.h:111-141`) include `name`, `top_level_origin`,
+  `is_file`, `show_os_hint`, `kind`, `devices`. Authentication answers go through
+  `ViewImplementation::authentication_closed(request_id, Optional<Credentials>)`;
+  file picker answers use `WebView::create_selected_file` and
+  `file_picker_closed(Vector<SelectedFile>)`.
+- Find/zoom/context: `ViewImplementation::find_in_page(Utf16String,
+  CaseSensitivity)`, `find_next`, `find_previous`, `find_end`, `zoom_in`,
+  `zoom_out`, `reset_zoom`, `zoom_level`; `on_find_in_page` callback reports
+  current/total matches. Context menu is the protected virtual
+  `did_request_context_menu(ContextMenuRequest)` with `widget_position`,
+  `link_navigation`, `navigation`, `image_can_be_copied`, `image_mime_type`,
+  `media`, `selected_text`; actions call `copy_context_menu_image`,
+  `do_context_menu_media_action(...)`, `select_all`. Zoom changes persist in
+  LibWebView `Settings` per host.
+- Search/autocomplete: LibWebView `SearchEngine` / `SearchEngineSettings`
+  (`WebView::builtin_search_engines()`, `Application::settings()`), and
+  `HistoryStore::autocomplete_entries(query, limit)`. Remote search suggestions
+  are fetched only when the host enabled `suggestions` through
+  `ConfigureSearch`; default is off. The request goes through
+  `Application::request_server_client(IsPrivate::No)` and the configured
+  engine's suggestion URL; local history/bookmark suggestions never make a
+  network request.
+- GPU presentation facts: `Gfx::DrmRenderNode` (`LibGfx/DrmRenderNode.h`) is
+  `major:minor`; `platform_presentation_*` virtuals are on
+  `WebView::Application` (`Application.h:283-287`). `HelperProcess.cpp:609-626`
+  passes `--gpu-device` / `--presentation-render-node` / `--drm-format-modifiers`
+  to the compositor. `Services/Compositor/BackingStoreFactory.cpp:65-90`
+  uses the preferred-device identity (Vulkan `deviceUUID` + `driverUUID`) to
+  choose the same GPU and otherwise falls back to linear layouts.
+  `Gfx::create_vulkan_context()` (`LibGfx/VulkanContext.h:51`) exposes the
+  identity without copying Ladybird internals; BridgeApplication probes it once
+  in normal mode so the compositor selects the same discrete GPU. The bridge
+  also forwards Rune's `import_target().render_node` and `import_formats()`
+  modifiers. `NativeSurface::push_dmabuf` / `GpuFrame::on_release`
+  (`rune-media-surface/src/native_surface/linux.rs:345-360`,
+  `gpu_frame.rs:430-470`) replace `Dmabuf::on_read` and guarantee one release
+  callback on retirement, drop, clear, or import error; failures surface via
+  `NativeSurface::last_error()` (`native_surface/mod.rs:282`), which Solene
+  polls to switch the affected view to CPU frames.
+- Rune `native_surface::linux::import_target/render_node/import_formats` and
+  `device_uuid()` live in `rune-media-surface/src/native_surface/linux.rs:390-441`;
+  `DmabufBuffer::from_planes` validates plane layout/modifiers (`:85-125`).
+  Rune `GpuFrame::from_dmabuf` + `NativeSurface::push_gpu_frame` are at
+  `gpu_frame.rs:283`, `gpu_frame/import.rs:207`; `on_release` also fires on
+  skipped/superseded frames, so Ladybird backing stores are only released after
+  the host acknowledges the frame.
+
+### Phase 3 bridge/UI integration notes (28 Dec 2026)
+
+- `WebView::Application::default_path_for_downloaded_file` is virtual
+  (`Application.h:497`) and `path_for_downloaded_file` bypasses
+  `ask_user_for_download_path` whenever `browser_options().headless_mode` is
+  set (`Application.cpp:4107-4124`). The bridge overrides
+  `default_path_for_downloaded_file` in smoke test mode to keep downloads in
+  `/tmp/solene-bridge-smoke-<pid>-downloads` and removes that directory at
+  shutdown; normal mode keeps the user Downloads directory and exercises the
+  path prompt through `ask_user_for_download_path`.
+- History DB shares its schema with FaviconStore: `HistoryStore::create(Database&)`
+  prepares statements joining a `Favicons` table (`HistoryStore.cpp:272-404`), so
+  the bridge must run `FaviconStore::migrate_schema` (both CheckOnly preflight
+  and Apply) before `HistoryStore::migrate_schema`; omitting it produces
+  `SQL logic error` when opening the History store. Temporary profiles use
+  `HistoryStore::create()` transient storage (memory only).
+- Rune runs a fast exit by default on normal quit (`fast_exit`,
+  `rune-host/src/quit/process.rs`), which skips destructors and code after
+  `App::run()`. `rune::orderly_exit()` (`rune/src/lib.rs:796-801`) opts into
+  returning from `run()`; Solene calls it for `--private` so the ephemeral data
+  directory and engine profile cleanup after `run()` execute. This was verified
+  live: before adding it, `/tmp/solene-private-*` directories remained after a
+  clean quit; afterwards none remained.
+- Rune frame-profile JSON (`RUNE_FRAME_LOG`) fields used for Phase 3
+  measurements: `t` (ns monotonic), `inputs`, `wakes`, `build`, `paint`,
+  `upload`, `encode`, `submit`, `present`, `total`, `cpu` (and `_cpu` variants).
+  With `--features real,rune/frame-profile`, 30 wheel events produced exactly
+  30 logged scroll frames; GPU run rows 7..36 and CPU run rows 271..300 were
+  selected by the uniform 30-frame scroll sequence.
+- Headless Rune (`--snap`/`--settle`) uses the mock engine and supports
+  `--scene`; new scenes in `state/scenes.rs` populate internal pages/prompts/
+  downloads/diagnostics directly without touching the network or home dir.
+
+### Part C notes: phase 4 WebExtensions (28 Dec 2026)
+
+Ladybird `839165a3e293f736395ac4268ce3c5ea1f489e99`, SDK headers under
+`~/.cache/solene/engine/<pin>/include/LibWebView/`:
+
+- Initialization/ownership: `Application::initialize_extensions(ProfileOwnership)`
+  (`Application.h:692`, `Application.cpp:936-1004`) creates the
+  `ExtensionRegistry` at `<profile data>/Extensions/ExtensionUUIDs.json`,
+  reserves `browser_shortcuts()`, applies
+  `settings().config_variable_as_bool(ConfigVariableID::AllowUnsignedExtensions)`
+  (`Settings.h:190`), calls `prepare_installed_for_start()`, then loads each
+  installed extension before any tab opens. The `AllowUnsignedExtensions`
+  observer (`Application.cpp:219-223`) calls
+  `allow_unsigned_extensions_setting_changed()` (`Application.cpp:1458-1472`),
+  which updates the registry and unloads newly blocked unsigned extensions.
+  Solene sets that setting through `Application::settings().set_config_variable`
+  so the observer path runs.
+- Registry API (`ExtensionRegistry.h:119-239`): `installed()` returns
+  `InstalledExtension` records (`:96-114`: id/name/version/enabled/loaded/
+  load_error/can_review/blocked/private flags), `extensions()` returns loaded
+  `Extension` objects (`:243`), `installed_permissions(id)` returns
+  `ExtensionPermissionGroup` (`:29-32,220`), `set_installed_enabled` (`:221`),
+  `remove_installed` (`:222`), `set_installed_private_browsing_allowed` (`:226`),
+  `set_pinned_to_toolbar` (`:160`), `is_pinned_to_toolbar` (`:159`),
+  `begin_install(source, is_reapproval)` (`:203`), `answer_install` (`:204`),
+  `set_allow_unsigned` (`:196`), `reserve_browser_shortcuts` (`:138`),
+  `shortcuts()` / `command_target(shortcut)` (`:139-149`). Pin state and
+  installed metadata live in the engine; Solene mirrors them in the UI state
+  JSON instead of storing duplicates.
+- Application hooks (`Application.h:290-305`, overridden by
+  `BridgeApplication` in `bridge/src/engine.cpp`):
+  `create_extension_popup(owner_view, extension_id)` (`:291`),
+  `create_extension_sidebar(owner, window_id, extension_id)` (`:290`),
+  `extensions_did_change()` (`:294`),
+  `show_extension_install_prompt(ExtensionInstallPrompt const&)` (`:297`),
+  `show_extension_permission_prompt(ExtensionPermissionPrompt const&)` (`:300`),
+  `close_extension_permission_prompt(u64)` (`:302`),
+  `show_extension_notice(title,text)` (`:304`) and `browser_shortcuts()` (`:293`).
+  Prompt structs are `ExtensionRegistry.h:34-74` (`ExtensionInstallPrompt` has
+  request_id/is_update/title/version_line/intro/groups/kept_intro/kept_groups/
+  notice/is_signed/is_reapproval/replaces_folder_copy;
+  `ExtensionPermissionPrompt` has request_id/title/intro/groups).
+- Install/update flow: `Application::begin_extension_install` calls
+  `ExtensionRegistry::begin_install` and on error passes only
+  `ExtensionError::message` to `show_extension_notice`, while the useful detail
+  (for example the unsupported background service worker line) is only in
+  `ExtensionError::detail` and logged with `warnln`
+  (`Application.cpp:1213-1232`). The bridge therefore calls
+  `registry.begin_install()` itself in `handle_extension_install` and shows
+  `message + detail` in its notice so refused MV3 service-worker extensions
+  have a clear message. `Application::answer_extension_install`
+  (`Application.cpp:1350-1395`) runs the unload/load/notice state machine and
+  is still used for accepting/declining.
+- Actions/popups/sidebars: `ExtensionActions::click(tab, id)` opens a popup or
+  fires onClicked, `toggle_sidebar` toggles a sidebar/side-panel,
+  `open_options_page` opens the options page, `dispatch_command(view, shortcut)`
+  runs an extension command (`ExtensionActions.h:32-43`;
+  `ExtensionActions.cpp:414-455,215-216`). `ExtensionPopup`
+  (`ExtensionPopup.h:30-82`) is abstract: a host subclass implements `view()`,
+  `did_resize(Gfx::IntSize)` and `did_become_ready_to_show()`. The default
+  `Application::create_extension_popup` uses `HeadlessWebView`
+  (`ExtensionPopup.cpp:209-267`); Solene instead returns a
+  `BridgeExtensionPopup` wrapping a real `BridgeView` (with
+  `m_is_extension_popup=true`, `set_owner_view(owner)`,
+  `ViewImplementation.h:986,1562`) so popup frames and input flow through the
+  normal C ABI view path. `ExtensionPopup::attach_to_view()` installs its
+  callbacks (`ExtensionPopup.cpp:44-100`); `Application::open_extension_popup`
+  stores the object per owner view and calls `load(url)`
+  (`ExtensionPopup.cpp:279-300`). `close_extension_popup(owner_view_id)` removes
+  it; our destructor removes the auxiliary view.
+  `ExtensionSidebar` (`ExtensionSidebar.h:17-50`) is abstract with `view()` and
+  private `set_view_visible(bool)`; `attach()` installs page callbacks and
+  `Application::open_extension_sidebar` calls `attach()`, `set_visible(true)`
+  and `show(url)` (`ExtensionSidebar.cpp:150-205`). Because Solene reports
+  `ui_places_tabs_in_windows() == true`, the browser must call
+  `Application::extension_sidebar_opened(view_id)` when it presents the panel
+  (`ExtensionSidebar.cpp:203-208`); the bridge schedules that after creation
+  and emits a state change.
+- Toolbar action state: `Extension::toolbar_state(tab_id, sidebar)` returns
+  `ExtensionActionState` (`Extension.h:135-154,428`) with title, badge text and
+  RGBA colors, enabled, opens_sidebar, popup_url_path/popup_is_set, icon serial
+  and RGBA. `Extension::has_browser_action()` / `opens_sidebar_on_click()` /
+  `options_url()` / `has_sidebar()` (`Extension.h:404-419`). The bridge
+  serializes these fields and the decoded icon is not sent (UI shows the
+  title/badge; icon decoding is an honest limitation).
+  `Extension::may_load_resource...` and `ExtensionMenus` exist in the SDK but
+  extension context menus are not wired in this phase.
+- Tabs/windows model: Solene overrides `Application::ui_places_tabs_in_windows()`
+  (`Application.h:470`) to true, so each tab is not its own window. The UI
+  reports `WebView::WindowReport` values (`ExtensionTabs.h:33-60`) through
+  `ExtensionTabs::window_did_report()` (`ExtensionTabs.h:130`), and the bridge
+  installs `ExtensionTabs::set_ui_window_request_handler`
+  (`ExtensionTabs.h:134`) to forward `WindowRequest` (`ExtensionTabs.h:64-103`;
+  kinds MoveTabs/ActivateTab/SetTabPinned/OpenWindow/ChangeWindow/RemoveWindow)
+  to the Rust UI; the UI answers with `window_request_done(request_id, error,
+  window_key)` (`ExtensionTabs.cpp:721-737`). Window reports use Solene bridge
+  view ids over the C ABI; the bridge translates them to
+  `ViewImplementation::view_id()` values, because extension tab ids are the
+  engine view ids, not the bridge ids. `WindowReport` privacy validation is in
+  `ExtensionTabs.cpp:514-548`.
+- Private history: `Profile::is_temporary()` is only true for temporary test
+  profiles, so the bridge now passes an explicit
+  `SOLENE_BRIDGE_FLAG_PRIVATE_PROFILE` option bit for `--private` runs
+  (`solene_bridge.h:103-110`, `BridgeEngine::m_private_profile`); history and
+  favicons use `HistoryStore::create()` transient storage in that mode
+  (`bridge/src/history.cpp:25-31`).
+
+### Part D notes: phase 5 customization (28 Dec 2026)
+
+- Config path and file format: `solene_core::default_config_path()` resolves
+  `$XDG_CONFIG_HOME/solene/solene.toml` or `~/.config/solene/solene.toml`
+  (`config.rs:251-268`); tests pass an explicit `ConfigStore` path. `Config`
+  fields are `layout` (tabs vertical/horizontal, sidebar_side left/right,
+  sidebar_width 160-360, collapsed, frameless, page_card), `toolbar` (left,
+  right, address_bar centered/fill, address_shows host/full), `appearance`
+  (mode system/light/dark, theme, density compact/normal/roomy, accent),
+  `search` (default engine, bangs, suggestions off by default) and `keys`
+  (`BTreeMap<chord, action>`). `ConfigStore::save_config` writes atomically via
+  `storage::write_atomic` and updates last contents/mtime/error; it refuses to
+  overwrite an on-disk file that no longer parses, preserving it and returning
+  a line-numbered `ConfigError`.
+- Comment-preserving edits (`solene-core/src/settings_edit.rs`): line-based
+  updater rewrites only known keys in place, keeps full-line/trailing comments,
+  unknown keys/sections and ordering, handles multi-line arrays, appends
+  missing known keys/sections and only adds/removes `[keys]` bindings. The
+  Settings page saves the same `solene.toml` on every change through this
+  function so manual edits and Settings edits share one source of truth.
+- Theme files: `ConfigStore::themes_dir()` is `<config dir>/themes`; single
+  TOML files are parsed by `solene_core::parse_theme_file` as data only:
+  optional `base = "neutral" | "dark" | "wavestorm"`, top-level booleans
+  (`dark`, `square`, `uppercase_mono`, `grid_lines`), optional `spacing` scale
+  0.8..=1.4, `[colors]` matching `ThemeTokens` fields as `#rrggbb`/`#rrggbbaa`,
+  `[radii]` `radius_window/card/tab/address/button`, and `[fonts]` `sans`/`mono`.
+  Unknown fields are rejected with a line-numbered error. `State::tokens()`
+  resolves built-ins + configured accent first, then overlays the theme file
+  over the base tokens; a bad file records `State.theme_error` with file/line
+  and keeps the last good tokens/fallback. File mtime changes are re-read on the
+  config poll; Settings has a themes refresh action.
+- Built-in accents: `sunset` (default), `ocean`, `forest`, `amethyst`, `mono`
+  applied to neutral light/dark and Wavestorm; all accent/accent_text pairs
+  keep >= 4.5 contrast (unit-tested). `ThemeTokens` owns `String` name/fonts
+  and `spacing` (default 1.0) while preserving existing built-in colours,
+  radii and fonts exactly. `widgets::sp` scales layout paddings/gaps/row
+  heights by `spacing`; `ui_font`/`input_font` select `Family::Named` via
+  `Family::try_intern` for custom sans/mono names; `view()` applies
+  `radius_for(t, t.radius_window)` to the window shell.
+- Settings UI (`solene://settings`, `state/settings.rs`, `view/settings.rs`):
+  full scrollable Rune page with sections Appearance (mode, built-in/custom
+  themes + refresh, density, accent swatches), Layout (presets Classic vs Wide
+  horizontal/right sidebar/Wavestorm, tabs, sidebar side/width, switches),
+  Toolbar (left/right reorder/add/remove, address bar layout/shows), Search
+  (engine chooser, bangs, suggestions privacy note), Shortcuts (shared
+  `solene_core::actions::ACTIONS` list, effective bindings from config+defaults,
+  chord validation, conflict prompt with Replace/Cancel, per-action and all
+  reset), and About (paths, engine info, reload). `effective_binding_map` /
+  `effective_bindings` keep keyboard dispatch and the editor using the same
+  rules (config overrides defaults; explicit empty disables an action).
+  Preset keys for automation: `settings-preset-classic`,
+  `settings-preset-wide`.
+- Keyboard dispatch: `action_for_key` reads `config.keys` then the shared
+  default chords; extension chords are dispatched after browser actions for
+  browser shortcuts reserved via `ExtensionReserveShortcuts`. The command
+  palette uses the same action list (`palette.open` default `ctrl+shift+p`);
+  Rune `text_input` supplies filtering/IME and `.on_input_key` handles
+  Up/Down/Enter/Escape, while the global `on_app_key` guard keeps modal state
+  first. Overlays use Rune `.modal_tx(false, ...)` plus a hit-blocking scrim;
+  `El::anchored(key, Side::Bottom, Align::End, 6.0)` anchors menus/popups.
+  Horizontal tab strips use `row().scroll_x()` for overflow.
+- Custom theme colour-scheme caveat: `ThemeTokens.dark` reflects `dark = true`
+  for rendering, but `desired_color_scheme(config)` still requests Rune's window
+  color scheme from `appearance.mode` (and Wavestorm -> Dark); native
+  titlebar/widget tint may therefore follow the mode until that signature is
+  extended.

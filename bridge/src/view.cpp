@@ -30,9 +30,9 @@ ErrorOr<void> BridgeView::initialize(Web::HTML::VisibilityState visibility_state
 {
     m_visible = (visibility_state == Web::HTML::VisibilityState::Visible);
     TRY(initialize_tab(visibility_state, traversable));
-    // CPU frames keep the fallback path independent of GPU presentation and let the bridge copy
-    // the displayed backing store synchronously.
-    set_presents_from_cpu_memory(true);
+    // GPU frames are enabled only after the host supplies matching Rune GPU
+    // information; otherwise CPU frames are the safe default.
+    set_presents_from_cpu_memory(!m_engine.gpu_frames_enabled());
     return {};
 }
 
@@ -96,6 +96,8 @@ void BridgeView::install_callbacks()
         // Any dialog pending in this renderer can never be answered; drop it
         // before the host prunes its own copy on the crash event.
         m_engine.remove_pending_dialogs_for_view(m_bridge_id);
+        m_engine.cancel_clipboard_reads_for_view(m_bridge_id);
+        m_engine.remove_pending_prompts_for_view(m_bridge_id);
         m_suppressed_dialogs.clear();
         m_suppressed_clipboard_text.clear();
         m_last_cursor.clear();
@@ -141,21 +143,39 @@ void BridgeView::install_callbacks()
     on_request_before_unload = [](String const&, Function<void(bool)> on_complete) {
         on_complete(true);
     };
-    on_request_authentication = [this](AuthenticationRequestId request_id, URL::URL const&, NavigatesTopLevelTraversable) {
-        authentication_closed(request_id, {});
+    on_request_authentication = [this](AuthenticationRequestId request_id, URL::URL const& url, NavigatesTopLevelTraversable navigates_top_level) {
+        m_engine.handle_request_authentication(m_bridge_id, request_id, url, navigates_top_level);
+    };
+    on_cancel_authentication_request = [this](AuthenticationRequestId request_id) {
+        m_engine.handle_cancel_authentication(m_bridge_id, request_id);
     };
     on_request_external_url_confirmation = [](URL::URL const&, URL::Origin const&, WebView::ExternalURLHandler const&, Function<void(bool)> on_complete) {
         on_complete(false);
     };
-    on_request_permission = [](WebView::PermissionPromptRequest const&, WebView::PermissionPromptCallback on_outcome) {
-        on_outcome(Web::Permissions::PromptOutcome::Dismissed);
+    on_request_permission = [this](WebView::PermissionPromptRequest const& request, WebView::PermissionPromptCallback on_outcome) {
+        m_engine.handle_request_permission(m_bridge_id, request, std::move(on_outcome));
     };
-    // Phase 2 has no paste-confirmation UI; allow page clipboard reads for the
-    // host-mirrored system clipboard (including external clipboard changes).
-    on_request_paste_confirmation = [](Function<void(bool)> on_answer) {
-        on_answer(true);
+    on_cancel_permission_prompts = [this](ReadonlySpan<WebView::PermissionPromptRequest> requests) {
+        m_engine.handle_cancel_permission_prompts(m_bridge_id, requests);
     };
-    on_cancel_paste_confirmation = [] {};
+    on_request_file_picker = [this](Web::HTML::FileFilter const& filters, Web::HTML::AllowMultipleFiles allow_multiple) {
+        m_engine.handle_request_file_picker(m_bridge_id, filters, allow_multiple);
+    };
+    on_find_in_page = [this](size_t current_match_index, Optional<size_t> const& total_match_count) {
+        m_engine.emit_find_in_page_result(m_bridge_id, current_match_index, total_match_count);
+    };
+    // Every page clipboard read waits for an explicit host answer. Suppressed
+    // popups and detached views are denied immediately.
+    on_request_paste_confirmation = [this](Function<void(bool)> on_answer) {
+        if (!should_emit()) {
+            on_answer(false);
+            return;
+        }
+        m_engine.request_clipboard_read(m_bridge_id, std::move(on_answer));
+    };
+    on_cancel_paste_confirmation = [this]() {
+        m_engine.cancel_clipboard_reads_for_view(m_bridge_id);
+    };
 
     install_input_callbacks();
 }
@@ -195,6 +215,8 @@ void BridgeView::detach_handlers()
     on_request_external_url_confirmation = nullptr;
     on_request_permission = nullptr;
     on_cancel_permission_prompts = nullptr;
+    on_request_file_picker = nullptr;
+    on_find_in_page = nullptr;
     on_request_paste_confirmation = nullptr;
     on_cancel_paste_confirmation = nullptr;
     on_resize_window = nullptr;
@@ -218,6 +240,13 @@ void BridgeView::navigate_to(URL::URL const& url)
         return;
     }
     load_from_browser_ui(url);
+}
+
+void BridgeView::request_repaint_from_host()
+{
+    // Re-send viewport metadata so the page lays out and paints again, which
+    // gives a static page a fresh CPU frame after a GPU -> CPU fallback.
+    handle_resize();
 }
 
 void BridgeView::reload_from_host()
@@ -367,33 +396,6 @@ void BridgeView::check_history_state()
     m_can_go_back = can_back;
     m_can_go_forward = can_forward;
     m_engine.emit_history_changed(m_bridge_id, can_back, can_forward);
-}
-
-void BridgeView::emit_current_frame()
-{
-    auto frame = backing_stores().displayed_frame();
-    if (!frame.has_value() || !frame->shared_image_buffer)
-        return;
-    auto bitmap = frame->shared_image_buffer->bitmap_if_present();
-    if (!bitmap)
-        return;
-    // The compositor may over-allocate backing stores during a resize (for example +256 px on
-    // each axis) or retain a larger store after shrinking; `frame->size` is the painted region.
-    m_engine.emit_frame_ready(m_bridge_id, *bitmap, frame->size);
-}
-
-void BridgeView::did_accept_presented_backing_store(i32, Gfx::IntRect)
-{
-    if (!should_emit())
-        return;
-    emit_current_frame();
-}
-
-void BridgeView::release_backing_store(i32 bitmap_id)
-{
-    // Frames are copied synchronously before the view returns from did_accept_presented_backing_store(),
-    // so the previous front backing store can go back to the compositor right away.
-    ViewImplementation::release_backing_store(bitmap_id);
 }
 
 void BridgeView::did_change_state()
