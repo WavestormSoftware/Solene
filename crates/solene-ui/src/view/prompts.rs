@@ -425,7 +425,8 @@ pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> Option
         }
         PromptKind::ClipboardRead { .. }
         | PromptKind::BlockedPopup { .. }
-        | PromptKind::Permission { .. } => {}
+        | PromptKind::Permission { .. }
+        | PromptKind::OpenDownload { .. } => {}
     }
 
     let allow_visible = !prompt.allow_label.is_empty();

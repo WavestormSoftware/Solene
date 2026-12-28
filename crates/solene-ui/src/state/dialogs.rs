@@ -93,6 +93,9 @@ pub(crate) enum PromptKind {
     DownloadPath {
         path_id: DownloadPathId,
     },
+    OpenDownload {
+        path: String,
+    },
 }
 
 /// A prompt raised by the browser chrome for a page. Modal prompts are shown
@@ -571,7 +574,8 @@ impl State {
             PromptKind::ClipboardRead { .. }
             | PromptKind::BlockedPopup { .. }
             | PromptKind::Permission { .. }
-            | PromptKind::Authentication { .. } => true,
+            | PromptKind::Authentication { .. }
+            | PromptKind::OpenDownload { .. } => true,
         }
     }
 
@@ -730,6 +734,11 @@ impl State {
                     path_id: *path_id,
                     path,
                 });
+            }
+            PromptKind::OpenDownload { path } => {
+                if matches!(choice, PromptChoice::Allow | PromptChoice::Extra) {
+                    self.open_download_location(Path::new(path));
+                }
             }
         }
     }
@@ -1081,6 +1090,47 @@ impl State {
         };
         self.push_modal_prompt(prompt);
         true
+    }
+
+    pub(crate) fn show_open_download_prompt(
+        &mut self,
+        path: String,
+        assessment: crate::state::DownloadRiskAssessment,
+    ) {
+        let id = self.allocate_prompt_id();
+        let (title, allow_label, message) = if assessment.high_risk {
+            let details = assessment.reasons.join(" ");
+            (
+                format!("Warning: open {}?", assessment.display_name),
+                "Open anyway".to_string(),
+                format!(
+                    "{details} Only open files from sources you trust. Path: {path}"
+                ),
+            )
+        } else {
+            (
+                format!("Open {}?", assessment.display_name),
+                "Open file".to_string(),
+                format!(
+                    "Solene will hand this downloaded file to your desktop handler (xdg-open). Only open files you trust. Path: {path}"
+                ),
+            )
+        };
+        let prompt = Prompt {
+            id,
+            kind: PromptKind::OpenDownload { path },
+            view_id: ViewId::new(0),
+            tab_id: TabId::new(0),
+            site: "Downloads".to_string(),
+            title,
+            message,
+            safe_label: "Cancel".to_string(),
+            allow_label,
+            extra_label: None,
+            allow_key: String::new(),
+            modal: true,
+        };
+        self.push_modal_prompt(prompt);
     }
 
     pub(crate) fn show_download_path_prompt(
