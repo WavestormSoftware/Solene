@@ -380,7 +380,7 @@ void BridgeEngine::handle_extensions_list(Command const& command)
         Optional<u64> tab_id;
         if (bridge_view)
             tab_id = bridge_view->view_id();
-        bool view_is_private = bridge_view && bridge_view->is_private() == WebView::IsPrivate::Yes;
+        bool view_is_private = m_private_profile || (bridge_view && bridge_view->is_private() == WebView::IsPrivate::Yes);
         auto may_run_in_view = [&](StringView extension_id) {
             auto extension = registry.find_by_id(extension_id);
             return extension && extension->may_run_in(view_is_private ? WebView::IsPrivate::Yes : WebView::IsPrivate::No);

@@ -118,8 +118,27 @@ fn private_requested() -> bool {
     private_requested_from_args(std::env::args().skip(1))
 }
 
+const PRIVATE_LIVE_LOCK_FILE: &str = ".solene-live.lock";
+
 fn private_profile_path_in(base: &std::path::Path, pid: u32, nanos: u128) -> PathBuf {
     base.join(format!("solene-private-{pid}-{nanos}"))
+}
+
+fn acquire_private_dir_lock(dir: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let lock_path = dir.join(PRIVATE_LIVE_LOCK_FILE);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(lock_path)?;
+    file.try_lock().map_err(|error| match error {
+        std::fs::TryLockError::WouldBlock => {
+            std::io::Error::new(std::io::ErrorKind::WouldBlock, "private dir is locked")
+        }
+        std::fs::TryLockError::Error(io_err) => io_err,
+    })?;
+    Ok(file)
 }
 
 fn create_private_directory(path: &std::path::Path) -> std::io::Result<()> {
@@ -138,7 +157,7 @@ fn create_private_directory(path: &std::path::Path) -> std::io::Result<()> {
     }
 }
 
-fn create_private_profile_dir() -> std::io::Result<PathBuf> {
+fn create_private_profile_dir() -> std::io::Result<(PathBuf, std::fs::File)> {
     let base_nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
@@ -150,7 +169,13 @@ fn create_private_profile_dir() -> std::io::Result<PathBuf> {
             base_nanos.wrapping_add(attempt),
         );
         match create_private_directory(&path) {
-            Ok(()) => return Ok(path),
+            Ok(()) => match acquire_private_dir_lock(&path) {
+                Ok(lock) => return Ok((path, lock)),
+                Err(error) => {
+                    let _ = std::fs::remove_dir_all(&path);
+                    return Err(error);
+                }
+            },
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         }
@@ -165,34 +190,118 @@ fn cleanup_private_profile_dir(path: &std::path::Path) {
     let _ = std::fs::remove_dir_all(path);
 }
 
-#[cfg(any(feature = "real", test))]
-fn copy_tree_skipping_locks(
-    source: &std::path::Path,
-    dest: &std::path::Path,
-) -> std::io::Result<()> {
-    if !source.is_dir() {
-        return Ok(());
+fn parse_legacy_private_dir_pid(name: &str) -> Option<u32> {
+    let rest = name
+        .strip_prefix("solene-private-data-")
+        .or_else(|| name.strip_prefix("solene-private-"))?;
+    let (pid_str, nanos_str) = rest.split_once('-')?;
+    if pid_str.is_empty()
+        || nanos_str.is_empty()
+        || !pid_str.bytes().all(|b| b.is_ascii_digit())
+        || !nanos_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
     }
-    std::fs::create_dir_all(dest)?;
-    for entry in std::fs::read_dir(source)? {
-        let entry = entry?;
+    pid_str.parse::<u32>().ok()
+}
+
+fn pid_is_live_solene(pid: u32) -> bool {
+    if pid == std::process::id() {
+        return true;
+    }
+    let proc_dir = PathBuf::from(format!("/proc/{pid}"));
+    if !proc_dir.exists() {
+        return false;
+    }
+    match std::fs::read(proc_dir.join("cmdline")) {
+        Ok(bytes) => {
+            let cmdline = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+            cmdline.contains("solene")
+        }
+        // If /proc/<pid>/cmdline cannot be read (permissions or race), err on
+        // the safe side and do not delete the directory.
+        Err(_) => true,
+    }
+}
+
+fn current_uid() -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata("/proc/self").ok().map(|meta| meta.uid())
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+/// Remove leftover temporary private profile/data directories from crashed
+/// Solene processes without touching any directory belonging to a live window
+/// or another user.
+fn cleanup_stale_private_dirs_in(base: &std::path::Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return 0;
+    };
+    let my_uid = current_uid();
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
         let name = entry.file_name();
-        let name_text = name.to_string_lossy();
-        if name_text.ends_with(".lock") {
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        let Some(legacy_pid) = parse_legacy_private_dir_pid(name_str) else {
+            continue;
+        };
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.file_type().is_dir() {
             continue;
         }
-        let from = entry.path();
-        let to = dest.join(&name);
-        if from.is_dir() {
-            copy_tree_skipping_locks(&from, &to)?;
-        } else if from.is_file() {
-            if let Some(parent) = to.parent() {
-                std::fs::create_dir_all(parent)?;
+        #[cfg(unix)]
+        if let Some(uid) = my_uid {
+            use std::os::unix::fs::MetadataExt;
+            if meta.uid() != uid {
+                continue;
             }
-            std::fs::copy(&from, &to)?;
+        }
+        let lock_path = path.join(PRIVATE_LIVE_LOCK_FILE);
+        if lock_path.is_file() {
+            let Ok(lock_file) = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&lock_path)
+            else {
+                continue;
+            };
+            // An exclusive non-blocking flock succeeds only if the owning
+            // process has exited (or been SIGKILLed).
+            if lock_file.try_lock().is_err() {
+                continue;
+            }
+            if std::fs::remove_dir_all(&path).is_ok() {
+                removed += 1;
+            }
+            drop(lock_file);
+        } else if !pid_is_live_solene(legacy_pid) && std::fs::remove_dir_all(&path).is_ok() {
+            removed += 1;
         }
     }
-    Ok(())
+    removed
+}
+
+#[cfg(any(feature = "real", test))]
+fn is_safe_uuid_filename(uuid: &str) -> bool {
+    !uuid.is_empty()
+        && uuid.len() <= 128
+        && !uuid.contains('/')
+        && !uuid.contains('\\')
+        && !uuid.contains('\0')
+        && uuid != "."
+        && uuid != ".."
+        && !uuid.contains("..")
 }
 
 #[cfg(any(feature = "real", test))]
@@ -205,57 +314,199 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-/// Ladybird binds an extension ID to the canonical package path stored in
-/// ExtensionUUIDs.json. The private copy rewrites those source-profile paths to
-/// its own ephemeral profile so packages load without touching the main profile.
-#[cfg(any(feature = "real", test))]
-fn rewrite_extension_uuid_paths(
-    uuids_file: &std::path::Path,
-    source_profile: &std::path::Path,
-    private_profile: &std::path::Path,
-) -> std::io::Result<()> {
-    let Ok(text) = std::fs::read_to_string(uuids_file) else {
-        return Ok(());
-    };
-    let source_root =
-        std::fs::canonicalize(source_profile).unwrap_or_else(|_| source_profile.to_path_buf());
-    let dest_root =
-        std::fs::canonicalize(private_profile).unwrap_or_else(|_| private_profile.to_path_buf());
-    let source_str = source_root.to_string_lossy().into_owned();
-    let dest_str = dest_root.to_string_lossy().into_owned();
-    let source_hex = hex_encode(source_str.as_bytes());
-    let dest_hex = hex_encode(dest_str.as_bytes());
-    let rewritten = text
-        .replace(&source_str, &dest_str)
-        .replace(&source_hex, &dest_hex);
-    if rewritten != text {
-        std::fs::write(uuids_file, rewritten)?;
-    }
-    Ok(())
-}
-
+/// Prepare extensions for an ephemeral private profile.
+///
+/// Copies only extensions that are enabled, not removed, and explicitly marked
+/// `privateBrowsingAllowed: true` in `InstalledExtensions.json`, together with
+/// their immutable `.xpi` package files. Never copies extension storage,
+/// SQLite databases, lock files, disallowed extensions, or normal-profile
+/// browser settings (except `extensions.allow_unsigned` when required by an
+/// allowed unsigned extension).
 #[cfg(any(feature = "real", test))]
 fn copy_private_profile_extensions(
     source_profile: &std::path::Path,
     private_profile: &std::path::Path,
 ) -> std::io::Result<()> {
     let source_extensions = source_profile.join("data").join("Extensions");
+    let installed_json_path = source_extensions.join("InstalledExtensions.json");
+    if !installed_json_path.is_file() {
+        return Ok(());
+    }
+    let installed_text = std::fs::read_to_string(&installed_json_path)?;
+    let Ok(mut root) = serde_json::from_str::<serde_json::Value>(&installed_text) else {
+        return Ok(());
+    };
+    let Some(entries) = root
+        .get("extensionsV2")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+    else {
+        return Ok(());
+    };
+
+    let source_installed_dir = source_extensions.join("Installed");
+    let mut allowed_entries = Vec::new();
+    let mut allowed_ids = std::collections::HashSet::new();
+    let mut allowed_uuids = Vec::new();
+    let mut needs_allow_unsigned = false;
+
+    for entry in entries {
+        let enabled = entry
+            .get("enabled")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let removed = entry
+            .get("removed")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let private_allowed = entry
+            .get("privateBrowsingAllowed")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let Some(id) = entry
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        let Some(uuid) = entry
+            .get("uuid")
+            .and_then(serde_json::Value::as_str)
+            .filter(|uuid| is_safe_uuid_filename(uuid))
+        else {
+            continue;
+        };
+        if !enabled || removed || !private_allowed {
+            continue;
+        }
+        let xpi_name = format!("{uuid}.xpi");
+        let source_xpi = source_installed_dir.join(&xpi_name);
+        let Ok(meta) = std::fs::symlink_metadata(&source_xpi) else {
+            continue;
+        };
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        if entry
+            .get("verifiedId")
+            .is_none_or(serde_json::Value::is_null)
+        {
+            needs_allow_unsigned = true;
+        }
+        allowed_ids.insert(id.to_string());
+        allowed_uuids.push(xpi_name);
+        allowed_entries.push(entry);
+    }
+
+    if allowed_entries.is_empty() {
+        return Ok(());
+    }
+
     let dest_extensions = private_profile.join("data").join("Extensions");
-    if source_extensions.is_dir() {
-        copy_tree_skipping_locks(&source_extensions, &dest_extensions)?;
-        rewrite_extension_uuid_paths(
-            &dest_extensions.join("ExtensionUUIDs.json"),
-            source_profile,
-            private_profile,
+    let dest_installed_dir = dest_extensions.join("Installed");
+    std::fs::create_dir_all(&dest_installed_dir)?;
+
+    for xpi_name in &allowed_uuids {
+        std::fs::copy(
+            source_installed_dir.join(xpi_name),
+            dest_installed_dir.join(xpi_name),
         )?;
     }
-    let settings = source_profile.join("config").join("Settings.json");
-    if settings.is_file() {
-        let dest = private_profile.join("config").join("Settings.json");
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
+
+    if let Some(obj) = root.as_object_mut() {
+        obj.insert(
+            "extensionsV2".to_string(),
+            serde_json::Value::Array(allowed_entries),
+        );
+        if let Some(unpinned) = obj
+            .get("unpinned")
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+        {
+            let filtered: Vec<serde_json::Value> = unpinned
+                .into_iter()
+                .filter(|item| {
+                    item.as_str()
+                        .is_some_and(|id| allowed_ids.contains(id))
+                })
+                .collect();
+            obj.insert("unpinned".to_string(), serde_json::Value::Array(filtered));
         }
-        std::fs::copy(&settings, dest)?;
+    }
+    let filtered_installed = serde_json::to_string_pretty(&root)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    std::fs::write(
+        dest_extensions.join("InstalledExtensions.json"),
+        filtered_installed,
+    )?;
+
+    // Copy and rewrite ExtensionUUIDs.json entries only for allowed extensions.
+    let source_uuids_path = source_extensions.join("ExtensionUUIDs.json");
+    if let Ok(text) = std::fs::read_to_string(&source_uuids_path)
+        && let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&text)
+    {
+        let source_root =
+            std::fs::canonicalize(source_profile).unwrap_or_else(|_| source_profile.to_path_buf());
+        let dest_root =
+            std::fs::canonicalize(private_profile).unwrap_or_else(|_| private_profile.to_path_buf());
+        let source_str = source_root.to_string_lossy().into_owned();
+        let dest_str = dest_root.to_string_lossy().into_owned();
+        let mut filtered_map = serde_json::Map::new();
+        for (ext_id, mut val) in map {
+            if !allowed_ids.contains(&ext_id) {
+                continue;
+            }
+            if let Some(obj) = val.as_object_mut()
+                && let Some(dir_str) = obj
+                    .get("directory")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            {
+                let rewritten_dir = dir_str.replace(&source_str, &dest_str);
+                obj.insert(
+                    "directoryBytes".to_string(),
+                    serde_json::Value::String(hex_encode(rewritten_dir.as_bytes())),
+                );
+                obj.insert(
+                    "directory".to_string(),
+                    serde_json::Value::String(rewritten_dir),
+                );
+            }
+            filtered_map.insert(ext_id, val);
+        }
+        if !filtered_map.is_empty()
+            && let Ok(serialized) =
+                serde_json::to_string_pretty(&serde_json::Value::Object(filtered_map))
+        {
+            std::fs::write(dest_extensions.join("ExtensionUUIDs.json"), serialized)?;
+        }
+    }
+
+    // Never copy the full Settings.json from the normal profile. Carry over
+    // only `extensions.allow_unsigned` when needed by an allowed unsigned
+    // extension and enabled in the source profile.
+    if needs_allow_unsigned {
+        let source_settings = source_profile.join("config").join("Settings.json");
+        if let Ok(text) = std::fs::read_to_string(&source_settings)
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
+            && val
+                .get("configVariables")
+                .and_then(|v| v.get("extensions.allow_unsigned"))
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+        {
+            let dest_settings = private_profile.join("config").join("Settings.json");
+            if let Some(parent) = dest_settings.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let minimal = serde_json::json!({
+                "configVariables": {
+                    "extensions.allow_unsigned": true
+                }
+            });
+            std::fs::write(dest_settings, minimal.to_string())?;
+        }
     }
     Ok(())
 }
@@ -336,19 +587,23 @@ fn build_engine(
 }
 
 fn main() {
+    // Reclaim any temporary private profile/data folders left behind by
+    // previously crashed private windows without touching live ones.
+    let _ = cleanup_stale_private_dirs_in(&std::env::temp_dir());
+
     // Rune owns its own tooling flags (`--snap`, `--tree`, `--scene`, ...);
     // app arguments stay in extra_args().
     let private_window = private_requested();
-    let private_profile = if private_window {
+    let (private_profile, _private_profile_lock) = if private_window {
         match create_private_profile_dir() {
-            Ok(path) => Some(path),
+            Ok((path, lock)) => (Some(path), Some(lock)),
             Err(error) => {
                 eprintln!("solene: failed to create a temporary private profile: {error}");
                 std::process::exit(1);
             }
         }
     } else {
-        None
+        (None, None)
     };
     #[cfg(feature = "real")]
     if let Some(path) = &private_profile {
@@ -375,6 +630,7 @@ fn main() {
     };
     solene_ui::run_with_options(engine, store, options);
     if let Some(path) = private_profile {
+        drop(_private_profile_lock);
         cleanup_private_profile_dir(&path);
     }
 }
@@ -499,7 +755,7 @@ mod tests {
         assert!(base.exists());
         cleanup_private_profile_dir(&base);
 
-        let created = create_private_profile_dir().expect("private profile dir");
+        let (created, lock) = create_private_profile_dir().expect("private profile dir");
         assert!(created.is_dir());
         #[cfg(unix)]
         {
@@ -515,12 +771,13 @@ mod tests {
             Some(true)
         );
         std::fs::write(created.join("Cookies"), b"private").unwrap();
+        drop(lock);
         cleanup_private_profile_dir(&created);
         assert!(!created.exists());
     }
 
     #[test]
-    fn private_profile_copies_extensions_and_settings_without_locks() {
+    fn private_profile_copies_only_private_allowed_extensions_without_storage_or_full_settings() {
         let base = std::env::temp_dir().join(format!(
             "solene-private-ext-test-{}-{}",
             std::process::id(),
@@ -535,19 +792,79 @@ mod tests {
         std::fs::create_dir_all(source.join("data/Extensions/Storage")).unwrap();
         std::fs::create_dir_all(source.join("config")).unwrap();
         std::fs::write(
-            source.join("data/Extensions/InstalledExtensions.json"),
-            b"{}",
+            source.join("data/Extensions/Storage/secret.sqlite"),
+            b"normal-profile-storage",
         )
         .unwrap();
-        std::fs::write(source.join("data/Extensions/Installed/a.xpi"), b"xpi").unwrap();
+        std::fs::write(
+            source.join("data/Extensions/InstalledExtensions.json"),
+            r#"{
+  "extensionsV2": [
+    {
+      "id": "allowed@solene.test",
+      "verifiedId": null,
+      "name": "Allowed Ext",
+      "version": "1.0",
+      "uuid": "uuid-allowed",
+      "enabled": true,
+      "removed": false,
+      "privateBrowsingAllowed": true
+    },
+    {
+      "id": "disallowed@solene.test",
+      "verifiedId": "disallowed@solene.test",
+      "name": "Disallowed Ext",
+      "version": "1.0",
+      "uuid": "uuid-disallowed",
+      "enabled": true,
+      "removed": false,
+      "privateBrowsingAllowed": false
+    },
+    {
+      "id": "disabled@solene.test",
+      "verifiedId": "disabled@solene.test",
+      "name": "Disabled Ext",
+      "version": "1.0",
+      "uuid": "uuid-disabled",
+      "enabled": false,
+      "removed": false,
+      "privateBrowsingAllowed": true
+    }
+  ]
+}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            source.join("data/Extensions/Installed/uuid-allowed.xpi"),
+            b"allowed-xpi",
+        )
+        .unwrap();
+        std::fs::write(
+            source.join("data/Extensions/Installed/uuid-disallowed.xpi"),
+            b"disallowed-xpi",
+        )
+        .unwrap();
+        std::fs::write(
+            source.join("data/Extensions/Installed/uuid-disabled.xpi"),
+            b"disabled-xpi",
+        )
+        .unwrap();
         let source_root = std::fs::canonicalize(&source).unwrap();
         let source_str = source_root.to_string_lossy().into_owned();
         let source_hex = super::hex_encode(source_str.as_bytes());
         std::fs::write(
             source.join("data/Extensions/ExtensionUUIDs.json"),
             format!(
-                r#"{{"id":{{"uuid":"u","directory":"{source_str}/data/Extensions/Installed/a.xpi","directoryBytes":"{}"}}}}"#,
-                super::hex_encode(format!("{source_str}/data/Extensions/Installed/a.xpi").as_bytes())
+                r#"{{
+  "allowed@solene.test":{{"uuid":"u1","directory":"{source_str}/data/Extensions/Installed/uuid-allowed.xpi","directoryBytes":"{}"}},
+  "disallowed@solene.test":{{"uuid":"u2","directory":"{source_str}/data/Extensions/Installed/uuid-disallowed.xpi","directoryBytes":"{}"}}
+}}"#,
+                super::hex_encode(
+                    format!("{source_str}/data/Extensions/Installed/uuid-allowed.xpi").as_bytes()
+                ),
+                super::hex_encode(
+                    format!("{source_str}/data/Extensions/Installed/uuid-disallowed.xpi").as_bytes()
+                ),
             ),
         )
         .unwrap();
@@ -556,41 +873,107 @@ mod tests {
             b"lock",
         )
         .unwrap();
-        std::fs::write(source.join("config/Settings.json"), b"{}").unwrap();
+        std::fs::write(
+            source.join("config/Settings.json"),
+            r#"{"content":{"zoomPerHost":{"secret.example":1.5}},"configVariables":{"extensions.allow_unsigned":true}}"#,
+        )
+        .unwrap();
         std::fs::create_dir_all(&dest).unwrap();
 
         copy_private_profile_extensions(&source, &dest).unwrap();
 
+        // Only the private-allowed, enabled extension package is copied.
         assert_eq!(
-            std::fs::read(dest.join("data/Extensions/Installed/a.xpi")).unwrap(),
-            b"xpi"
+            std::fs::read(dest.join("data/Extensions/Installed/uuid-allowed.xpi")).unwrap(),
+            b"allowed-xpi"
         );
-        assert_eq!(
-            std::fs::read(dest.join("data/Extensions/InstalledExtensions.json")).unwrap(),
-            b"{}"
+        assert!(
+            !dest
+                .join("data/Extensions/Installed/uuid-disallowed.xpi")
+                .exists()
         );
-        assert_eq!(
-            std::fs::read(dest.join("config/Settings.json")).unwrap(),
-            b"{}"
+        assert!(
+            !dest
+                .join("data/Extensions/Installed/uuid-disabled.xpi")
+                .exists()
         );
+        // Storage and locks are NEVER copied.
+        assert!(!dest.join("data/Extensions/Storage").exists());
         assert!(
             !dest
                 .join("data/Extensions/InstalledExtensions.json.lock")
                 .exists()
         );
+
+        let installed =
+            std::fs::read_to_string(dest.join("data/Extensions/InstalledExtensions.json")).unwrap();
+        assert!(installed.contains("allowed@solene.test"));
+        assert!(!installed.contains("disallowed@solene.test"));
+        assert!(!installed.contains("disabled@solene.test"));
+
         let dest_root = std::fs::canonicalize(&dest).unwrap();
         let dest_str = dest_root.to_string_lossy();
         let uuids =
             std::fs::read_to_string(dest.join("data/Extensions/ExtensionUUIDs.json")).unwrap();
-        assert!(uuids.contains(&format!("{dest_str}/data/Extensions/Installed/a.xpi")));
-        assert!(!uuids.contains(&format!("{source_str}/data/Extensions/Installed/a.xpi")));
+        assert!(uuids.contains(&format!(
+            "{dest_str}/data/Extensions/Installed/uuid-allowed.xpi"
+        )));
+        assert!(!uuids.contains("disallowed@solene.test"));
         assert!(!uuids.contains(&source_hex));
+
+        // Settings.json must not leak normal-profile hosts like zoomPerHost.
+        let settings = std::fs::read_to_string(dest.join("config/Settings.json")).unwrap();
+        assert!(settings.contains("extensions.allow_unsigned"));
+        assert!(!settings.contains("secret.example"));
+        assert!(!settings.contains("zoomPerHost"));
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn stale_private_dir_cleanup_removes_crashed_dirs_and_keeps_live_locked_dirs() {
+        let base = std::env::temp_dir().join(format!(
+            "solene-stale-cleanup-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+
+        // 1. Live private dir with active exclusive flock must NOT be deleted.
+        let live_dir = base.join("solene-private-999999-1");
+        std::fs::create_dir_all(&live_dir).unwrap();
+        let live_lock = acquire_private_dir_lock(&live_dir).unwrap();
+
+        // 2. Crashed private dir whose lock is no longer held MUST be deleted.
+        let crashed_dir = base.join("solene-private-999998-2");
+        std::fs::create_dir_all(&crashed_dir).unwrap();
+        let crashed_lock = acquire_private_dir_lock(&crashed_dir).unwrap();
+        drop(crashed_lock);
+
+        // 3. Crashed private-data dir whose lock is no longer held MUST be deleted.
+        let crashed_data = base.join("solene-private-data-999997-3");
+        std::fs::create_dir_all(&crashed_data).unwrap();
+        let crashed_data_lock = acquire_private_dir_lock(&crashed_data).unwrap();
+        drop(crashed_data_lock);
+
+        // 4. Unrelated dir must NOT be touched.
+        let unrelated = base.join("other-folder");
+        std::fs::create_dir_all(&unrelated).unwrap();
+
+        let removed = cleanup_stale_private_dirs_in(&base);
+        assert_eq!(removed, 2);
+        assert!(live_dir.exists(), "live locked private dir must remain");
+        assert!(!crashed_dir.exists(), "crashed private dir must be removed");
         assert!(
-            !std::fs::symlink_metadata(dest.join("data/Extensions/Installed/a.xpi"))
-                .unwrap()
-                .file_type()
-                .is_symlink()
+            !crashed_data.exists(),
+            "crashed private-data dir must be removed"
         );
+        assert!(unrelated.exists(), "unrelated dir must remain");
+
+        drop(live_lock);
         let _ = std::fs::remove_dir_all(base);
     }
 }

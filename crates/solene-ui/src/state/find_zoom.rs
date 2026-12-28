@@ -26,7 +26,6 @@ const PRIVATE_WINDOW_SKIP_VALUE_FLAGS: &[&str] = &[
     "--scene",
     "--script",
     "--tree",
-    "--profile-dir",
     "--inspect-socket",
 ];
 
@@ -1044,6 +1043,7 @@ mod tests {
                 "--mock",
                 "--config",
                 "/tmp/solene.toml",
+                "--profile-dir=/tmp/profile",
                 "--theme-name",
                 "wavestorm",
                 "--private",
