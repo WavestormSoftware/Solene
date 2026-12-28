@@ -71,6 +71,7 @@ void BridgeView::install_callbacks()
     on_top_level_navigation_commit = [this]() {
         if (!m_tracked.load_in_progress)
             return;
+        m_suppress_bootstrap_frames = false;
         m_tracked.progress = 0.5f;
         if (!should_emit())
             return;
@@ -225,6 +226,7 @@ void BridgeView::detach_handlers()
 
 void BridgeView::set_pending_initial_url(Optional<URL::URL> url)
 {
+    m_suppress_bootstrap_frames = url.has_value() && !(*url == URL::about_blank());
     m_pending_initial_url = std::move(url);
     m_waiting_for_initial_about_blank = true;
 }
@@ -321,6 +323,7 @@ void BridgeView::handle_navigation_load_finish(URL::URL const& url)
 
         auto serialized = url.serialize().to_byte_string();
         m_initial_load_started = true;
+        m_suppress_bootstrap_frames = false;
         m_tracked.load_started = true;
         m_tracked.load_in_progress = false;
         m_tracked.loaded = true;
@@ -348,6 +351,7 @@ void BridgeView::handle_navigation_load_finish(URL::URL const& url)
 
     auto serialized = url.serialize().to_byte_string();
     m_initial_load_started = true;
+    m_suppress_bootstrap_frames = false;
     m_tracked.load_in_progress = false;
     m_tracked.progress = 1.0f;
     m_tracked.final_url = serialized;

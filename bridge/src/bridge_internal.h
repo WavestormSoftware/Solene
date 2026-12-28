@@ -306,6 +306,7 @@ private:
     bool m_visible { true };
     bool m_waiting_for_initial_about_blank { false };
     bool m_initial_load_started { false };
+    bool m_suppress_bootstrap_frames { false };
     bool m_history_initialized { false };
     bool m_can_go_back { false };
     bool m_can_go_forward { false };

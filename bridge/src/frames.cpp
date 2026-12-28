@@ -103,6 +103,8 @@ void BridgeView::emit_current_frame()
 
 void BridgeView::did_accept_presented_backing_store(i32, Gfx::IntRect)
 {
+    if (m_suppress_bootstrap_frames)
+        return;
     if (!should_emit())
         return;
     emit_current_frame();

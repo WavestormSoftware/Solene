@@ -1228,7 +1228,11 @@ private:
                 "<style>html,body{margin:0;padding:0}#target{position:fixed;left:0;top:0;width:200px;height:100px;background:#ddd}</style>"
                 "<div id=\"target\"></div><script>"
                 "const log = [];"
+                "const pre = [];"
                 "window.__mouseLog = log;"
+                "for (const name of ['mousemove','mouseover','pointermove','pointerover']) {"
+                "  window.addEventListener(name, () => { pre.push(name); if (log.length === 0) document.title = 'pre:' + pre.join(','); }, true);"
+                "}"
                 "for (const name of ['mouseout','mouseleave','pointerout','pointerleave','pointercancel']) {"
                 "  window.addEventListener(name, () => { log.push(name); document.title = 'events:' + log.join(','); }, true);"
                 "}"
@@ -2575,10 +2579,22 @@ bool run_tests(solene_bridge* bridge, TestState& state, std::string const& outpu
                 return view.loaded || view.load_failed || view.crashed;
             }, 30s))
             return fail("timed out loading mouse-events page: " + describe_view(state, events_view));
+        // Wait until /mouse-events.html itself has painted #target (#ddd == 221) at (20, 20).
         if (!wait_view(state, events_view, [](ViewState const& view) {
-                return view.frame_count > 0;
+                if (view.frame_count == 0)
+                    return false;
+                auto const& f = view.latest_frame;
+                if (f.width <= 20 || f.height <= 20)
+                    return false;
+                size_t offset = static_cast<size_t>(20) * f.stride + static_cast<size_t>(20) * 4;
+                if (offset + 3 >= f.pixels.size())
+                    return false;
+                uint8_t c0 = f.pixels[offset];
+                uint8_t c1 = f.pixels[offset + 1];
+                uint8_t c2 = f.pixels[offset + 2];
+                return c0 >= 215 && c0 <= 227 && c1 >= 215 && c1 <= 227 && c2 >= 215 && c2 <= 227;
             }, 30s))
-            return fail("timed out waiting for mouse-events page frame: " + describe_view(state, events_view));
+            return fail("timed out waiting for mouse-events target paint: " + describe_view(state, events_view));
         solene_mouse_event move_event {};
         move_event.view_id = events_view;
         move_event.type = SOLENE_MOUSE_EVENT_MOVE;
@@ -2588,6 +2604,14 @@ bool run_tests(solene_bridge* bridge, TestState& state, std::string const& outpu
         auto status = solene_bridge_send_mouse_event(bridge, request_id, &move_event);
         if (!expect_send_reply(request_id, status, SOLENE_STATUS_OK, events_view, "move over mouse-events target"))
             return false;
+        // Wait until WebContent has processed MouseMove before sending MouseLeave:
+        // LibWebView routes MouseMove via the compositor (ladybird-gpu -> WebContent)
+        // whereas MouseLeave can fall back to Hub -> WebContent, so back-to-back sends
+        // can arrive out of order on the two sockets and leave nothing hovered.
+        if (!wait_view(state, events_view, [](ViewState const& view) {
+                return view.title.find("pre:") == 0;
+            }, 15s))
+            return fail("mouse move did not reach the page: " + describe_view(state, events_view));
         solene_mouse_event leave_event = move_event;
         leave_event.type = SOLENE_MOUSE_EVENT_LEAVE;
         request_id = next_request_id();
