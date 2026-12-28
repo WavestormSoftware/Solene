@@ -21,14 +21,36 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("solene");
-    let temp = path.with_file_name(format!(
-        ".{file_name}.tmp.{}.{}",
-        std::process::id(),
-        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
+    let mut temp = None;
+    let mut file = None;
+    for _ in 0..32 {
+        let candidate = path.with_file_name(format!(
+            ".{file_name}.tmp.{}.{}",
+            std::process::id(),
+            TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(opened) => {
+                temp = Some(candidate);
+                file = Some(opened);
+                break;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    let (Some(temp), Some(mut file)) = (temp, file) else {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not allocate unique temporary file for atomic write",
+        ));
+    };
     let result = (|| -> io::Result<()> {
         use std::io::Write;
-        let mut file = std::fs::File::create(&temp)?;
         file.write_all(contents)?;
         file.sync_all()?;
         drop(file);
@@ -45,6 +67,54 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
         let _ = std::fs::remove_file(&temp);
     }
     result
+}
+
+fn lock_sibling_file(path: &Path) -> io::Result<Option<std::fs::File>> {
+    if path.as_os_str().is_empty() {
+        return Ok(None);
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("solene");
+    let lock_path = path.with_file_name(format!(".{file_name}.lock"));
+    let lock_file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(lock_path)?;
+    lock_file.lock()?;
+    Ok(Some(lock_file))
+}
+
+fn preserve_corrupt_backup(path: &Path) -> io::Result<PathBuf> {
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("solene");
+    for attempt in 0u64..32 {
+        let backup = if attempt == 0 {
+            path.with_file_name(format!("{file_name}.corrupt"))
+        } else {
+            path.with_file_name(format!(
+                "{file_name}.corrupt.{}.{}",
+                std::process::id(),
+                attempt
+            ))
+        };
+        if !backup.exists() {
+            std::fs::copy(path, &backup)?;
+            return Ok(backup);
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not allocate backup path for damaged file",
+    ))
 }
 
 /// Default Solene data directory (`$XDG_DATA_HOME/solene` or
@@ -159,6 +229,14 @@ impl BookmarkStore {
             return Ok(false);
         }
         let title = title.into().trim().to_string();
+        let _lock = lock_sibling_file(&self.path)?;
+        self.reload();
+        if let Some(error) = &self.last_error {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("refusing to overwrite damaged bookmarks file: {error}"),
+            ));
+        }
         if let Some(existing) = self
             .bookmarks
             .iter_mut()
@@ -166,20 +244,28 @@ impl BookmarkStore {
         {
             if !title.is_empty() && existing.title != title {
                 existing.title = title;
-                self.save()?;
+                self.save_unlocked()?;
             }
             return Ok(false);
         }
         self.bookmarks.push(Bookmark { url, title });
-        self.save()?;
+        self.save_unlocked()?;
         Ok(true)
     }
 
     pub fn remove(&mut self, url: &str) -> io::Result<bool> {
+        let _lock = lock_sibling_file(&self.path)?;
+        self.reload();
+        if let Some(error) = &self.last_error {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("refusing to overwrite damaged bookmarks file: {error}"),
+            ));
+        }
         let before = self.bookmarks.len();
         self.bookmarks.retain(|bookmark| bookmark.url != url);
         if self.bookmarks.len() != before {
-            self.save()?;
+            self.save_unlocked()?;
             Ok(true)
         } else {
             Ok(false)
@@ -200,6 +286,20 @@ impl BookmarkStore {
     pub fn save(&self) -> io::Result<()> {
         if self.path.as_os_str().is_empty() {
             return Ok(());
+        }
+        let _lock = lock_sibling_file(&self.path)?;
+        self.save_unlocked()
+    }
+
+    fn save_unlocked(&self) -> io::Result<()> {
+        if self.path.as_os_str().is_empty() {
+            return Ok(());
+        }
+        if let Some(error) = &self.last_error {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("refusing to overwrite damaged bookmarks file: {error}"),
+            ));
         }
         self.save_to_path(&self.path, &self.bookmarks)
     }
@@ -251,6 +351,14 @@ impl BookmarkStore {
     /// entries.
     pub fn import_html(&mut self, html: &str) -> io::Result<usize> {
         let parsed = parse_bookmark_html(html);
+        let _lock = lock_sibling_file(&self.path)?;
+        self.reload();
+        if let Some(error) = &self.last_error {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("refusing to overwrite damaged bookmarks file: {error}"),
+            ));
+        }
         let mut changed = 0;
         for (url, title) in parsed {
             if self.contains(&url) {
@@ -270,7 +378,7 @@ impl BookmarkStore {
             }
         }
         if changed > 0 {
-            self.save()?;
+            self.save_unlocked()?;
         }
         Ok(changed)
     }
@@ -509,6 +617,15 @@ impl SessionStore {
     }
 
     pub fn set_windows(&mut self, windows: Vec<SessionWindow>) -> io::Result<()> {
+        if !self.path.as_os_str().is_empty() && self.last_error.is_some() {
+            let _lock = lock_sibling_file(&self.path)?;
+            if self.path.exists() {
+                preserve_corrupt_backup(&self.path)?;
+            }
+            self.last_error = None;
+            self.windows = windows;
+            return self.save_unlocked();
+        }
         self.windows = windows;
         self.save()
     }
@@ -516,6 +633,20 @@ impl SessionStore {
     pub fn save(&self) -> io::Result<()> {
         if self.path.as_os_str().is_empty() {
             return Ok(());
+        }
+        let _lock = lock_sibling_file(&self.path)?;
+        self.save_unlocked()
+    }
+
+    fn save_unlocked(&self) -> io::Result<()> {
+        if self.path.as_os_str().is_empty() {
+            return Ok(());
+        }
+        if let Some(error) = &self.last_error {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("refusing to overwrite damaged session file: {error}"),
+            ));
         }
         let file = SessionFile {
             window: self.windows.clone(),
@@ -667,6 +798,58 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
         assert_eq!(entries, vec!["settings.toml".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn damaged_bookmarks_and_session_files_are_not_silently_clobbered() {
+        let dir = temp_dir("damaged");
+        let bm_path = dir.join("bookmarks.toml");
+        let damaged_bm = "[[bookmark]\nurl = 'broken\n";
+        std::fs::write(&bm_path, damaged_bm).unwrap();
+
+        let mut bm = BookmarkStore::new(&bm_path);
+        assert!(bm.last_error().is_some());
+        assert!(bm.add("https://new.example/", "New").is_err());
+        // Original damaged file must stay completely intact on disk for user recovery.
+        assert_eq!(std::fs::read_to_string(&bm_path).unwrap(), damaged_bm);
+
+        let sess_path = dir.join("session.toml");
+        let damaged_sess = "[[window]\nactive = 'bad'\n";
+        std::fs::write(&sess_path, damaged_sess).unwrap();
+
+        let mut sess = SessionStore::new(&sess_path);
+        assert!(sess.last_error().is_some());
+        sess.set_windows(vec![SessionWindow {
+            tabs: vec![SessionTab {
+                url: "https://fresh.example/".to_string(),
+                title: "Fresh".to_string(),
+                pinned: false,
+            }],
+            active: 0,
+        }])
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("session.toml.corrupt")).unwrap(),
+            damaged_sess
+        );
+        assert_eq!(SessionStore::new(&sess_path).windows().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_bookmark_store_instances_merge_instead_of_clobbering_each_other() {
+        let dir = temp_dir("concurrent-bm");
+        let bm_path = dir.join("bookmarks.toml");
+        let mut a = BookmarkStore::new(&bm_path);
+        let mut b = BookmarkStore::new(&bm_path);
+        assert!(a.add("https://one.example/", "One").unwrap());
+        assert!(b.add("https://two.example/", "Two").unwrap());
+
+        let reloaded = BookmarkStore::new(&bm_path);
+        assert!(reloaded.contains("https://one.example/"));
+        assert!(reloaded.contains("https://two.example/"));
+        assert_eq!(reloaded.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
