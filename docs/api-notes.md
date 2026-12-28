@@ -284,12 +284,24 @@ Line numbers are from the pinned source tree; paths are relative to each repo.
 - CPU frames come from `ViewImplementation::backing_stores().displayed_frame()`
   in `did_accept_presented_backing_store`; `set_presents_from_cpu_memory(true)`.
   `release_backing_store` stays with the base implementation after the copy.
+  BGRx/RGBx bitmaps are emitted as opaque formats (the x byte is ignored)
+  rather than mislabelled premultiplied formats.
 - `DisableZygote::Yes` in the headless bridge avoids a surviving zygote after
   `solene_bridge_shutdown`; XDG env overrides are restored on engine-thread exit.
-- Bridge ABI v1 emits CPU frames (BGRA/RGBA premultiplied); DMA-BUF structs are
-  declared for later. One engine per process lifetime (LibCore event-loop
-  static state); popup requests are replayed on accept; crash events wired but
-  not smoke-tested by killing a renderer.
+  In normal mode the zygote is left on and helpers/descendants are reaped after
+  Application teardown.
+- Bridge ABI v2 emits CPU frames only (BGRA/RGBA premultiplied plus opaque
+  BGRx/RGBx); DMA-BUF structs are declared for later. One engine per process
+  lifetime, including after destroy (LibCore event-loop static state). Popup
+  requests are replayed on accept; crash events are wired and killed renderers
+  are smoke-tested. Frame IDs stay in an `unordered_set` until released or the
+  view closes; emitted dimensions are clamped to `PageBackingStores::Frame::size`
+  with the bitmap's real stride. `solene_bridge_release_frame_silent()`
+  acknowledges rejected frame events without a host Reply. Consecutive Resize
+  commands for one view are coalesced in `BridgeEngine::process_commands`, and
+  hidden->visible transitions emit the current backing-store frame. Signal
+  forwarding, clipboard permission and profile coordination details found
+  during the post-gate review are recorded below.
 
 
 ### Phase 2 host, input and UI notes (checked 27 Dec 2026)
@@ -412,3 +424,79 @@ Rune `46d482a99c575cacd11a435662526dd2b35d618f`:
   `rune/Cargo.toml:174`). The feature can be enabled for a measurement build
   with `cargo build -p solene --features real,rune/frame-profile`; normal
   builds omit the instrumentation.
+
+### Post-gate review facts (28 Dec 2026)
+
+Ladybird `839165a3e293f736395ac4268ce3c5ea1f489e99`:
+
+- Clipboard read policy lives in
+  `Libraries/LibWeb/Bindings/Rust/src/clipboard/clipboard.rs:257-311`
+  (`check_clipboard_read_permission` returning Denied / Granted /
+  AskThroughPasteElement) and `read`/`read_text` `:468-565`. A focused, visible
+  document with transient activation still gets `AskThroughPasteElement` for
+  external clipboard data; `WebContentPage::did_request_clipboard_entries`
+  (`WebContentPage.cpp:4061-4120`) then calls
+  `ViewImplementation::request_paste_confirmation` (`ViewImplementation.cpp:374-415`,
+  callback field `ViewImplementation.h:849-850`) unless the data was written
+  by the same page origin (`ViewImplementation.cpp:4054-4083`). In LibWebView
+  test mode (`IsTestMode::Yes`) there is no callback: it auto-denies when no
+  test answer is set. The embedder grant hook is
+  `Document::ClipboardAccessGrantedByEmbedder` (`DOM/Document.h:1692-1697`);
+  `Application`'s clipboard is `m_clipboard` / `set_clipboard_text`
+  (`Application.h:519,523,1023`, `Application.cpp:4178-4190`), so host
+  clipboard updates must keep both the bridge copy and that field in sync.
+  Smoke-mode `real-smoke` therefore expects external `readText()` denial,
+  while normal mode installs an `on_request_paste_confirmation` callback that
+  accepts.
+- Signals: `Application::quit_for_signal()` is virtual
+  (`Application.h:628`, default `Application.cpp:421-424`) and is registered
+  for SIGINT/SIGTERM only when `m_persists_sessions` is true
+  (`Application.cpp:3055-3063`); that is false for headless/test mode because
+  `might_share_profile` includes `headless_mode` (`Application.cpp:2982-3027`).
+  Normal persistent-profile mode installs the handlers; the bridge override
+  emits `SOLENE_EVENT_SHUTDOWN_REQUESTED` instead of stopping the engine event
+  loop.
+- Profile coordination: `Application.cpp:811-830` sets
+  `m_should_exit_after_profile_coordination` (`Application.h:107`) and returns
+  before Settings/services exist when another process owns the profile;
+  `Application.cpp:1578-1592` shows test mode forcing a temporary profile.
+  The bridge checks that getter after `Application::create` and returns a clean
+  `BACKEND_ERROR` instead of calling `Settings::the()` on a null Settings.
+- Bridge callbacks/threading: `Core::EventLoop` keeps process-global signal
+  state, so one engine per process lifetime is enforced; shutdown from the
+  engine thread is rejected in the C++ bridge before joining. Deferred page
+  close callbacks guard their engine pointer with a `weak_ptr` lifetime token
+  because Application teardown can pump the deferred queue.
+
+### Viewport scaling, frame recycling, and focus rings (28 Dec 2026)
+
+Ladybird `839165a3e293f736395ac4268ce3c5ea1f489e99`:
+
+- Backing-store over-allocation on resize: `PageBackingStores::Frame`
+  (`LibWebView/PageBackingStores.h:29-39`) carries `Gfx::IntSize size` (the
+  painted viewport size) alongside `shared_image_buffer`. During
+  `ViewImplementation::handle_resize()`, Ladybird's compositor allocates
+  backing stores `+256×+256` device pixels larger than the painted rect until
+  its 2 s shrink timer fires, so `bitmap.width()/height()` exceeds
+  `frame->size` and `bitmap.pitch()` exceeds `frame->size.width() * 4`.
+  `BridgeEngine::emit_frame_ready` clamps emitted dimensions to
+  `min(frame->size, bitmap.size())` with `stride = bitmap.pitch()` and
+  `pixels_len = painted_height * stride <= bitmap.data_size()`, and
+  `solene-engine` packs strided rows tightly into pooled buffers.
+- `WebContentServer::async_set_window_size`
+  (`Services/WebContent/WebContentServerEndpoint.h:12894,15263`) takes
+  `Web::DevicePixelSize`, matching `BridgeView`'s device-pixel viewport.
+
+Rune `46d482a99c575cacd11a435662526dd2b35d618f`:
+
+- Frame buffer recycling: `PlaneRecycler::recycle([Vec<u8>; 2])`
+  (`rune-media-surface/src/native_surface/types.rs:379-384`),
+  `NativeSurface::push_bytes_with_recycler`
+  (`rune-media-surface/src/native_surface/mod.rs:339-346`), and
+  `NativeSurface::push_strided_bytes_with_recycler` (`types.rs:542-549`) return
+  owned `Vec<u8>` plane buffers after upload/replacement/clear/drop so
+  `RealEngine` reuses allocations via a bounded pool.
+- Focus rings: `Cx::focus_ring(width, offset, color)`
+  (`rune-el/src/runtime/cx.rs:340`) overrides the default keyboard focus ring,
+  and `El::no_focus_ring()` (`rune-el/src/el/focus/ring.rs:155-160`) suppresses
+  focus rings per element while keeping keyboard focus and accessibility.

@@ -27,45 +27,100 @@ from Ladybird.
 - Commands may be called from any thread and return after being queued; each
   queued command emits exactly one `SOLENE_EVENT_REPLY` with its request ID.
   Synchronous errors (`SOLENE_STATUS_NOT_RUNNING`, `CLOSED`, invalid arguments)
-  emit no reply. Command-level errors (unknown view/popup/frame, bad URL) arrive
-  as non-OK reply events.
+  emit no reply. Command-level errors (unknown view/popup/frame, bad URL)
+  arrive as non-OK reply events.
 - Strings and frame pixels handed to the event callback are borrowed and valid
   only during the callback. The Rust wrapper copies them immediately.
 - `mode` selects `SOLENE_BRIDGE_MODE_NORMAL` (no headless/test mode, persistent
   `--profile-path` from `profile_directory`, SQL database, helper sandboxes and
   zygote on, normal painting) or `SOLENE_BRIDGE_MODE_SMOKE_TEST`
   (`HeadlessMode::Test` + `IsTestMode::Yes`, temporary profile, CPU-only; only
-  for smoke tests). Normal mode requires an absolute `profile_directory`.
-  The bridge never calls `setenv`; LibWebView parses `--profile-path=<dir>`
-  from its arguments. Crash report saving, background networking and update
-  checks are disabled in Settings right after Application creation; site issue
-  reports are never requested by the host. On Linux helpers install
-  no_new_privs + Landlock + seccomp (`disable_sandbox = No`). The WebContent
-  zygote is left enabled in normal mode; after Application teardown the bridge
-  enumerates remaining descendant `ladybird-*` processes (including the static
-  zygote and renderers it forked) and reaps them with a short bounded
-  SIGTERM/SIGKILL sequence so shutdown leaves no process behind and does not
-  block the UI thread for seconds. Dialog replies validate UTF-8/WTF-8 with
-  `Utf16String::from_well_formed_utf8` and leave the pending dialog open on an
-  invalid reply; the C ABI layout is checked by C++ `static_assert`s as well as
-  the Rust layout test.
+  for smoke tests). Preflight validation rejects mismatched API version or
+  nonzero flags with `BACKEND_ERROR` and rejects nonzero reserved fields,
+  unknown modes, relative/non-UTF-8/embedded-NUL normal profile paths and
+  embedded-NUL SDK paths with `INVALID_REQUEST`. Normal mode requires an
+  absolute well-formed UTF-8, NUL-free `profile_directory`. The bridge never
+  calls `setenv`; LibWebView parses `--profile-path=<dir>` from its arguments.
+  Crash report saving, background networking and update checks are disabled in
+  Settings right after Application creation; site issue reports are never
+  requested by the host. On Linux helpers install no_new_privs + Landlock +
+  seccomp (`disable_sandbox = No`). The WebContent zygote is left enabled in
+  normal mode; after Application teardown the bridge enumerates remaining
+  descendant `ladybird-*` processes (including the static zygote and renderers
+  it forked) and reaps them with a short bounded SIGTERM/SIGKILL sequence so
+  shutdown leaves no process behind and does not block the UI thread for
+  seconds. A second process on an owned profile is detected by LibWebView's
+  profile coordination: `Application::create` returns with
+  `should_exit_after_profile_coordination()` true and no Settings, so the
+  bridge logs `profile is already in use` and fails `solene_bridge_create`
+  with `BACKEND_ERROR` instead of dereferencing a null Settings.
 - The single callback runs on the engine thread, so it must be non-blocking and
-  must not call shutdown/destroy. Call `solene_bridge_shutdown()` (blocking,
-  idempotent) to close views, stop the event loop, destroy the application,
-  join the engine thread and reap helper processes; then
-  `solene_bridge_destroy()` to free the handle. No callback runs after shutdown
-  returns. Smoke-test mode disables the LibWebView zygote; normal mode reaps it
-  during teardown.
-- One engine per process (LibCore keeps process-global event-loop signal state,
-  so sequential engines after destroy are not supported). View IDs start at 1;
-  0 means "no view/opener".
-- API version 2 emits CPU frames only (`SOLENE_FRAME_KIND_CPU`). Shared CPU
-  buffers are normally `BGRA8888` premultiplied; `BGRx8888` maps to
-  `BGRA8888_PREMULTIPLIED` and `RGBA8888`/`RGBx8888` map to
-  `RGBA8888_PREMULTIPLIED`. The dma-buf payload structs are declared in the
-  header for a later version and are not emitted yet. Version 2 adds normal
-  host mode, mouse/key/IME input commands, cursor and input-method state
-  events, clipboard commands/events, and page dialog events/commands.
+  must not call `solene_bridge_destroy()`. Calling `solene_bridge_shutdown()`
+  from the engine thread itself is rejected with
+  `SOLENE_STATUS_INVALID_REQUEST` without joining; from any other thread it is
+  blocking and idempotent, closing views,
+  stopping the event loop, destroying the application, joining the engine
+  thread and reaping helper processes. No callback runs after shutdown returns;
+  `solene_bridge_destroy()` then frees the handle and must be called exactly
+  once with no racing calls. The callback/userdata pair must stay valid until
+  destroy returns. The Rust wrapper backs `user_data` with an own strong `Arc`,
+  catches unwinding panics at the FFI boundary and around wake callbacks, and
+  lets `Drop` hand destruction to a helper thread if the last handle is dropped
+  on the engine thread. It also acknowledges malformed or rejected
+  `FRAME_READY` events through `solene_bridge_release_frame_silent()`, which
+  releases the frame without emitting a host-visible reply. The Rust wrapper
+  recycles owned CPU pixel buffers through an optional `BufferRecycler` and
+  pulls events in bounded batches (`Engine::drain_events`) for frame
+  coalescing.
+- One engine per process lifetime (LibCore keeps process-global event-loop
+  signal state; sequential engines after destroy are also rejected with
+  `BACKEND_ERROR`). View IDs start at 1; 0 means "no view/opener". A view ID
+  stops being valid when its `ViewClosed` event is delivered.
+- `SOLENE_EVENT_SHUTDOWN_REQUESTED` is emitted when LibWebView's session signal
+  handlers receive SIGINT/SIGTERM (normal persistent-profile mode). The bridge
+  overrides `Application::quit_for_signal()` so the engine keeps running until
+  the host handles the event and calls shutdown; calling shutdown from the
+  engine thread is rejected as above. Smoke/test mode does not install those
+  session signal handlers (LibWebView headless/test mode sets
+  `m_persists_sessions = false`).
+- Frames: API version 2 emits CPU frames only (`SOLENE_FRAME_KIND_CPU`);
+  dma-buf payload structs are declared in the header for a later version and
+  are not emitted yet. `BGRA8888` is premultiplied, `RGBA8888` premultiplied,
+  and `BGRx8888`/`RGBx8888` are reported with their own opaque format codes
+  (unused x byte ignored). Emitted dimensions use the painted
+  `PageBackingStores::Frame::size` clamped to the bitmap (with the bitmap's
+  real stride), never an over-allocated compositor backing store left over
+  from resizing. Outstanding frame IDs are never evicted by newer frames; the
+  host must release every emitted frame, and frames remain releasable until
+  released or until their view closes. Unknown frames or duplicate releases
+  return `INVALID_REQUEST`; `solene_bridge_release_frame_silent()` is the
+  no-reply variant for internal rejected-frame acknowledgement. With a NULL
+  callback no frame IDs are recorded.
+- Resizes: consecutive `Resize` commands for the same view in one engine batch
+  are coalesced to the last one while each command still replies; the bridge
+  skips redundant same-size resizes. The host controls the viewport size; page
+  `window.resizeTo()` does not change it. Hidden-to-visible transitions emit
+  the current displayed frame immediately.
+- Input validation rejects reserved fields, unknown modifier bits, invalid
+  enums/NaN geometry, malformed UTF-8/WTF-8 text, and any input, focus gain or
+  clipboard copy/cut/paste targeted at a hidden view with
+  `SOLENE_STATUS_INVALID_REQUEST`. Clipboard host text is validated as
+  well-formed UTF-8 (WTF-8 rejected) and the bridge also updates
+  `WebView::Application::m_clipboard` so page reads and paste-origin checks see
+  the same text. In normal mode the view installs
+  `on_request_paste_confirmation` and auto-accepts page clipboard reads for
+  the mirrored clipboard; smoke/test mode runs LibWebView's test mode, which
+  auto-denies external paste confirmation (page-owned clipboard data reads
+  still resolve).
+- Suppressed popup dialogs are queued without entering the pending-dialog
+  map; early answers to guessed dialog IDs are rejected. On accept they are
+  tracked and replayed; a suppressed popup that closes itself before accept is
+  dropped and observed through its opener's `window.closed` before rejection.
+  The view's screen rectangles report the actual device viewport size rather
+  than a hardcoded desktop size. Dialog answers validate UTF-8/WTF-8 with
+  `Utf16String::from_well_formed_utf8` and leave the pending dialog open on an
+  invalid reply; the C ABI layout is checked by C++ `static_assert`s (every
+  field offset) as well as the Rust layout test.
 - The C++ bridge is built with `-fno-exceptions`; allocation failure there
   terminates rather than returning a status.
 
@@ -117,13 +172,20 @@ env -u DISPLAY -u WAYLAND_DISPLAY \
 ```
 
 The test checks:
-- bridge/API version strings, duplicate-engine rejection with valid options,
-  and mismatched options API version rejection;
-- unknown view/popup/frame error replies, frame release and release errors;
+- bridge/API version strings, duplicate-engine rejection with valid options
+  (and create-after-destroy rejection), preflight validation (API version,
+  flags, reserved, mode, relative profile, embedded NUL in profile/SDK), and
+  shutdown called from the engine callback returning `INVALID_REQUEST`;
+- unknown view/popup/frame error replies, automatic release of every emitted
+  frame, duplicate/unknown release errors, silent release emitting no reply, a
+  view with more than 256 held frames releasing its oldest frame successfully
+  (no eviction), and no unreleased frames at shutdown;
 - loading `https://example.com`, `https://wikipedia.org`, `https://github.com`
   and `https://www.youtube.com/`, saving a PNG of each CPU frame with
   `Gfx::PNGWriter` (recording the actual redirected URLs), resizing the
-  Wikipedia view to 900x700 and saving that frame;
+  Wikipedia view to 900x700 and saving that frame, rejecting over-allocated
+  frame dimensions across resize and checking a resize burst settles at its
+  exact final dimensions;
 - closing a view while it loads a local slow HTTP page, verifying the engine
   still answers;
 - `LoadFailed` from a local server that closes without a response (`/fail`);
@@ -131,21 +193,28 @@ The test checks:
   popup cleared), accepting a loaded popup (replayed URL/title/load state), and
   accepting a popup while it is still loading (replayed in-progress state plus
   later title events);
-- real-page input: cursor shapes, focus/visibility state, mouse buttons,
-  wheel, keyboard/text input and IME composition state;
+- real-page input: cursor shapes, focus/visibility, mouse buttons/wheel,
+  mouse leave and `pointercancel` DOM events, screen geometry, keyboard/text
+  input and IME composition state, hidden-view input/focus/clipboard
+  rejection, and reserved/modifier/UTF-8 validation errors;
 - clipboard round trip with a local page (set clipboard text, paste into a
-  textarea, copy selection publishes `ClipboardChanged`) and error replies;
+  textarea, copy selection publishes `ClipboardChanged`), invalid UTF-8 and
+  WTF-8 clipboard rejection, and error replies;
 - page dialogs with a local page: alert/confirm/prompt payloads, alert ignore
   of accept flag, prompt accept/cancel, invalid UTF-8 rejection without
   clearing the pending dialog, reason to reject unknown dialog IDs, suppressed
-  popup dialog/clipboard/copy gating, accepted-popup replay of queued
-  dialog/clipboard/IME state, dropped nested popups, unanswered suppressed
-  popup at shutdown (no unexposed `ViewClosed`), and pending-dialog cleanup when
-  a view closes;
+  popup dialog/clipboard/copy gating, early answer to a suppressed dialog
+  rejected before accept, accepted-popup replay of queued dialog/clipboard/IME
+  state, dropped nested popups, self-closing suppressed popup observed through
+  the opener then rejected after the bounded settle, unanswered suppressed
+  popup at shutdown (no unexposed `ViewClosed`), and pending-dialog cleanup
+  when a view closes;
 - outgoing title UTF-8 sanitization for lone surrogates; raw clipboard bytes
   are converted with replacement-character decoding before reaching the ABI;
-- event-based popup waits for reject/accept/slow states (the suppressed-alert
-  pre-accept negative check allows a short settle so the old leak path runs);
+- event-based popup waits for reject/accept/slow states; the suppressed-alert
+  pre-accept negative check and the self-close negative check each use one
+  documented bounded `100ms` settle (alert IPC delivery and the deferred
+  `on_close` callback), so the suite is not wholly sleep-free;
 - a 20-view shutdown set (all views must report `ViewClosed`), shutdown
   leaving no descendant helper/zygote processes while the test process is
   still alive, command-after-shutdown returning `CLOSED`, idempotent shutdown,
@@ -158,16 +227,27 @@ live-window gate test kills a real renderer and reloads the crash page.
 
 The same trait path is exercised by `real-smoke` (load, CPU frame, renderer
 kill/crash/reload, a second renderer killed while an alert is pending with the
-stale dialog answer rejected, resize, close while loading, frame release,
-unknown view error, input focus/key/text, clipboard paste, visibility, prompt
-dialog answer, no-descendant shutdown), and `real-smoke --normal <profile-dir>`
-runs the same checks through the normal persistent-profile host and
-additionally creates 20 loaded tabs before shutdown, asserts the profile
-DB/settings/telemetry files, exact zygote presence, helper NoNewPrivs+Seccomp
-sandboxing, all views closed and zero `ladybird-*` descendants:
+stale dialog answer rejected, resize, close while loading, all emitted frames
+released, unknown view/frame errors, input focus/key/text, clipboard paste and
+page clipboard write/read plus `ClipboardChanged`, visibility, prompt dialog
+answer, frame dimensions matching the requested painted viewport after resize,
+engine-thread shutdown rejection in the wake callback, no-descendant
+shutdown). `real-smoke --normal <profile-dir>` runs the same checks through the
+normal persistent-profile host and additionally checks SIGTERM delivers
+`ShutdownRequested`, a second process on the same profile exits 1 with the
+profile-conflict message, external page `readText()` resolves through the
+paste-confirmation callback, 20 loaded tabs before shutdown, profile
+DB/settings/telemetry files, absence of crash/update/report files, exact
+zygote presence, NoNewPrivs+Seccomp sandboxing of net/GPU/render/image/media
+helpers (image and media required), all views closed and zero `ladybird-*`
+descendants. `real-smoke --drop-on-engine-thread` exercises dropping the last
+`RealEngine` handle from a wake callback on the engine thread (deferred destroy
+via helper thread) and checks engine-thread shutdown is rejected:
 
 ```sh
 env -u DISPLAY -u WAYLAND_DISPLAY ./target/debug/real-smoke
+env -u DISPLAY -u WAYLAND_DISPLAY ./target/debug/real-smoke --normal /abs/profile
+env -u DISPLAY -u WAYLAND_DISPLAY ./target/debug/real-smoke --drop-on-engine-thread
 ```
 
 ## LibWebView API references
@@ -179,6 +259,25 @@ Checked against Ladybird `2026.52.0` (`839165a3e293f736395ac4268ce3c5ea1f489e99`
   `create_platform_options`; `:614` default
   `should_coordinate_browser_process()` returns true; `:1041`
   `WEB_VIEW_APPLICATION` macro.
+- `Libraries/LibWebView/Application.cpp:811-830` profile coordination sets
+  `m_should_exit_after_profile_coordination` (`Application.h:107`) before
+  `Settings`/services exist; `:1588-1592` test mode ignores profile paths.
+  `Application::quit_for_signal()` (`Application.h:628`,
+  `Application.cpp:421-424`) is virtual and registered for SIGINT/SIGTERM only
+  when `m_persists_sessions` (`Application.cpp:3055-3063`), which is false for
+  headless/test (`Application.cpp:2982-3027`). `m_clipboard` and
+  `set_clipboard_text` are `Application.h:519,523,1023`,
+  `Application.cpp:4178-4190`.
+- Clipboard policy: `Libraries/LibWeb/Bindings/Rust/src/clipboard/clipboard.rs`
+  `check_clipboard_read_permission` `:257-311` (Denied / Granted /
+  AskThroughPasteElement), `read`/`read_text` `:487-565`;
+  `Libraries/LibWeb/DOM/Document.h:1692-1697`
+  `ClipboardAccessGrantedByEmbedder`; `Libraries/LibWebView/ViewImplementation.h:849-850`
+  `on_request_paste_confirmation`/`on_cancel_paste_confirmation`,
+  `ViewImplementation.cpp:374-415` (test mode auto-denies; callback weak-ptr
+  settle); `Libraries/LibWebView/WebContentPage.cpp:4044-4120`
+  clipboard entry request/paste-confirmation flow; page-owned write check
+  `ViewImplementation.cpp:4054-4083`.
 - `Libraries/LibWebView/Application.cpp:811` only parsed command-line headless
   mode and the `should_coordinate_browser_process()` virtual gate browser
   process coordination; the bridge sets `BrowserOptions.headless_mode` in
@@ -200,17 +299,19 @@ Checked against Ladybird `2026.52.0` (`839165a3e293f736395ac4268ce3c5ea1f489e99`
 - `Libraries/LibWebView/ViewImplementation.cpp:619-636` `server_did_paint` calls
   `release_backing_store` then `did_accept_presented_backing_store`;
   `:1017-1023` `set_presents_from_cpu_memory` delegates to the compositor.
-- `Libraries/LibWebView/PageBackingStores.h:29-39` `Frame` fields and
+- `Libraries/LibWebView/PageBackingStores.h:29-39` `Frame` fields (including
+  `size`, the painted viewport size used to clamp emitted frames) and
   `displayed_frame()`; `.cpp:11-18` returns the front bitmap or backup.
 - `Libraries/LibGfx/SharedImageBuffer.h:46` `bitmap_if_present()`; `:51`
-  `linux_dmabuf_handle()` (dma-buf, not used in v1);
+  `linux_dmabuf_handle()` (dma-buf, not emitted in API v2);
   `Libraries/LibGfx/SharedImageBuffer.cpp:35-36,89` CPU shared buffers are
   `BGRA8888` premultiplied.
 - `Libraries/LibGfx/Bitmap.h:88-112,244` scanline/pitch/format/data size.
 - `Libraries/LibGfx/ImageFormats/PNGWriter.h:37` `PNGWriter::encode`.
 - `Libraries/LibWebView/WebContentPage.cpp:290-293,4997` error pages have
-  `about:error` creation URL; `:5224,5307` dialogs/beforeunload callbacks (the
-  bridge auto-dismisses alerts/confirms/prompts since there is no UI yet).
+  `about:error` creation URL; `:5224,5307` dialogs/beforeunload callbacks
+  (forwarded as `SOLENE_EVENT_DIALOG_REQUESTED`; suppressed popup requests
+  are queued until popup accept).
 - `Libraries/LibWebView/WebContentClient.cpp:886-893` deferred crash callback.
 - `Libraries/LibWebView/Process.cpp:376` `disable_zygote == Yes` skips the
   static-storage zygote; `:323-326` helpers are spawned with
