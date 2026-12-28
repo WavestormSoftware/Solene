@@ -1,4 +1,3 @@
-#![allow(unused_imports)]
 //! Config reload, colour scheme and theme selection.
 
 use super::*;

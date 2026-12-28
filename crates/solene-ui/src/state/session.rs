@@ -1,7 +1,6 @@
 //! Session restore, reopen closed tab, history and bookmark pages.
 //! Owned by the phase 3 session/history/bookmarks builder.
 
-#![allow(unused_imports)]
 use super::*;
 use solene_core::{SessionStore, SessionTab, SessionWindow};
 use solene_engine::HistoryEntry;

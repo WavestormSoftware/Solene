@@ -2,7 +2,6 @@
 //! shortcuts and about information. Every edit saves to `solene.toml` through
 //! `ConfigStore::save_config`, which keeps comments and reports errors inline.
 
-#![allow(unused_imports)]
 use rune::{Color, El, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row, text, text_input};
 use solene_core::actions::ACTIONS;
 use solene_core::{
@@ -10,16 +9,14 @@ use solene_core::{
     action_label,
 };
 
-use crate::icons::{REFRESH_CW, TRIANGLE_ALERT};
+use crate::icons::TRIANGLE_ALERT;
 use crate::state::{
     BUILTIN_THEMES, LayoutPreset, SEARCH_ENGINES, State, TOOLBAR_ITEMS, ToolbarSide,
     effective_bindings, format_chord, search_engine_label, toolbar_available_items,
     toolbar_item_label,
 };
 use crate::theme::{ACCENTS, ThemeTokens};
-use crate::view::widgets::{
-    focus_border, input_font, primary_button, radius_for, sp, ui_font, ui_label, ui_text,
-};
+use crate::view::widgets::{focus_border, input_font, radius_for, sp, ui_font, ui_label, ui_text};
 
 fn page_padding(density: Density, spacing: f32) -> f32 {
     (match density {
@@ -1483,9 +1480,9 @@ pub(crate) fn settings_page(s: &State, t: &ThemeTokens, _tab: &TabState) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{State, next_test_id};
-    use rune::{Env, Mods, Runtime};
-    use solene_core::{Config, ConfigStore};
+    use crate::state::State;
+    use rune::{Env, Runtime};
+    use solene_core::ConfigStore;
     use solene_engine::{
         Engine, EngineCapabilities, EngineCommand, EngineError, EngineEvent, WakeCallback,
     };

@@ -1,17 +1,15 @@
 //! Extension popup overlay and side panel surfaces.
 
-#![allow(unused_imports)]
-
 use rune::{
     Align, Color, Drag, El, KeyEvent, PointerButton, PointerEvent, Side, SurfaceFit, Tx,
-    WheelEvent, col, el, icon, row, text,
+    WheelEvent, col, el, icon, row,
 };
 use solene_core::ViewId;
 
 use crate::icons::{PUZZLE, X};
 use crate::state::{EXTENSION_POPUP_SURFACE_KEY, EXTENSION_SIDEBAR_SURFACE_KEY, State};
 use crate::theme::ThemeTokens;
-use crate::view::widgets::{focus_border, radius_for, ui_text};
+use crate::view::widgets::{focus_border, ui_text};
 
 const SIDEBAR_PANEL_WIDTH: f32 = 360.0;
 

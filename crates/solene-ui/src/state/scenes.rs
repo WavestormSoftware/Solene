@@ -1,4 +1,3 @@
-#![allow(unused_imports)]
 //! Headless snapshot scenes.
 
 use super::*;

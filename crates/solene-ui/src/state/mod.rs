@@ -1,7 +1,5 @@
 //! Browser UI state, engine event mapping, navigation helpers and snapshot scenes.
 
-#![allow(unused_imports)]
-
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,7 +20,7 @@ use solene_engine::{
 };
 
 use crate::input_map;
-use crate::theme::{ThemeTokens, resolve_theme};
+use crate::theme::ThemeTokens;
 
 pub(crate) const DEFAULT_WINDOW_WIDTH: f32 = 1280.0;
 pub(crate) const DEFAULT_WINDOW_HEIGHT: f32 = 800.0;
@@ -183,7 +181,6 @@ pub(crate) struct State {
     applied_appearance: (AppearanceMode, bool),
     pub viewport: ViewportSize,
     pub extensions: ExtensionsUi,
-    #[allow(dead_code)]
     pub(crate) dialogs: DialogsState,
     surfaces: HashMap<ViewId, NativeSurface>,
     buffer_recycler: Option<BufferRecycler>,

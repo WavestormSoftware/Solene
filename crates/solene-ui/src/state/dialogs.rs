@@ -1,7 +1,6 @@
 //! Dialogs, prompts, popups, clipboard sync and load errors for browser state.
 //! Hooks are called from the state core.
 
-#![allow(unused_imports)]
 use super::*;
 
 use std::collections::{HashMap, VecDeque};
@@ -205,7 +204,6 @@ impl DialogsState {
     }
 }
 
-#[allow(dead_code)]
 impl State {
     pub(crate) fn on_load_failed(&mut self, view_id: ViewId, url: String, message: String) -> bool {
         let Some(tab_id) = self.tab_for_view(view_id) else {
@@ -1104,9 +1102,7 @@ impl State {
             (
                 format!("Warning: open {}?", assessment.display_name),
                 "Open anyway".to_string(),
-                format!(
-                    "{details} Only open files from sources you trust. Path: {path}"
-                ),
+                format!("{details} Only open files from sources you trust. Path: {path}"),
             )
         } else {
             (

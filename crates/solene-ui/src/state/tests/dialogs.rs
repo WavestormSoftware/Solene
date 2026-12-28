@@ -1,4 +1,3 @@
-#![allow(unused_imports)]
 use super::*;
 
 #[test]
@@ -752,16 +751,56 @@ fn popup_gesture_only_accepts_deliberate_activation_input_and_short_window() {
 
     // Only non-repeat unmodified Enter, or Space outside text input, counts as activation.
     let key = |k: Key, mods: Mods| KeyEvent { key: k, mods };
-    assert!(is_popup_activation_key(&key(Key::Enter, Mods::NONE), false, false));
-    assert!(is_popup_activation_key(&key(Key::Enter, Mods::NONE), false, true));
-    assert!(!is_popup_activation_key(&key(Key::Enter, Mods::NONE), true, false));
-    assert!(!is_popup_activation_key(&key(Key::Enter, Mods::CTRL), false, false));
-    assert!(is_popup_activation_key(&key(Key::Text(" ".into()), Mods::NONE), false, false));
-    assert!(!is_popup_activation_key(&key(Key::Text(" ".into()), Mods::NONE), false, true));
-    assert!(!is_popup_activation_key(&key(Key::Escape, Mods::NONE), false, false));
-    assert!(!is_popup_activation_key(&key(Key::Tab, Mods::NONE), false, false));
-    assert!(!is_popup_activation_key(&key(Key::Down, Mods::NONE), false, false));
-    assert!(!is_popup_activation_key(&key(Key::Text("a".into()), Mods::NONE), false, false));
+    assert!(is_popup_activation_key(
+        &key(Key::Enter, Mods::NONE),
+        false,
+        false
+    ));
+    assert!(is_popup_activation_key(
+        &key(Key::Enter, Mods::NONE),
+        false,
+        true
+    ));
+    assert!(!is_popup_activation_key(
+        &key(Key::Enter, Mods::NONE),
+        true,
+        false
+    ));
+    assert!(!is_popup_activation_key(
+        &key(Key::Enter, Mods::CTRL),
+        false,
+        false
+    ));
+    assert!(is_popup_activation_key(
+        &key(Key::Text(" ".into()), Mods::NONE),
+        false,
+        false
+    ));
+    assert!(!is_popup_activation_key(
+        &key(Key::Text(" ".into()), Mods::NONE),
+        false,
+        true
+    ));
+    assert!(!is_popup_activation_key(
+        &key(Key::Escape, Mods::NONE),
+        false,
+        false
+    ));
+    assert!(!is_popup_activation_key(
+        &key(Key::Tab, Mods::NONE),
+        false,
+        false
+    ));
+    assert!(!is_popup_activation_key(
+        &key(Key::Down, Mods::NONE),
+        false,
+        false
+    ));
+    assert!(!is_popup_activation_key(
+        &key(Key::Text("a".into()), Mods::NONE),
+        false,
+        false
+    ));
 
     // Gestures older than 1.5s do not authorize a popup.
     let (mut state, commands, events) = state_with_active_view(ViewId::new(3), true);

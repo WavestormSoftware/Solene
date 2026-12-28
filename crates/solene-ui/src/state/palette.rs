@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 //! Command palette state: filter the shared action list and run the chosen action.
 
 use super::*;

@@ -1,12 +1,11 @@
 //! Downloads page and state. Owned by the phase 3 downloads/prompts builder.
 
-#![allow(unused_imports)]
 use super::*;
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use solene_core::{DownloadPathId, TabState};
-use solene_engine::{DownloadAction, DownloadChange, DownloadEntry, DownloadStatus, EngineCommand};
+use solene_engine::{DownloadAction, DownloadChange, DownloadEntry, EngineCommand};
 
 #[derive(Default)]
 pub(crate) struct DownloadsState {
@@ -319,9 +318,8 @@ pub(crate) fn assess_download_open_risk(path: &Path) -> DownloadRiskAssessment {
             } else if std::str::from_utf8(&header)
                 .is_ok_and(|text| text.contains("[Desktop Entry]"))
             {
-                reasons.push(
-                    "File contents contain a [Desktop Entry] launcher section.".to_string(),
-                );
+                reasons
+                    .push("File contents contain a [Desktop Entry] launcher section.".to_string());
             }
         }
     }
@@ -341,7 +339,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use rune::{Env, Runtime};
-    use solene_core::{LoadState, RequestId, ViewId};
+
     use solene_engine::{
         DownloadChange, DownloadEntry, DownloadStatus, Engine, EngineCapabilities, EngineCommand,
         EngineError, EngineEvent, WakeCallback,
@@ -665,7 +663,12 @@ mod tests {
         let bidi = dir.join("report_\u{202E}fdp.sh");
         let bidi_risk = assess_download_open_risk(&bidi);
         assert!(bidi_risk.high_risk);
-        assert!(bidi_risk.reasons.iter().any(|r| r.contains("bidirectional")));
+        assert!(
+            bidi_risk
+                .reasons
+                .iter()
+                .any(|r| r.contains("bidirectional"))
+        );
         assert!(!bidi_risk.display_name.contains('\u{202E}'));
 
         let plain = dir.join("notes.txt");

@@ -1,7 +1,5 @@
-#![allow(unused_imports)]
 use super::events::*;
 use super::ffi::*;
-use super::*;
 use super::*;
 use crate::FrameData;
 use std::mem::{offset_of, size_of};

@@ -1,5 +1,4 @@
 //! Bridge event decoding, callback containment and CPU frame buffer pooling.
-#![allow(dead_code)]
 use super::ffi::*;
 use crate::{
     AuthenticationRequest, AutocompleteEntry, AutocompleteSource, ContextMenuKind,

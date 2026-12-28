@@ -1,17 +1,12 @@
 //! WebExtensions state: installed extensions, toolbar actions, prompts,
 //! popup/sidebar views, window reports and shortcut dispatch.
 
-#![allow(unused_imports)]
-
 use super::*;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 use solene_core::{RequestId, TabId, ViewId};
-use solene_engine::{
-    EngineCommand, EngineEvent, KeyEventType, KeyInput, MouseButton, MouseButtons, MouseEventType,
-    MouseInput, PointerType, ScrollGesturePhase, WheelPrecision,
-};
+use solene_engine::{EngineCommand, MouseButtons};
 
 pub(crate) const EXTENSIONS_URL: &str = "solene://extensions";
 pub(crate) const EXTENSION_INSTALL_PATH_KEY: &str = "extensions-install-path";
@@ -174,8 +169,6 @@ pub(crate) struct ExtensionNotice {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct ParsedExtensionsState {
     pub(crate) allow_unsigned: bool,
-    #[allow(dead_code)]
-    pub(crate) active_view: Option<ViewId>,
     pub(crate) installed: Vec<ExtensionInfo>,
     pub(crate) toolbar: Vec<ExtensionToolbarItem>,
     pub(crate) shortcuts: Vec<ExtensionShortcut>,
@@ -234,8 +227,6 @@ pub(crate) struct ExtensionsUi {
     /// seeing only the commands their feature expects.
     pub(crate) started: bool,
     pub(crate) allow_unsigned: bool,
-    #[allow(dead_code)]
-    pub(crate) active_view: Option<ViewId>,
     pub(crate) installed: Vec<ExtensionInfo>,
     pub(crate) toolbar: Vec<ExtensionToolbarItem>,
     pub(crate) shortcuts: Vec<ExtensionShortcut>,
@@ -626,7 +617,6 @@ pub(crate) fn parse_extensions_state_json(json: &str) -> Option<ParsedExtensions
         return None;
     }
     let allow_unsigned = value_bool(&root, "allow_unsigned", false);
-    let active_view = value_view_id(root.get("active_view"));
     let installed = root
         .get("extensions")
         .and_then(Value::as_array)
@@ -693,7 +683,6 @@ pub(crate) fn parse_extensions_state_json(json: &str) -> Option<ParsedExtensions
         .and_then(parse_popup);
     Some(ParsedExtensionsState {
         allow_unsigned,
-        active_view,
         installed,
         toolbar,
         shortcuts,
@@ -1073,7 +1062,6 @@ impl State {
         self.extensions = ExtensionsUi {
             started: previous.started,
             allow_unsigned: parsed.allow_unsigned,
-            active_view: parsed.active_view,
             installed: parsed.installed,
             toolbar: parsed.toolbar,
             shortcuts: parsed.shortcuts,
@@ -1940,7 +1928,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use solene_core::{ConfigStore, FrameId, LoadState, RequestId};
+    use solene_core::{FrameId, LoadState};
     use solene_engine::{
         CpuFrame, Engine, EngineCapabilities, EngineEvent, FrameData, PixelFormat, WakeCallback,
     };
@@ -2093,7 +2081,6 @@ mod tests {
     fn state_json_parses_all_fields_and_tolerates_missing_ones() {
         let parsed = parse_extensions_state_json(&sample_aux_json(true, true)).expect("parse");
         assert!(parsed.allow_unsigned);
-        assert_eq!(parsed.active_view, Some(ViewId::new(4)));
         assert_eq!(parsed.installed.len(), 2);
         assert_eq!(parsed.installed[0].id, "ext@example");
         assert_eq!(parsed.installed[0].name, "Sample Extension");

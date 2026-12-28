@@ -1,12 +1,11 @@
 //! Page context menu overlay. Owned by the find/zoom/menus builder.
 
-#![allow(unused_imports)]
 use rune::{Color, Cx, El, Tx, col, el, row};
 
 use solene_core::{SidebarSide, ViewId};
 use solene_engine::{ContextMenuAction, ContextMenuKind, ContextMenuRequested};
 
-use crate::state::{State, TOOLBAR_HEIGHT, engine_search, search_url};
+use crate::state::{State, TOOLBAR_HEIGHT, engine_search};
 use crate::theme::ThemeTokens;
 use crate::view::widgets::{focus_border, ui_text};
 

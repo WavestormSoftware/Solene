@@ -1,22 +1,15 @@
 //! Extensions manager page (`solene://extensions`), install/permission modals
 //! and the dismissible extension notice.
 
-#![allow(unused_imports)]
-
-use rune::{
-    Align, Color, Cx, El, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row, text, text_input,
-};
+use rune::{Color, Cx, El, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row, text, text_input};
 use solene_core::{Density, TabState};
 
-use crate::icons::{INFO, PIN, PIN_OFF, PUZZLE, REFRESH_CW, SETTINGS, SHIELD, TRIANGLE_ALERT, X};
+use crate::icons::{INFO, PUZZLE, SHIELD, TRIANGLE_ALERT};
 use crate::state::{
-    EXTENSION_INSTALL_PATH_KEY, ExtensionActionInfo, ExtensionInfo, ExtensionPermissionGroup,
-    ExtensionToolbarItem, State,
+    EXTENSION_INSTALL_PATH_KEY, ExtensionActionInfo, ExtensionInfo, ExtensionPermissionGroup, State,
 };
 use crate::theme::ThemeTokens;
-use crate::view::widgets::{
-    focus_border, input_font, primary_button, radius_for, ui_font, ui_label, ui_text,
-};
+use crate::view::widgets::{focus_border, input_font, radius_for, ui_font, ui_label, ui_text};
 
 fn page_padding(density: Density, spacing: f32) -> f32 {
     (match density {

@@ -1,5 +1,4 @@
 //! Translation of engine commands into bridge C ABI calls.
-#![allow(dead_code)]
 use super::ffi::*;
 use crate::{
     ContextMenuAction, DownloadAction, EngineCommand, EngineError, PermissionOutcome,

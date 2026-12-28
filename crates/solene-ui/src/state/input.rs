@@ -1,4 +1,3 @@
-#![allow(unused_imports)]
 //! Page, keyboard, pointer, IME, focus and visibility input routing.
 
 use super::*;
@@ -453,10 +452,7 @@ impl State {
             return true;
         }
         let repeat = tx.key_repeat();
-        let ime_enabled = self
-            .view_ime
-            .get(&view_id)
-            .is_some_and(|ime| ime.enabled);
+        let ime_enabled = self.view_ime.get(&view_id).is_some_and(|ime| ime.enabled);
         if is_popup_activation_key(ev, repeat, ime_enabled) {
             self.mark_user_action();
         }

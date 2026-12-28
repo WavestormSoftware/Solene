@@ -1,4 +1,3 @@
-#![allow(unused_imports)]
 //! Viewport, native surfaces, frame delivery and GPU/CPU presentation.
 
 use super::*;

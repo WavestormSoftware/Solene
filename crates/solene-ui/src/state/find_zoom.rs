@@ -1,10 +1,8 @@
 //! Find in page, per-site zoom, context menus, search suggestions and private windows.
 //! Owned by the phase 3 find/zoom/menus/windows builder.
 
-#![allow(unused_imports)]
 use super::*;
 
-use std::path::Path;
 use std::process::Command;
 
 use rune::TextEdit;

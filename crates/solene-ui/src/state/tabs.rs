@@ -1,4 +1,3 @@
-#![allow(unused_imports)]
 //! Tab, navigation, sidebar and menu actions.
 
 use super::*;
@@ -467,11 +466,6 @@ impl State {
                 tx.focus(trigger, true);
             }
         }
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn toggle_site_menu(&mut self, tx: &mut Tx) {
-        self.toggle_menu(MenuKind::SiteControls, Some(tx));
     }
 }
 

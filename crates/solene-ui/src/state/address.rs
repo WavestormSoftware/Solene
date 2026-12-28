@@ -1,4 +1,3 @@
-#![allow(unused_imports)]
 //! Address bar, URL/search normalization and suggestions.
 
 use super::*;

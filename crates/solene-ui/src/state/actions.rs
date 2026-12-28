@@ -1,8 +1,7 @@
-#![allow(unused_imports)]
 //! Named actions, key chords and keyboard dispatch.
 
 use super::*;
-use solene_core::actions::{ACTIONS, action_label, default_chords};
+use solene_core::actions::ACTIONS;
 
 pub(crate) fn format_chord(chord: &str) -> String {
     chord

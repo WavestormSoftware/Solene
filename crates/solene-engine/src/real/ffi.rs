@@ -1,5 +1,4 @@
 //! C ABI types, constants and small conversion helpers for the bridge.
-#![allow(dead_code)]
 use crate::{
     CursorShape, DialogKind, EngineError, InputMode, MouseButton, MouseEventType, PixelFormat,
     PointerType, ScrollGesturePhase, WheelPrecision,

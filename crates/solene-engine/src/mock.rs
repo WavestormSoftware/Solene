@@ -125,8 +125,6 @@ struct MockView {
     url: String,
     viewport: ViewportSize,
     private: bool,
-    #[allow(dead_code)]
-    opener: Option<ViewId>,
     history: Vec<String>,
     history_index: usize,
     zoom: f64,
@@ -558,7 +556,6 @@ fn dispatch(state: &mut MockState, command: EngineCommand) {
                 url: url.clone(),
                 viewport: options.viewport,
                 private: options.private,
-                opener: options.opener,
                 history: vec![url.clone()],
                 history_index: 0,
                 zoom: 1.0,
