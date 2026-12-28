@@ -271,7 +271,13 @@ pub(crate) fn run_action(
             state.open_extensions_install();
             true
         }
-        "palette.open" | "window.new" => {
+        "palette.open" => {
+            let _ = ev;
+            state.palette_open();
+            state.apply_pending_focus(tx);
+            true
+        }
+        "window.new" => {
             let _ = ev;
             false
         }
@@ -307,6 +313,23 @@ pub(crate) fn on_app_key(state: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool 
             }
             _ => return false,
         }
+    }
+    if state.palette.open {
+        if state.focused_key.as_deref() == Some("palette-input") {
+            // The palette text input handles typing, arrows, Enter and Escape.
+            return false;
+        }
+        match ev.key {
+            Key::Escape => {
+                state.palette_close();
+                state.apply_pending_focus(tx);
+                return true;
+            }
+            Key::Down => return state.palette_move(1),
+            Key::Up => return state.palette_move(-1),
+            _ => {}
+        }
+        return false;
     }
     if let Key::Escape = ev.key {
         if state.menu.is_some() {

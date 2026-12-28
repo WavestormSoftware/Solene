@@ -825,10 +825,11 @@ palette/horizontal-tab additions in Part D).
   normalization) while browser shortcuts win. Verified live with Bitwarden
   (`Alt+Shift+U` opened its side panel).
 - **Private windows and extensions:** `--private` copies the main profile's
-  extension metadata/storage/Settings into the 0700 ephemeral profile and
-  symlinks the read-only installed packages so Ladybird's ID-to-package-path
-  binding stays valid; nothing is written to the main profile and cleanup
-  removes all temp dirs on graceful quit. Extensions are loaded but do not run
+  extension metadata/storage/Settings and installed packages into the 0700
+  ephemeral profile, rewriting ExtensionUUIDs.json source-profile package paths
+  to the ephemeral copy so Ladybird's ID-to-package-path binding stays valid;
+  nothing is written to the main profile and cleanup removes all temp dirs on
+  graceful quit. Extensions are loaded but do not run
   in private views by default (`privateBrowsingAllowed=false` hides toolbar/
   shortcuts). After enabling the manager's “Allow in private windows” toggle
   for uBlock Origin, the private window showed its toolbar button and blocked
@@ -907,7 +908,161 @@ window probe, and an optional-permission probe.
 - Options pages open in a new tab each time (no dedupe/show-existing focus).
 - Private windows use a copied ephemeral profile; toggling private allowed
   inside a private window changes only that ephemeral copy (main profile toggle
-  persists for future private windows). README/Status notes the copy/symlink.
+  persists for future private windows). README/Status notes the ephemeral copy.
 - Test-fixture paths under `/tmp` and AMO downloads are not committed;
   re-download/build for repeated test runs.
 
+### Part D: phase 5 customization
+
+State: implemented and verified live on `phase-3-5` (palette/horizontal tab
+files and Part D docs committed as Part D; Settings/theme foundation from
+D-Config was already in the Part C commit alongside its side-by-side work).
+
+#### What works
+
+- **Config editing (`~/.config/solene/solene.toml`):** `ConfigStore::save_config`
+  writes atomically and keeps in-memory store metadata in sync; strict config
+  parse reports line-numbered errors and keeps the last good config on reload.
+  `update_config_text` updates known keys in place while preserving full-line
+  and trailing comments, ordering, blank lines and multi-line arrays; missing
+  sections/keys are appended; `[keys]` bindings add/update/remove cleanly;
+  strings/arrays/enums/bools/ints round-trip through TOML. Settings edits save
+  live through this path.
+- **Full Settings page (`solene://settings`):** scrollable native Rune page in
+  all three themes with Appearance (mode, built-in/custom themes + refresh,
+  density, five accent palettes with swatches), Layout (Classic/Wide presets,
+  vertical/horizontal tabs, sidebar side/width 160–360, collapsed/frameless/
+  page-card switches), Toolbar (left/right reorder, remove, add without
+  duplicates, address bar centered/fill and host/full), Search (11 engines,
+  bangs, opt-in suggestions off by default with privacy note), Shortcuts
+  (action list, effective bindings from config+defaults, chord validation,
+  conflict editor naming the conflicting action with Replace/Cancel, per-action
+  reset, reset all), and About (config/themes path, version/engine, reload).
+  Every control has role/key/label and focus styling; filtered a11y audit over
+  settings controls is clean in all themes.
+- **Theme folder (`<config dir>/themes/*.toml`):** data-only TOML files parsed
+  with line-numbered errors, supporting `base`, boolean flags (`dark`,
+  `square`, `uppercase_mono`, `grid_lines`), `spacing` 0.8–1.4, `[colors]`
+  (28 theme color fields), `[radii]` (window/card/tab/address/button) and
+  `[fonts]` (`sans`/`mono`). Selected custom themes overlay built-in tokens
+  with configured accent; mtime changes live-reload on the 0.5 s config poll;
+  a bad file shows a banner + inline Settings error with file/line while keeping
+  the last good theme; fixing the file clears the error. Built-ins and
+  Wavestorm preserve exact existing colors/radii/fonts. Accent choices sunset,
+  ocean, forest, amethyst, mono keep accent-text contrast >= 4.5.
+- **Toolbar editing and shortcut dispatch:** toolbar layout comes from
+  `config.toolbar` and updates live; Settings reorders/removes/adds and writes
+  the config file. Keyboard dispatch uses config overrides + shared action
+  defaults; conflict replacement unbinds the other action and writes the
+  override. Browser chords are reserved with the extension registry whenever
+  config keys change; extension chords dispatch after browser actions.
+- **Command palette:** `Ctrl+Shift+P` opens a modal searchable palette over
+  the shared action list (filters id/label, Up/Down wraps, Enter runs, Esc/scrim
+  closes and restores focus, 38 actions excluding palette loop/dismiss and
+  unimplemented single-window `window.new`); scene `palette` plus live run of
+  “new tab” verified.
+- **Horizontal tabs & sidebar sides:** horizontal layout renders a scrollable
+  tab strip under the toolbar (pinned tabs, badges, pin/close on hover/active,
+  new-tab button) and hides the vertical sidebar; vertical layout keeps the
+  existing left/right sidebar and resizes page viewport. Scenes
+  `horizontal-tabs` and `layout-wide` cover both; live Wide preset screenshot
+  verified Wavestorm square corners and fill address bar.
+- **Theme/config error banners:** `config-banner` and `theme-banner` appear at
+  the top of chrome with line-numbered File errors and keep the last good
+  view; Settings also shows inline errors.
+
+#### Live gate verification (Phase 5)
+
+Using an isolated config `/tmp/opencode/p5-config/solene.toml` with comments and
+custom theme `themes/aurora.toml` (spacing 1.1, custom colours/radii/font):
+- **Reachable from Settings alone + survive restart:** Settings → Classic
+  preset wrote vertical/left/neutral/centered values, tree showed `sidebar` and
+  no `tab-bar`; quit/relaunch same config/data still showed vertical sidebar and
+  Settings page. Settings → Wide preset wrote horizontal/right/320/fill/
+  wavestorm; tree showed `tab-bar` and no `sidebar`; quit/relaunch still showed
+  horizontal tab strip, Wavestorm, and Settings page. Comments (top file,
+  inline `# keep mode comment`, `# keep bangs comment`) survived edits.
+- **Bad config value:** editing `tabs = "diagonal"` live produced
+  `config-banner` “Settings error — line 3: invalid layout.tabs value
+  `diagonal`; expected one of: `vertical`, `horizontal`. Keeping the last good
+  settings.” while horizontal `tab-bar` stayed active; fixing the file removed
+  the banner. (Unknown top-level sections are treated as invalid config with a
+  line error and keep the last good config; Settings refuses to overwrite an
+  invalid on-disk file.)
+- **Theme folder live reload:** selecting `aurora` saved `theme = "aurora"`
+  and rendered warm background/green accent/spacing 1.10; editing the theme file
+  to purple accent live-reloaded accent_soft pixels to `(233,221,251)` without
+  restart; writing invalid `accent = "#12"` showed banner/inline “line 6:
+  theme color `colors.accent` must be #rrggbb or #rrggbbaa, got `#12`” while
+  keeping the last good theme; restoring removed the error.
+- **Other Settings controls:** accent ocean and density compact saved live;
+  removing Back from left toolbar changed config and add-back restored it;
+  shortcut conflict on `ctrl+w` showed “Ctrl+W is already bound to Close tab.
+  Choose Replace…” with config unchanged on Cancel and `"ctrl+w" = "tab.new"`
+  plus Close tab unbound on Replace; Reset all restored defaults; sidebar right
+  produced sidebar bounds x=1080 (right side) and saved
+  `sidebar_side = "right"`.
+- **Command palette:** `Ctrl+Shift+P` opened 38-action palette; typing “new tab”
+  and Enter created a New Tab tab and closed/restored focus.
+
+#### Tests and checks (Parts C + D)
+
+- `cargo xtask check` — passes (fmt, clippy `-D warnings` mock workspace,
+  workspace tests, boundary/forbidden-name/notice checks).
+- UI: **179 passed**; Core: **41 passed**; workspace engine: **17 passed**;
+  `cargo test -p solene-engine --features real` passed (layout assertions for
+  API v6); `cargo clippy -p solene-engine --features real --all-targets --
+  -D warnings` passed (fixed two stale doc-comment clippy warnings and one
+  real-smoke clippy issue). Bridge-smoke passed; real-smoke smoke and
+  `--normal` passed; `real-smoke --private-history` passed; extension-smoke
+  install/manage/restart/popup/sidebar probes passed; ASan `bridge-smoke`
+  (`ASAN_OPTIONS=detect_leaks=0`, clang++ 23 `-fsanitize=address`, built in
+  `target/asan-bridge`) passed with no AddressSanitizer errors.
+- Live real-window checks (Wayland/X11, AMD RX 7900 XTX) covered uBlock,
+  Bitwarden, Dark Reader, working MV3, refused MV3, permission probe, private
+  windows, layout/theme/config gates. GPU diagnostics on this environment
+  reported `VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT` on first
+  import; automatic CPU fallback now recovers and renders pages/popups
+  (verified live; regression test added). Diagnostics still shows last import
+  error and Retry GPU.
+- **Screenshots:** 36 new scene images (12 scenes × 3 themes) plus 3 settings
+  small-window (720×480) images in `target/ui-check/`, plus live captures in
+  `/tmp/opencode/` for uBlock news/popup, Bitwarden popup/sidebar, Dark Reader
+  popup, install/permission prompts, private window, custom theme and Wide
+  layout.
+
+#### Known problems / limitations (Phase 5 / overall, ordered by daily impact)
+
+1. **MV3 service-worker-only extensions are refused** by the engine; many
+   Chrome extensions cannot install. Firefox MV2/MV3 builds are more likely to
+   work. Shown clearly in install refusal notice and manager limits.
+2. **Preliminary extension support / icon gaps:** some installed extensions
+   may misbehave; toolbar icons are not rendered from extension RGBA (badge/
+   title shown instead); extension context menus/native messaging not wired.
+3. **Single window only:** extension `windows.create` opens tabs in the one
+   window, `windows.update` bounds ignored, `windows.remove` refused; session
+   persistence stores one window; multi-window deferred.
+4. **Custom theme dark flag:** tokens render dark when `dark = true`, but Rune's
+   requested window color scheme follows `appearance.mode`/Wavestorm only;
+   titlebar/widget tint can stay light until the scheme helper is extended.
+5. **Unknown config keys/sections** are rejected by the strict parser (line
+   error and last-good config retained) rather than passed through; the
+   comment-preserving writer itself can keep unknown entries only when editing
+   a valid parsed config.
+6. **AMO “Add to Solene” not implemented** (Mozilla terms/trademarks and no AMO
+   integration); file install only. No Chrome Web Store compatibility claim.
+7. **Private windows copy extension packages/metadata/storage into the ephemeral
+   profile** and rewrite package path bindings for that copy; if the main
+   profile removes/changes an extension while a private window is open, that
+   window keeps its own copy. Copying large extensions (e.g. Bitwarden) adds a
+   small startup delay to private windows. Private profile cleanup on SIGKILL
+   still relies on OS temp cleanup (graceful quit removes dirs, verified).
+8. **GPU import on this environment can fail with a Vulkan format-modifier
+   error**; automatic CPU fallback works (fixed error-clear bug) and Retry GPU
+   re-enables attempts, but GPU presentation was not re-verified on this run
+   after the Vulkan error appeared (Part B earlier verified GPU presentation).
+9. **Command palette** omits `window.new` (unimplemented) and does not list
+   extension commands; it uses browser actions only. Mouse click on popup
+   content was less reliable under the inspector than keyboard activation.
+10. **Placeholder/header chrome:** popup/sidebar add a 32 px app header for
+    close/title, slightly reducing popup content height.

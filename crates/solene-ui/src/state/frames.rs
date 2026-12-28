@@ -71,7 +71,8 @@ impl PlaneRecycler for EnginePlaneRecycler {
 
 pub(crate) fn initial_viewport_for_config(config: &Config) -> ViewportSize {
     let chrome_visible = !config.layout.frameless;
-    let sidebar_w = if !chrome_visible {
+    let horizontal_tabs = config.layout.tabs == solene_core::TabsLayout::Horizontal;
+    let sidebar_w = if !chrome_visible || horizontal_tabs {
         0.0
     } else if config.layout.collapsed {
         SIDEBAR_COLLAPSED
@@ -79,11 +80,16 @@ pub(crate) fn initial_viewport_for_config(config: &Config) -> ViewportSize {
         clamp_sidebar_width(config.layout.sidebar_width as f32)
     };
     let toolbar_h = if chrome_visible { TOOLBAR_HEIGHT } else { 0.0 };
+    let tab_bar_h = if chrome_visible && horizontal_tabs {
+        36.0
+    } else {
+        0.0
+    };
     let card_inset = if config.layout.page_card { 2.0 } else { 0.0 };
     let width = (DEFAULT_WINDOW_WIDTH - sidebar_w - card_inset)
         .max(1.0)
         .round() as u32;
-    let height = (DEFAULT_WINDOW_HEIGHT - toolbar_h - card_inset)
+    let height = (DEFAULT_WINDOW_HEIGHT - toolbar_h - tab_bar_h - card_inset)
         .max(1.0)
         .round() as u32;
     ViewportSize::new(width, height, 1.0)

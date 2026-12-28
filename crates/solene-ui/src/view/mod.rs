@@ -11,14 +11,16 @@ mod find;
 mod history;
 mod menus;
 mod page;
+mod palette;
 mod prompts;
 mod settings;
 mod sidebar;
+mod tab_bar;
 mod toolbar;
 mod widgets;
 
-use rune::{Color, Cx, El, PointerEvent, Tx, col, icon, row, text};
-use solene_core::SidebarSide;
+use rune::{Color, Cx, El, PointerEvent, Tx, col, el, icon, row, text};
+use solene_core::{SidebarSide, TabsLayout};
 
 use crate::icons::TRIANGLE_ALERT;
 use crate::state::State;
@@ -51,6 +53,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         if let Some(error) = &s.config_error {
             root = root.child(config_banner(&t, error));
         }
+        if let Some(error) = &s.theme_error {
+            root = root.child(theme_banner(&t, error));
+        }
         root = root.child(main_content(s, &t, cx));
         if s.suggestions_open {
             root = root.child(toolbar::suggestions_panel(s, &t, cx, win_w));
@@ -77,6 +82,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(notice) = extensions::notice(s, &t, win_w) {
         root = root.child(notice);
     }
+    if let Some(overlay) = palette::overlay(s, &t, cx) {
+        root = root.child(overlay);
+    }
     if let Some(notice) = prompts::notices(s, &t, cx) {
         root = root.child(notice);
     }
@@ -95,8 +103,17 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
 }
 
 fn main_content(s: &State, t: &ThemeTokens, cx: &mut Cx<State>) -> El {
-    let sidebar_el = sidebar::sidebar(s, t, cx);
     let page_el = page::page_area(s, t, cx);
+    if s.config.layout.tabs == TabsLayout::Horizontal {
+        return col()
+            .key("main-content")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(tab_bar::tab_bar(s, t, cx))
+            .child(el().w_full().grow(1.0).min_h(0.0).child(page_el));
+    }
+    let sidebar_el = sidebar::sidebar(s, t, cx);
     match s.config.layout.sidebar_side {
         SidebarSide::Left => row()
             .key("main-content")
@@ -119,6 +136,31 @@ fn config_banner(t: &ThemeTokens, error: &solene_core::ConfigError) -> El {
     let message = format!("Settings error — {error}. Keeping the last good settings.");
     row()
         .key("config-banner")
+        .role("alert")
+        .label(message.clone())
+        .w_full()
+        .h(30.0)
+        .fill(t.page_card_bg)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.danger)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .child(icon(&TRIANGLE_ALERT, 14.0).color(t.danger).a11y_hidden())
+        .child(
+            text(message)
+                .font(ui_font(t, 12.0, 500.0))
+                .color(t.danger)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate()
+                .a11y_hidden(),
+        )
+}
+
+fn theme_banner(t: &ThemeTokens, error: &str) -> El {
+    let message = format!("Theme error — {error}. Keeping the last good theme.");
+    row()
+        .key("theme-banner")
         .role("alert")
         .label(message.clone())
         .w_full()

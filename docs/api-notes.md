@@ -766,3 +766,66 @@ Ladybird `839165a3e293f736395ac4268ce3c5ea1f489e99`, SDK headers under
   favicons use `HistoryStore::create()` transient storage in that mode
   (`bridge/src/history.cpp:25-31`).
 
+### Part D notes: phase 5 customization (28 Dec 2026)
+
+- Config path and file format: `solene_core::default_config_path()` resolves
+  `$XDG_CONFIG_HOME/solene/solene.toml` or `~/.config/solene/solene.toml`
+  (`config.rs:251-268`); tests pass an explicit `ConfigStore` path. `Config`
+  fields are `layout` (tabs vertical/horizontal, sidebar_side left/right,
+  sidebar_width 160-360, collapsed, frameless, page_card), `toolbar` (left,
+  right, address_bar centered/fill, address_shows host/full), `appearance`
+  (mode system/light/dark, theme, density compact/normal/roomy, accent),
+  `search` (default engine, bangs, suggestions off by default) and `keys`
+  (`BTreeMap<chord, action>`). `ConfigStore::save_config` writes atomically via
+  `storage::write_atomic` and updates last contents/mtime/error; it refuses to
+  overwrite an on-disk file that no longer parses, preserving it and returning
+  a line-numbered `ConfigError`.
+- Comment-preserving edits (`solene-core/src/settings_edit.rs`): line-based
+  updater rewrites only known keys in place, keeps full-line/trailing comments,
+  unknown keys/sections and ordering, handles multi-line arrays, appends
+  missing known keys/sections and only adds/removes `[keys]` bindings. The
+  Settings page saves the same `solene.toml` on every change through this
+  function so manual edits and Settings edits share one source of truth.
+- Theme files: `ConfigStore::themes_dir()` is `<config dir>/themes`; single
+  TOML files are parsed by `solene_core::parse_theme_file` as data only:
+  optional `base = "neutral" | "dark" | "wavestorm"`, top-level booleans
+  (`dark`, `square`, `uppercase_mono`, `grid_lines`), optional `spacing` scale
+  0.8..=1.4, `[colors]` matching `ThemeTokens` fields as `#rrggbb`/`#rrggbbaa`,
+  `[radii]` `radius_window/card/tab/address/button`, and `[fonts]` `sans`/`mono`.
+  Unknown fields are rejected with a line-numbered error. `State::tokens()`
+  resolves built-ins + configured accent first, then overlays the theme file
+  over the base tokens; a bad file records `State.theme_error` with file/line
+  and keeps the last good tokens/fallback. File mtime changes are re-read on the
+  config poll; Settings has a themes refresh action.
+- Built-in accents: `sunset` (default), `ocean`, `forest`, `amethyst`, `mono`
+  applied to neutral light/dark and Wavestorm; all accent/accent_text pairs
+  keep >= 4.5 contrast (unit-tested). `ThemeTokens` owns `String` name/fonts
+  and `spacing` (default 1.0) while preserving existing built-in colours,
+  radii and fonts exactly.
+- Settings UI (`solene://settings`, `state/settings.rs`, `view/settings.rs`):
+  full scrollable Rune page with sections Appearance (mode, built-in/custom
+  themes + refresh, density, accent swatches), Layout (presets Classic vs Wide
+  horizontal/right sidebar/Wavestorm, tabs, sidebar side/width, switches),
+  Toolbar (left/right reorder/add/remove, address bar layout/shows), Search
+  (engine chooser, bangs, suggestions privacy note), Shortcuts (shared
+  `solene_core::actions::ACTIONS` list, effective bindings from config+defaults,
+  chord validation, conflict prompt with Replace/Cancel, per-action and all
+  reset), and About (paths, engine info, reload). `effective_binding_map` /
+  `effective_bindings` keep keyboard dispatch and the editor using the same
+  rules (config overrides defaults; explicit empty disables an action).
+  Preset keys for automation: `settings-preset-classic`,
+  `settings-preset-wide`.
+- Keyboard dispatch: `action_for_key` reads `config.keys` then the shared
+  default chords; extension chords are dispatched after browser actions for
+  browser shortcuts reserved via `ExtensionReserveShortcuts`. The command
+  palette uses the same action list (`palette.open` default `ctrl+shift+p`);
+  Rune `text_input` supplies filtering/IME and `.on_input_key` handles
+  Up/Down/Enter/Escape, while the global `on_app_key` guard keeps modal state
+  first. Overlays use Rune `.modal_tx(false, ...)` plus a hit-blocking scrim;
+  `El::anchored(key, Side::Bottom, Align::End, 6.0)` anchors menus/popups.
+  Horizontal tab strips use `row().scroll_x()` for overflow.
+- Custom theme colour-scheme caveat: `ThemeTokens.dark` reflects `dark = true`
+  for rendering, but `desired_color_scheme(config)` still requests Rune's window
+  color scheme from `appearance.mode` (and Wavestorm -> Dark); native
+  titlebar/widget tint may therefore follow the mode until that signature is
+  extended.

@@ -7,6 +7,11 @@ pub(crate) type SceneEntry = (&'static str, fn(&mut State));
 
 pub(crate) static SCENES: &[SceneEntry] = &[
     ("wavestorm", scene_wavestorm),
+    ("horizontal-tabs", scene_horizontal_tabs),
+    ("layout-wide", scene_layout_wide),
+    ("palette", scene_palette),
+    ("settings", scene_settings),
+    ("theme-error", scene_theme_error),
     ("sidebar-collapsed", scene_sidebar_collapsed),
     ("sidebar-right", scene_sidebar_right),
     ("sidebar-narrow", scene_sidebar_narrow),
@@ -511,6 +516,41 @@ pub(crate) fn scene_extensions_sidebar(state: &mut State) {
     );
     let _ = scene_set_view(state, ViewId::new(11));
     apply_sample_extensions_state(state, false, true);
+}
+
+pub(crate) fn scene_horizontal_tabs(state: &mut State) {
+    scene_tabs_many(state);
+    state.config.layout.tabs = solene_core::TabsLayout::Horizontal;
+}
+
+pub(crate) fn scene_layout_wide(state: &mut State) {
+    scene_tabs_many(state);
+    state.config.layout.tabs = solene_core::TabsLayout::Horizontal;
+    state.config.layout.sidebar_side = SidebarSide::Right;
+    state.config.layout.sidebar_width = 320;
+    state.config.toolbar.address_bar = solene_core::AddressBarLayout::Fill;
+    state.config.appearance.theme = "wavestorm".to_string();
+}
+
+pub(crate) fn scene_palette(state: &mut State) {
+    scene_tabs_one(state);
+    let _ = state.palette_open();
+}
+
+pub(crate) fn scene_settings(state: &mut State) {
+    scene_single_page(state, "Settings", "solene://settings", LoadState::Loaded);
+}
+
+pub(crate) fn scene_theme_error(state: &mut State) {
+    scene_tabs_one(state);
+    let themes = state.config_store.themes_dir();
+    let _ = std::fs::create_dir_all(&themes);
+    let _ = std::fs::write(
+        themes.join("aurora.toml"),
+        "base = \"neutral\"\n[colors]\nbackground = \"#12\"\n",
+    );
+    state.config.appearance.theme = "aurora".to_string();
+    let _ = state.refresh_theme();
 }
 
 fn scene_set_view(state: &mut State, view_id: ViewId) -> solene_core::TabId {
