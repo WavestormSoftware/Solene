@@ -33,7 +33,8 @@ pub(crate) const SIDEBAR_DEFAULT: f32 = 200.0;
 pub(crate) const SIDEBAR_COLLAPSED: f32 = 44.0;
 /// Let go of the grip below this and only the icons stay.
 const SIDEBAR_FOLD: f32 = 110.0;
-const CONFIG_POLL_INTERVAL: f64 = 0.5;
+/// How soon an edit of the settings file shows.
+const CONFIG_POLL_INTERVAL: f64 = 1.0;
 const DRAIN_BATCH_LIMIT: usize = 512;
 const DRAIN_EVENT_BUDGET: usize = 1024;
 mod actions;
@@ -1193,7 +1194,10 @@ impl State {
             self.next_config_check = t + CONFIG_POLL_INTERVAL;
             let result = self.config_store.reload_if_changed();
             changed |= self.apply_config_reload(result);
-            tx.wake_after(Duration::from_secs_f64(CONFIG_POLL_INTERVAL));
+            // A hidden window looks again when it comes back.
+            if self.window_visible {
+                tx.wake_after(Duration::from_secs_f64(CONFIG_POLL_INTERVAL));
+            }
         }
         if let Some(full) = self.window_fullscreen_wanted.take() {
             tx.set_full_screen(self.window_full_for_page(full));
