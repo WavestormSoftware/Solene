@@ -6,6 +6,7 @@
 
 pub mod adblock;
 pub mod desktop;
+pub mod filenames;
 pub mod omnibox;
 pub mod sun;
 pub mod tabs;
