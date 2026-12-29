@@ -31,6 +31,7 @@ pub(super) fn event(s: &mut State, event: &EngineEvent) -> bool {
             s.menu = None;
             s.close_suggestions();
             s.parts.tools.menu = Some(request.clone());
+            s.parts.tools.menu_group = None;
             s.parts.tools.moved = true;
             true
         }
@@ -502,27 +503,36 @@ pub(super) fn overlay(s: &State, t: &ThemeTokens) -> Option<El> {
     let request = s.parts.tools.menu.as_ref()?;
     // Its own place, which can be the right half of a split.
     let [x, y, ..] = s.page_rect(request.view_id).unwrap_or_default();
-    let mut menu = Menu::new(t, "context-menu").width(WIDTH);
-    menu = link_entries(s, menu, request);
-    menu = image_entries(menu, request);
-    menu = media_entries(menu, request);
-    menu = text_entries(s, menu, request);
-    menu = page_entries(s, menu, request);
-    if let Some(json) = &request.extension_menus_json {
-        menu = menu_extensions::append(menu, json, request.view_id);
-    }
     let at = [
         x + request.x.max(0) as f32,
         y + request.y.max(0) as f32,
         0.0,
         0.0,
     ];
-    Some(
-        menu.build()
-            .label("Context menu")
-            .anchored_rect_fit(at, Side::Bottom, Align::Start, 0.0)
-            .modal_tx(true, on(close)),
-    )
+    let mut menu = Menu::new(t, "context-menu").width(WIDTH);
+    let extensions = request.extension_menus_json.as_deref();
+    if let Some((json, open)) = extensions.zip(s.parts.tools.menu_group) {
+        menu = match menu_extensions::opened(menu, json, request.view_id, open) {
+            Ok(menu) => return Some(placed(menu, at)),
+            Err(menu) => menu,
+        };
+    }
+    menu = link_entries(s, menu, request);
+    menu = image_entries(menu, request);
+    menu = media_entries(menu, request);
+    menu = text_entries(s, menu, request);
+    menu = page_entries(s, menu, request);
+    if let Some(json) = extensions {
+        menu = menu_extensions::append(menu, json, request.view_id);
+    }
+    Some(placed(menu, at))
+}
+
+fn placed(menu: Menu<'_>, at: [f32; 4]) -> El {
+    menu.build()
+        .label("Context menu")
+        .anchored_rect_fit(at, Side::Bottom, Align::Start, 0.0)
+        .modal_tx(true, on(close))
 }
 
 #[derive(Clone, Copy)]

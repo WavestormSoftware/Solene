@@ -315,3 +315,37 @@ fn a_link_opens_beside_its_page_once() {
     )));
     assert!(rt.shows("ctx-open-link-new-tab") && !rt.shows("ctx-open-link-split"));
 }
+
+#[test]
+fn an_extension_with_many_entries_has_a_menu_of_its_own() {
+    let mut rt = Rt::with_page(4);
+    let mut with = request(ContextMenuKind::Page);
+    let child = |id: u64, title: &str| serde_json::json!({"id": id, "parent_id": 1, "type": "normal", "title": title});
+    with.extension_menus_json = Some(
+        serde_json::json!([{
+            "extension_id": "demo@example",
+            "extension_name": "Demo Ext",
+            "items": [
+                {"id": 1, "type": "normal", "title": "Demo Ext"},
+                child(2, "Copy name"),
+                child(3, "Copy password"),
+            ]
+        }])
+        .to_string(),
+    );
+    rt.tell(EngineEvent::ContextMenuRequested(with));
+    assert!(!rt.shows("ctx-ext-2"));
+    rt.click("ctx-ext-group-0");
+    all(&rt, "ctx-ext-back ctx-ext-2 ctx-ext-3");
+    assert!(!rt.shows("ctx-ext-1"), "its name is there already");
+    assert!(!rt.shows("ctx-reload"));
+    rt.click("ctx-ext-back");
+    all(&rt, "ctx-reload ctx-ext-group-0");
+    rt.click("ctx-ext-group-0");
+    rt.click("ctx-ext-3");
+    assert!(!rt.shows("context-menu"));
+    assert!(matches!(
+        rt.take().as_slice(),
+        [EngineCommand::ExtensionContextMenuClick { item_id: 3, .. }]
+    ));
+}

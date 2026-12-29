@@ -56,7 +56,6 @@ pub(crate) fn badge_colors(action: &ExtensionActionInfo, t: &ThemeTokens) -> (Co
 
 pub(super) fn overlays(s: &State, t: &ThemeTokens) -> Vec<El> {
     let layers = [
-        panels::popup_scrim(s),
         panels::popup_panel(s, t),
         manager::removing(s, t),
         ask::view(s, t),

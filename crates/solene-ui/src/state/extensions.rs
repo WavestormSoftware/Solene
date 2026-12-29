@@ -56,6 +56,8 @@ pub(crate) struct ExtensionInfo {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) version: String,
+    /// Where its own pages are, while it runs.
+    pub(crate) base_url: String,
     pub(crate) enabled: bool,
     pub(crate) loaded: bool,
     pub(crate) blocked: bool,
@@ -253,6 +255,10 @@ pub(crate) struct ExtensionsUi {
     pub(crate) sidebars: Vec<ExtensionSidebarState>,
     pub(crate) sidebar: Option<ExtensionSidebarState>,
     pub(crate) popup: Option<ExtensionPopupState>,
+    /// What the user asked for in a tab that has no page yet.
+    waiting_for_view: Option<(TabId, Box<dyn FnOnce(&mut State, ViewId)>)>,
+    /// The popup that closed last, and when.
+    pub(crate) popup_closed: Option<(String, std::time::Instant)>,
     pub(crate) install_prompt: Option<ExtensionInstallPrompt>,
     pub(crate) permission_prompt: Option<ExtensionPermissionPrompt>,
     pub(crate) install_error: Option<String>,
@@ -567,6 +573,7 @@ fn parse_extension(item: &Value) -> ExtensionInfo {
         id: value_str(item, "id").unwrap_or_default(),
         name: value_str(item, "name").unwrap_or_default(),
         version: value_str(item, "version").unwrap_or_default(),
+        base_url: value_str(item, "base_url").unwrap_or_default(),
         enabled: value_bool(item, "enabled", true),
         loaded: value_bool(item, "loaded", false),
         blocked: value_bool(item, "blocked", false),
@@ -886,6 +893,15 @@ impl State {
         ui.installed.iter().find(|extension| extension.id == *id)
     }
 
+    /// The name of the extension a page belongs to. Its address is only a
+    /// number that says nothing.
+    pub(crate) fn extension_of_page(&self, url: &str) -> Option<&str> {
+        let base = |extension: &ExtensionInfo| !extension.base_url.is_empty();
+        let mut all = self.extensions.installed.iter().filter(|one| base(one));
+        all.find(|one| url.starts_with(&one.base_url))
+            .map(|one| one.name.as_str())
+    }
+
     /// Whether Solene may save or fill in passwords, as the setting says.
     pub(crate) fn handles_passwords(&self, setting: &str) -> bool {
         self.config.on(setting) && self.passwords_extension().is_none()
@@ -895,11 +911,30 @@ impl State {
         self.browser.active_tab().and_then(|tab| tab.view)
     }
 
-    /// The active tab's view, or the first tab that has a view, for commands
-    /// that require a view id.
-    pub(crate) fn active_extension_view(&self) -> Option<ViewId> {
-        self.active_tab_view()
-            .or_else(|| self.browser.tabs.iter().find_map(|tab| tab.view))
+    /// Extensions work on a page. One of Solene's own, such as the start page,
+    /// gets an empty one behind it first.
+    fn with_extension_view(&mut self, run: impl FnOnce(&mut Self, ViewId) + 'static) {
+        if let Some(view_id) = self.active_tab_view() {
+            run(self, view_id);
+        } else if let Some(tab) = self.browser.active_tab_id() {
+            self.extensions.waiting_for_view = Some((tab, Box::new(run)));
+            self.create_blank_view(tab);
+        }
+    }
+
+    /// Whether the view a tab gets is only there for an extension.
+    pub(super) fn is_blank_view_for(&self, id: TabId) -> bool {
+        let waiting = self.extensions.waiting_for_view.as_ref();
+        let tab = self.browser.tab(id);
+        waiting.is_some_and(|(wanted, _)| *wanted == id)
+            && tab.is_some_and(|tab| !tab.trail.has_web())
+    }
+
+    pub(super) fn run_waiting_for_view(&mut self, tab: TabId, view_id: ViewId) {
+        let waiting = &mut self.extensions.waiting_for_view;
+        if let Some((_, run)) = waiting.take_if(|(wanted, _)| *wanted == tab) {
+            run(self, view_id);
+        }
     }
 
     pub(crate) fn start_extensions(&mut self) {
@@ -1107,6 +1142,8 @@ impl State {
             sidebars: parsed.sidebars,
             sidebar: parsed.sidebar,
             popup: parsed.popup,
+            waiting_for_view: previous.waiting_for_view,
+            popup_closed: previous.popup_closed,
             install_prompt: previous.install_prompt,
             permission_prompt: previous.permission_prompt,
             install_error: previous.install_error,
@@ -1359,15 +1396,20 @@ impl State {
     }
 
     pub(crate) fn extension_click_action(&mut self, extension_id: &str) {
-        let Some(view_id) = self.active_extension_view() else {
-            self.set_extension_notice("Extensions", "Open a web page to use extensions");
+        // The same click closed its popup, which is what it was for.
+        if let Some((id, at)) = self.extensions.popup_closed.take()
+            && id == extension_id
+            && at.elapsed() < std::time::Duration::from_millis(400)
+        {
             return;
-        };
-        let request_id = self.next_request();
-        self.send_untracked(EngineCommand::ExtensionClickAction {
-            request_id,
-            view_id,
-            extension_id: extension_id.to_string(),
+        }
+        let extension_id = extension_id.to_string();
+        self.with_extension_view(move |s, view_id| {
+            s.tell(|request_id| EngineCommand::ExtensionClickAction {
+                request_id,
+                view_id,
+                extension_id,
+            });
         });
     }
 
@@ -1389,28 +1431,24 @@ impl State {
             self.navigate_tab(tab_id, options_url);
             return;
         }
-        let Some(view_id) = self.active_extension_view() else {
-            self.set_extension_notice("Extensions", "Open a web page to use extensions");
-            return;
-        };
-        let request_id = self.next_request();
-        self.send_untracked(EngineCommand::ExtensionOpenOptions {
-            request_id,
-            view_id,
-            extension_id: extension_id.to_string(),
+        let extension_id = extension_id.to_string();
+        self.with_extension_view(move |s, view_id| {
+            s.tell(|request_id| EngineCommand::ExtensionOpenOptions {
+                request_id,
+                view_id,
+                extension_id,
+            });
         });
     }
 
     pub(crate) fn extension_toggle_sidebar(&mut self, extension_id: &str) {
-        let Some(view_id) = self.active_extension_view() else {
-            self.set_extension_notice("Extensions", "Open a web page to use extensions");
-            return;
-        };
-        let request_id = self.next_request();
-        self.send_untracked(EngineCommand::ExtensionToggleSidebar {
-            request_id,
-            view_id,
-            extension_id: extension_id.to_string(),
+        let id = extension_id.to_string();
+        self.with_extension_view(move |s, view_id| {
+            s.tell(|request_id| EngineCommand::ExtensionToggleSidebar {
+                request_id,
+                view_id,
+                extension_id: id,
+            });
         });
         // Give immediate feedback; the refresh confirms the real state.
         if let Some(sidebar) = self.extensions.visible_sidebar()
@@ -1464,6 +1502,8 @@ impl State {
             request_id,
             view_id: owner,
         });
+        let now = std::time::Instant::now();
+        self.extensions.popup_closed = Some((popup.extension_id.clone(), now));
         if let Some(state) = self.extensions.popup.as_mut() {
             state.shown = false;
         }
@@ -1643,14 +1683,13 @@ impl State {
         else {
             return false;
         };
-        if let Some(view_id) = self.active_extension_view() {
-            let request_id = self.next_request();
-            self.send_untracked(EngineCommand::ExtensionDispatchShortcut {
+        self.with_extension_view(move |s, view_id| {
+            s.tell(|request_id| EngineCommand::ExtensionDispatchShortcut {
                 request_id,
                 view_id,
                 shortcut,
             });
-        }
+        });
         true
     }
 
@@ -2587,15 +2626,13 @@ mod tests {
         )));
         assert!(state.extensions.allow_unsigned);
 
-        // View-required commands use the active tab's view; without a view they
-        // fall back to the first tab that has one.
+        // Commands that need a view use the active tab's; without one they
+        // wait for an empty page.
         state.extension_click_action("ext@example");
-        assert!(
-            !take_commands(&commands)
-                .iter()
-                .any(|command| matches!(command, EngineCommand::ExtensionClickAction { .. }))
-        );
-        assert!(state.notices.pop().is_some());
+        assert!(matches!(
+            take_commands(&commands).as_slice(),
+            [EngineCommand::CreateView { options, .. }] if options.url == "about:blank"
+        ));
 
         let tab = state.browser.active_tab_id().unwrap();
         state.browser.set_view(tab, Some(ViewId::new(9)));
@@ -2627,12 +2664,39 @@ mod tests {
             EngineCommand::ExtensionClickAction { view_id, .. } if *view_id == ViewId::new(7)
         )));
 
-        // The active_extension_view fallback picks the first tab with a view
-        // even when the active tab has no view.
-        let second = state.browser.new_tab("https://second.example/", "Second");
+        // The start page has no view. It gets one, and then the click goes on
+        // to that one and not to another tab.
+        let second = state.browser.new_tab(TabState::NEW_TAB_URL, "New Tab");
         state.browser.select_tab(second);
         assert_eq!(state.active_tab_view(), None);
-        assert_eq!(state.active_extension_view(), Some(ViewId::new(7)));
+        state.extension_click_action("ext@example");
+        let sent = take_commands(&commands);
+        let [
+            EngineCommand::CreateView {
+                request_id,
+                options,
+            },
+        ] = &sent[..]
+        else {
+            panic!("one view expected: {sent:?}");
+        };
+        assert_eq!(options.url, "about:blank");
+        let view_id = ViewId::new(8);
+        state.handle_engine_event(EngineEvent::Reply {
+            request_id: *request_id,
+            reply: Ok(EngineReply::ViewCreated { view_id }),
+        });
+        for url in ["about:blank", "about:blank"] {
+            let url = url.to_string();
+            state.handle_engine_event(EngineEvent::LoadStarted { view_id, url });
+        }
+        let clicked = |command: &EngineCommand| {
+            matches!(command, EngineCommand::ExtensionClickAction { view_id, .. }
+                if *view_id == ViewId::new(8))
+        };
+        assert!(take_commands(&commands).iter().any(clicked));
+        let tab = state.browser.active_tab().unwrap();
+        assert!(tab.is_new_tab(), "{tab:?}");
     }
 
     fn report_commands(commands: &[EngineCommand]) -> Vec<Value> {

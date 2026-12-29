@@ -248,7 +248,6 @@ mod tests {
                 "extensions-toolbar-popup",
                 &[
                     "tb-ext-action-0",
-                    "extension-popup-scrim",
                     "extension-popup-panel",
                     "extension-popup-surface",
                 ],

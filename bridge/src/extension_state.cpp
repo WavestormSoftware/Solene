@@ -200,6 +200,8 @@ void BridgeEngine::handle(commands::ExtensionsList const& command)
             object.set("private_refused"sv, installed.private_browsing_refused);
             object.set("load_error"sv, installed.load_error.has_value() ? JsonValue { *installed.load_error } : JsonValue {});
             object.set("pinned"sv, pinned);
+            if (extension)
+                object.set("base_url"sv, extension->base_url().serialize());
             object.set("has_options"sv, extension && extension->options_url().has_value());
             if (extension && extension->options_url().has_value()) {
                 object.set("options_url"sv, extension->options_url()->serialize());

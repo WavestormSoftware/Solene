@@ -1002,7 +1002,15 @@ impl State {
                         view_id: previous,
                     });
                 }
-                let changed = self.browser.set_view(pending.tab, Some(view_id));
+                let blank = self.is_blank_view_for(pending.tab);
+                let changed = match self.browser.tab_mut(pending.tab) {
+                    // It stays behind the page of Solene that the tab shows.
+                    Some(tab) if blank => {
+                        tab.view = Some(view_id);
+                        true
+                    }
+                    _ => self.browser.set_view(pending.tab, Some(view_id)),
+                };
                 if let Some((viewport, delta)) = created_viewport {
                     self.view_viewports.insert(view_id, viewport);
                     if delta != 0 {

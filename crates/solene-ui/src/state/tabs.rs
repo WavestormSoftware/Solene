@@ -550,7 +550,14 @@ impl State {
         if self.browser.tab(tab_id).is_some_and(|tab| tab.muted) {
             self.set_tab_muted(tab_id, true);
         }
-        let _ = view_id;
+        self.run_waiting_for_view(tab_id, view_id);
+    }
+
+    /// An empty page behind one of Solene's own, unless one is on its way.
+    pub(super) fn create_blank_view(&mut self, tab_id: TabId) {
+        if !self.pending_creates.contains_key(&tab_id) {
+            self.create_view(tab_id, "about:blank".into(), 0);
+        }
     }
 
     pub(super) fn record_visit(&mut self, tab_id: TabId, url: &str) {
