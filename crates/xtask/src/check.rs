@@ -184,7 +184,7 @@ fn check_ui_sees_only_trait(root: &Path) -> Result<(), String> {
 
 fn check_no_unsafe_in_safe_crates(root: &Path) -> Result<(), String> {
     let keyword = concat!("un", "safe");
-    for crate_name in ["solene-core", "solene-ui", "xtask"] {
+    for crate_name in ["solene-core", "solene-store", "solene-ui", "xtask"] {
         let dir = root.join("crates").join(crate_name);
         let mut files = Vec::new();
         text_files_under(&dir, &mut files);

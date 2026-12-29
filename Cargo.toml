@@ -3,6 +3,7 @@ members = [
     "crates/solene",
     "crates/solene-core",
     "crates/solene-engine",
+    "crates/solene-store",
     "crates/solene-ui",
     "crates/xtask",
 ]
