@@ -56,6 +56,14 @@ public:
         return LexicalPath::join(directory, name.to_byte_string());
     }
 
+#if SOLENE_ENGINE_PATCHED
+    virtual void password_saving_did_change() override
+    {
+        if (m_engine)
+            m_engine->extensions_did_change(0);
+    }
+#endif
+
     virtual void extensions_did_change() override
     {
         if (m_engine)

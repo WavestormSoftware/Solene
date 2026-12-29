@@ -13,7 +13,7 @@
 
 namespace solene::protocol {
 
-inline constexpr u64 HASH = 0x556f7c9d4f05943a;
+inline constexpr u64 HASH = 0xdbd00026e4208fe2;
 
 struct ViewportSize {
     u32 width { 0 };
@@ -996,107 +996,119 @@ struct ExtensionsList {
     Optional<u64> view_id {};
 };
 
+// `unattended` is for a package Solene chose itself. It is added without a
+// question if Mozilla signed it, and the reply tells whether that worked. An
+// update that wants more than before still asks.
 struct ExtensionInstall {
     static constexpr u16 TAG = 45;
     u64 request_id { 0 };
     String path {};
+    bool unattended { false };
+};
+
+// The extension that took over the passwords before this start, which
+// `ExtensionsState` named as `password_manager`.
+struct RestorePasswordManager {
+    static constexpr u16 TAG = 46;
+    u64 request_id { 0 };
+    String extension_id {};
 };
 
 struct AnswerExtensionInstall {
-    static constexpr u16 TAG = 46;
-    u64 request_id { 0 };
-    u64 prompt_id { 0 };
-    bool accept { false };
-};
-
-struct AnswerExtensionPermission {
     static constexpr u16 TAG = 47;
     u64 request_id { 0 };
     u64 prompt_id { 0 };
     bool accept { false };
 };
 
-struct ExtensionSetEnabled {
+struct AnswerExtensionPermission {
     static constexpr u16 TAG = 48;
+    u64 request_id { 0 };
+    u64 prompt_id { 0 };
+    bool accept { false };
+};
+
+struct ExtensionSetEnabled {
+    static constexpr u16 TAG = 49;
     u64 request_id { 0 };
     String extension_id {};
     bool enabled { false };
 };
 
 struct ExtensionRemove {
-    static constexpr u16 TAG = 49;
+    static constexpr u16 TAG = 50;
     u64 request_id { 0 };
     String extension_id {};
 };
 
 struct ExtensionSetPrivateAllowed {
-    static constexpr u16 TAG = 50;
+    static constexpr u16 TAG = 51;
     u64 request_id { 0 };
     String extension_id {};
     bool allowed { false };
 };
 
 struct ExtensionSetPinned {
-    static constexpr u16 TAG = 51;
+    static constexpr u16 TAG = 52;
     u64 request_id { 0 };
     String extension_id {};
     bool pinned { false };
 };
 
 struct ExtensionSetAllowUnsigned {
-    static constexpr u16 TAG = 52;
+    static constexpr u16 TAG = 53;
     u64 request_id { 0 };
     bool enabled { false };
 };
 
 struct ExtensionClickAction {
-    static constexpr u16 TAG = 53;
-    u64 request_id { 0 };
-    u64 view_id { 0 };
-    String extension_id {};
-};
-
-struct ExtensionOpenOptions {
     static constexpr u16 TAG = 54;
     u64 request_id { 0 };
     u64 view_id { 0 };
     String extension_id {};
 };
 
-struct ExtensionToggleSidebar {
+struct ExtensionOpenOptions {
     static constexpr u16 TAG = 55;
     u64 request_id { 0 };
     u64 view_id { 0 };
     String extension_id {};
 };
 
-struct ExtensionDispatchShortcut {
+struct ExtensionToggleSidebar {
     static constexpr u16 TAG = 56;
+    u64 request_id { 0 };
+    u64 view_id { 0 };
+    String extension_id {};
+};
+
+struct ExtensionDispatchShortcut {
+    static constexpr u16 TAG = 57;
     u64 request_id { 0 };
     u64 view_id { 0 };
     String shortcut {};
 };
 
 struct ExtensionReserveShortcuts {
-    static constexpr u16 TAG = 57;
+    static constexpr u16 TAG = 58;
     u64 request_id { 0 };
     String shortcuts_json {};
 };
 
 struct ExtensionClosePopup {
-    static constexpr u16 TAG = 58;
+    static constexpr u16 TAG = 59;
     u64 request_id { 0 };
     u64 view_id { 0 };
 };
 
 struct ExtensionWindowReport {
-    static constexpr u16 TAG = 59;
+    static constexpr u16 TAG = 60;
     u64 request_id { 0 };
     String json {};
 };
 
 struct ExtensionWindowRequestDone {
-    static constexpr u16 TAG = 60;
+    static constexpr u16 TAG = 61;
     u64 request_id { 0 };
     u64 window_request_id { 0 };
     String error {};
@@ -1106,13 +1118,13 @@ struct ExtensionWindowRequestDone {
 
 // Reloads without the cache.
 struct HardReload {
-    static constexpr u16 TAG = 61;
+    static constexpr u16 TAG = 62;
     u64 request_id { 0 };
     u64 view_id { 0 };
 };
 
 struct SetZoom {
-    static constexpr u16 TAG = 62;
+    static constexpr u16 TAG = 63;
     u64 request_id { 0 };
     u64 view_id { 0 };
     // 1.0 is 100%.
@@ -1120,7 +1132,7 @@ struct SetZoom {
 };
 
 struct SetMuted {
-    static constexpr u16 TAG = 63;
+    static constexpr u16 TAG = 64;
     u64 request_id { 0 };
     u64 view_id { 0 };
     bool muted { false };
@@ -1128,14 +1140,14 @@ struct SetMuted {
 
 // 0.0 to 1.0, besides mute.
 struct SetVolume {
-    static constexpr u16 TAG = 64;
+    static constexpr u16 TAG = 65;
     u64 request_id { 0 };
     u64 view_id { 0 };
     f64 volume { 0 };
 };
 
 struct MediaCommand {
-    static constexpr u16 TAG = 65;
+    static constexpr u16 TAG = 66;
     u64 request_id { 0 };
     u64 view_id { 0 };
     protocol::MediaCommand action {};
@@ -1144,7 +1156,7 @@ struct MediaCommand {
 // The user closes the window of a video, to stop it or to go on in its tab.
 // `CloseView` for such a view stops the video too.
 struct CloseVideoWindow {
-    static constexpr u16 TAG = 66;
+    static constexpr u16 TAG = 67;
     u64 request_id { 0 };
     u64 view_id { 0 };
     bool keep_playing { false };
@@ -1152,14 +1164,14 @@ struct CloseVideoWindow {
 
 // Leaves page fullscreen after the user pressed Escape or F11.
 struct ExitFullscreen {
-    static constexpr u16 TAG = 67;
+    static constexpr u16 TAG = 68;
     u64 request_id { 0 };
     u64 view_id { 0 };
 };
 
 // Answers `ScreenshotReady`.
 struct Screenshot {
-    static constexpr u16 TAG = 68;
+    static constexpr u16 TAG = 69;
     u64 request_id { 0 };
     u64 view_id { 0 };
     protocol::ScreenshotArea area {};
@@ -1171,7 +1183,7 @@ struct Screenshot {
 // What does not fit is cut off at the bottom. Works for CPU and GPU frames, but
 // not for a hidden view: take it before hiding. Answers `ThumbnailReady`.
 struct Thumbnail {
-    static constexpr u16 TAG = 69;
+    static constexpr u16 TAG = 70;
     u64 request_id { 0 };
     u64 view_id { 0 };
     u32 width { 0 };
@@ -1180,7 +1192,7 @@ struct Thumbnail {
 
 // Replies when the file is written.
 struct PrintToPdf {
-    static constexpr u16 TAG = 70;
+    static constexpr u16 TAG = 71;
     u64 request_id { 0 };
     u64 view_id { 0 };
     protocol::PrintOptions options {};
@@ -1188,14 +1200,14 @@ struct PrintToPdf {
 
 // Answers `PageSource`.
 struct GetPageSource {
-    static constexpr u16 TAG = 71;
+    static constexpr u16 TAG = 72;
     u64 request_id { 0 };
     u64 view_id { 0 };
 };
 
 // Runs a script beside the page, out of its reach. Answers `ScriptResult`.
 struct RunScript {
-    static constexpr u16 TAG = 72;
+    static constexpr u16 TAG = 73;
     u64 request_id { 0 };
     u64 view_id { 0 };
     String source {};
@@ -1203,21 +1215,21 @@ struct RunScript {
 
 // Answers `ViewHistory`.
 struct GetViewHistory {
-    static constexpr u16 TAG = 73;
+    static constexpr u16 TAG = 74;
     u64 request_id { 0 };
     u64 view_id { 0 };
 };
 
 // Answers `ViewSnapshot`.
 struct SnapshotView {
-    static constexpr u16 TAG = 74;
+    static constexpr u16 TAG = 75;
     u64 request_id { 0 };
     u64 view_id { 0 };
 };
 
 // Closes a `<select>` with an item, or with nothing.
 struct AnswerSelect {
-    static constexpr u16 TAG = 75;
+    static constexpr u16 TAG = 76;
     u64 request_id { 0 };
     u64 view_id { 0 };
     Optional<u32> id {};
@@ -1225,7 +1237,7 @@ struct AnswerSelect {
 
 // `0xRRGGBB`. `done` false previews the colour while the picker stays open.
 struct AnswerColor {
-    static constexpr u16 TAG = 76;
+    static constexpr u16 TAG = 77;
     u64 request_id { 0 };
     u64 view_id { 0 };
     Optional<u32> color {};
@@ -1233,53 +1245,53 @@ struct AnswerColor {
 };
 
 struct AnswerDate {
-    static constexpr u16 TAG = 77;
+    static constexpr u16 TAG = 78;
     u64 request_id { 0 };
     u64 view_id { 0 };
     Optional<String> value {};
 };
 
 struct ClickNotification {
-    static constexpr u16 TAG = 78;
+    static constexpr u16 TAG = 79;
     u64 request_id { 0 };
     u64 notification_id { 0 };
 };
 
 struct CloseNotification {
-    static constexpr u16 TAG = 79;
+    static constexpr u16 TAG = 80;
     u64 request_id { 0 };
     u64 notification_id { 0 };
 };
 
 // The answer to every `LocationRequested` so far.
 struct SetLocation {
-    static constexpr u16 TAG = 80;
+    static constexpr u16 TAG = 81;
     u64 request_id { 0 };
     Variant<protocol::Location, protocol::LocationError> location { protocol::Location {} };
 };
 
 struct SetPreferences {
-    static constexpr u16 TAG = 81;
+    static constexpr u16 TAG = 82;
     u64 request_id { 0 };
     protocol::Preferences preferences {};
 };
 
 struct SetProxy {
-    static constexpr u16 TAG = 82;
+    static constexpr u16 TAG = 83;
     u64 request_id { 0 };
     protocol::ProxyOptions proxy {};
 };
 
 // Answers `SiteInfoResult`.
 struct GetSiteInfo {
-    static constexpr u16 TAG = 83;
+    static constexpr u16 TAG = 84;
     u64 request_id { 0 };
     u64 view_id { 0 };
 };
 
 // Counts for every tab in the session of this view: the private one or the normal one.
 struct SetSitePermission {
-    static constexpr u16 TAG = 84;
+    static constexpr u16 TAG = 85;
     u64 request_id { 0 };
     u64 view_id { 0 };
     String origin {};
@@ -1289,45 +1301,45 @@ struct SetSitePermission {
 
 // Answers `SiteDataResult`.
 struct ListSiteData {
-    static constexpr u16 TAG = 85;
+    static constexpr u16 TAG = 86;
     u64 request_id { 0 };
 };
 
 // Forgets cookies and stored data of one registrable domain.
 struct ClearSite {
-    static constexpr u16 TAG = 86;
+    static constexpr u16 TAG = 87;
     u64 request_id { 0 };
     String site {};
 };
 
 struct ClearData {
-    static constexpr u16 TAG = 87;
+    static constexpr u16 TAG = 88;
     u64 request_id { 0 };
     protocol::ClearDataOptions options {};
 };
 
 // Adds a filter list, replaces its contents, or switches it.
 struct SetBlockList {
-    static constexpr u16 TAG = 88;
+    static constexpr u16 TAG = 89;
     u64 request_id { 0 };
     protocol::BlockList list {};
 };
 
 struct RemoveBlockList {
-    static constexpr u16 TAG = 89;
+    static constexpr u16 TAG = 90;
     u64 request_id { 0 };
     String id {};
 };
 
 // The user's own filter rules, one on each line.
 struct SetBlockRules {
-    static constexpr u16 TAG = 90;
+    static constexpr u16 TAG = 91;
     u64 request_id { 0 };
     String rules {};
 };
 
 struct SetBlockingForSite {
-    static constexpr u16 TAG = 91;
+    static constexpr u16 TAG = 92;
     u64 request_id { 0 };
     String site {};
     bool enabled { false };
@@ -1336,14 +1348,14 @@ struct SetBlockingForSite {
 // Loads something for Solene itself, such as a filter list. No cookies are
 // sent. Answers `Fetched`.
 struct Fetch {
-    static constexpr u16 TAG = 92;
+    static constexpr u16 TAG = 93;
     u64 request_id { 0 };
     String url {};
     u32 max_bytes { 0 };
 };
 
 struct FillLogin {
-    static constexpr u16 TAG = 93;
+    static constexpr u16 TAG = 94;
     u64 request_id { 0 };
     u64 view_id { 0 };
     String document {};
@@ -1354,19 +1366,19 @@ struct FillLogin {
 
 // Answers `Processes`.
 struct GetProcesses {
-    static constexpr u16 TAG = 94;
+    static constexpr u16 TAG = 95;
     u64 request_id { 0 };
 };
 
 struct EndProcess {
-    static constexpr u16 TAG = 95;
+    static constexpr u16 TAG = 96;
     u64 request_id { 0 };
     u32 pid { 0 };
 };
 
 // Starts or stops the server for remote developer tools. Answers `DevTools`.
 struct SetDevTools {
-    static constexpr u16 TAG = 96;
+    static constexpr u16 TAG = 97;
     u64 request_id { 0 };
     bool enabled { false };
 };
@@ -1420,6 +1432,7 @@ using Command = Variant<
     commands::SetViewCpuFrames,
     commands::ExtensionsList,
     commands::ExtensionInstall,
+    commands::RestorePasswordManager,
     commands::AnswerExtensionInstall,
     commands::AnswerExtensionPermission,
     commands::ExtensionSetEnabled,
@@ -2072,6 +2085,7 @@ void encode(Vector<u8>&, Message const&);
     M(SetViewCpuFrames) \
     M(ExtensionsList) \
     M(ExtensionInstall) \
+    M(RestorePasswordManager) \
     M(AnswerExtensionInstall) \
     M(AnswerExtensionPermission) \
     M(ExtensionSetEnabled) \

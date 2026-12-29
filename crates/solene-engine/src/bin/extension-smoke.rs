@@ -115,6 +115,7 @@ fn install(engine: &RealEngine, path: &str, reject: bool) -> Result<Option<Strin
         .send(EngineCommand::ExtensionInstall {
             request_id: id,
             path: path.to_string(),
+            unattended: false,
         })
         .map_err(|error| format!("install failed: {error}"))?;
     let deadline = Instant::now() + Duration::from_secs(20);

@@ -885,8 +885,18 @@ command ExtensionsList {
     view_id: opt<view>
 }
 
+/// `unattended` is for a package Solene chose itself. It is added without a
+/// question if Mozilla signed it, and the reply tells whether that worked. An
+/// update that wants more than before still asks.
 command ExtensionInstall {
     path: str @absolute @no_nul
+    unattended: bool
+}
+
+/// The extension that took over the passwords before this start, which
+/// `ExtensionsState` named as `password_manager`.
+command RestorePasswordManager {
+    extension_id: str @nonempty @no_nul
 }
 
 command AnswerExtensionInstall {

@@ -25,7 +25,7 @@ pub(super) struct Ui {
 
 pub(super) fn focused(s: &mut State, field: &LoginField) -> bool {
     s.parts.passwords.offer = Ui::default();
-    if !s.config.on("passwords.fill") {
+    if !s.handles_passwords("passwords.fill") {
         return false;
     }
     if field.is_new_password && !s.private_window {
@@ -42,7 +42,7 @@ pub(super) fn close(s: &mut State) {
 /// The field in front, when there is something to offer for it.
 fn field(s: &State) -> Option<&LoginField> {
     let ui = &s.parts.passwords.offer;
-    if ui.closed || !s.config.on("passwords.fill") {
+    if ui.closed || !s.handles_passwords("passwords.fill") {
         return None;
     }
     s.page(s.active_view()?)?.login_field.as_ref()

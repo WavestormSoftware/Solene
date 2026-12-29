@@ -8,7 +8,7 @@ use solene_core::{
 use std::os::fd::OwnedFd;
 
 /// Changes with the schema. The bridge refuses to start when its hash differs.
-pub const PROTOCOL_HASH: u64 = 0x556f7c9d4f05943a;
+pub const PROTOCOL_HASH: u64 = 0xdbd00026e4208fe2;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewportSize {
@@ -3124,9 +3124,19 @@ pub enum EngineCommand {
         request_id: RequestId,
         view_id: Option<ViewId>,
     },
+    /// `unattended` is for a package Solene chose itself. It is added without a
+    /// question if Mozilla signed it, and the reply tells whether that worked. An
+    /// update that wants more than before still asks.
     ExtensionInstall {
         request_id: RequestId,
         path: String,
+        unattended: bool,
+    },
+    /// The extension that took over the passwords before this start, which
+    /// `ExtensionsState` named as `password_manager`.
+    RestorePasswordManager {
+        request_id: RequestId,
+        extension_id: String,
     },
     AnswerExtensionInstall {
         request_id: RequestId,
@@ -3508,6 +3518,7 @@ impl EngineCommand {
             | Self::SetViewCpuFrames { request_id, .. }
             | Self::ExtensionsList { request_id, .. }
             | Self::ExtensionInstall { request_id, .. }
+            | Self::RestorePasswordManager { request_id, .. }
             | Self::AnswerExtensionInstall { request_id, .. }
             | Self::AnswerExtensionPermission { request_id, .. }
             | Self::ExtensionSetEnabled { request_id, .. }
@@ -3981,22 +3992,25 @@ impl EngineCommand {
                 request_id.encode(out);
                 view_id.encode(out);
             }
-            Self::ExtensionInstall { request_id, path } => {
+            Self::ExtensionInstall {
+                request_id,
+                path,
+                unattended,
+            } => {
                 45u16.encode(out);
                 request_id.encode(out);
                 path.encode(out);
+                unattended.encode(out);
             }
-            Self::AnswerExtensionInstall {
+            Self::RestorePasswordManager {
                 request_id,
-                prompt_id,
-                accept,
+                extension_id,
             } => {
                 46u16.encode(out);
                 request_id.encode(out);
-                prompt_id.encode(out);
-                accept.encode(out);
+                extension_id.encode(out);
             }
-            Self::AnswerExtensionPermission {
+            Self::AnswerExtensionInstall {
                 request_id,
                 prompt_id,
                 accept,
@@ -4006,12 +4020,22 @@ impl EngineCommand {
                 prompt_id.encode(out);
                 accept.encode(out);
             }
+            Self::AnswerExtensionPermission {
+                request_id,
+                prompt_id,
+                accept,
+            } => {
+                48u16.encode(out);
+                request_id.encode(out);
+                prompt_id.encode(out);
+                accept.encode(out);
+            }
             Self::ExtensionSetEnabled {
                 request_id,
                 extension_id,
                 enabled,
             } => {
-                48u16.encode(out);
+                49u16.encode(out);
                 request_id.encode(out);
                 extension_id.encode(out);
                 enabled.encode(out);
@@ -4020,7 +4044,7 @@ impl EngineCommand {
                 request_id,
                 extension_id,
             } => {
-                49u16.encode(out);
+                50u16.encode(out);
                 request_id.encode(out);
                 extension_id.encode(out);
             }
@@ -4029,7 +4053,7 @@ impl EngineCommand {
                 extension_id,
                 allowed,
             } => {
-                50u16.encode(out);
+                51u16.encode(out);
                 request_id.encode(out);
                 extension_id.encode(out);
                 allowed.encode(out);
@@ -4039,7 +4063,7 @@ impl EngineCommand {
                 extension_id,
                 pinned,
             } => {
-                51u16.encode(out);
+                52u16.encode(out);
                 request_id.encode(out);
                 extension_id.encode(out);
                 pinned.encode(out);
@@ -4048,21 +4072,11 @@ impl EngineCommand {
                 request_id,
                 enabled,
             } => {
-                52u16.encode(out);
+                53u16.encode(out);
                 request_id.encode(out);
                 enabled.encode(out);
             }
             Self::ExtensionClickAction {
-                request_id,
-                view_id,
-                extension_id,
-            } => {
-                53u16.encode(out);
-                request_id.encode(out);
-                view_id.encode(out);
-                extension_id.encode(out);
-            }
-            Self::ExtensionOpenOptions {
                 request_id,
                 view_id,
                 extension_id,
@@ -4072,7 +4086,7 @@ impl EngineCommand {
                 view_id.encode(out);
                 extension_id.encode(out);
             }
-            Self::ExtensionToggleSidebar {
+            Self::ExtensionOpenOptions {
                 request_id,
                 view_id,
                 extension_id,
@@ -4082,12 +4096,22 @@ impl EngineCommand {
                 view_id.encode(out);
                 extension_id.encode(out);
             }
+            Self::ExtensionToggleSidebar {
+                request_id,
+                view_id,
+                extension_id,
+            } => {
+                56u16.encode(out);
+                request_id.encode(out);
+                view_id.encode(out);
+                extension_id.encode(out);
+            }
             Self::ExtensionDispatchShortcut {
                 request_id,
                 view_id,
                 shortcut,
             } => {
-                56u16.encode(out);
+                57u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
                 shortcut.encode(out);
@@ -4096,7 +4120,7 @@ impl EngineCommand {
                 request_id,
                 shortcuts_json,
             } => {
-                57u16.encode(out);
+                58u16.encode(out);
                 request_id.encode(out);
                 shortcuts_json.encode(out);
             }
@@ -4104,12 +4128,12 @@ impl EngineCommand {
                 request_id,
                 view_id,
             } => {
-                58u16.encode(out);
+                59u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
             }
             Self::ExtensionWindowReport { request_id, json } => {
-                59u16.encode(out);
+                60u16.encode(out);
                 request_id.encode(out);
                 json.encode(out);
             }
@@ -4120,7 +4144,7 @@ impl EngineCommand {
                 window_key,
                 has_window_key,
             } => {
-                60u16.encode(out);
+                61u16.encode(out);
                 request_id.encode(out);
                 window_request_id.encode(out);
                 error.encode(out);
@@ -4131,7 +4155,7 @@ impl EngineCommand {
                 request_id,
                 view_id,
             } => {
-                61u16.encode(out);
+                62u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
             }
@@ -4140,7 +4164,7 @@ impl EngineCommand {
                 view_id,
                 zoom,
             } => {
-                62u16.encode(out);
+                63u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
                 zoom.encode(out);
@@ -4150,7 +4174,7 @@ impl EngineCommand {
                 view_id,
                 muted,
             } => {
-                63u16.encode(out);
+                64u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
                 muted.encode(out);
@@ -4160,7 +4184,7 @@ impl EngineCommand {
                 view_id,
                 volume,
             } => {
-                64u16.encode(out);
+                65u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
                 volume.encode(out);
@@ -4170,7 +4194,7 @@ impl EngineCommand {
                 view_id,
                 action,
             } => {
-                65u16.encode(out);
+                66u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
                 action.encode(out);
@@ -4180,7 +4204,7 @@ impl EngineCommand {
                 view_id,
                 keep_playing,
             } => {
-                66u16.encode(out);
+                67u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
                 keep_playing.encode(out);
@@ -4189,7 +4213,7 @@ impl EngineCommand {
                 request_id,
                 view_id,
             } => {
-                67u16.encode(out);
+                68u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
             }
@@ -4199,7 +4223,7 @@ impl EngineCommand {
                 area,
                 rect,
             } => {
-                68u16.encode(out);
+                69u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
                 area.encode(out);
@@ -4211,7 +4235,7 @@ impl EngineCommand {
                 width,
                 height,
             } => {
-                69u16.encode(out);
+                70u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
                 width.encode(out);
@@ -4222,7 +4246,7 @@ impl EngineCommand {
                 view_id,
                 options,
             } => {
-                70u16.encode(out);
+                71u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
                 options.encode(out);
@@ -4231,7 +4255,7 @@ impl EngineCommand {
                 request_id,
                 view_id,
             } => {
-                71u16.encode(out);
+                72u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
             }
@@ -4240,7 +4264,7 @@ impl EngineCommand {
                 view_id,
                 source,
             } => {
-                72u16.encode(out);
+                73u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
                 source.encode(out);
@@ -4249,7 +4273,7 @@ impl EngineCommand {
                 request_id,
                 view_id,
             } => {
-                73u16.encode(out);
+                74u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
             }
@@ -4257,7 +4281,7 @@ impl EngineCommand {
                 request_id,
                 view_id,
             } => {
-                74u16.encode(out);
+                75u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
             }
@@ -4266,7 +4290,7 @@ impl EngineCommand {
                 view_id,
                 id,
             } => {
-                75u16.encode(out);
+                76u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
                 id.encode(out);
@@ -4277,7 +4301,7 @@ impl EngineCommand {
                 color,
                 done,
             } => {
-                76u16.encode(out);
+                77u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
                 color.encode(out);
@@ -4288,7 +4312,7 @@ impl EngineCommand {
                 view_id,
                 value,
             } => {
-                77u16.encode(out);
+                78u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
                 value.encode(out);
@@ -4297,7 +4321,7 @@ impl EngineCommand {
                 request_id,
                 notification_id,
             } => {
-                78u16.encode(out);
+                79u16.encode(out);
                 request_id.encode(out);
                 notification_id.encode(out);
             }
@@ -4305,7 +4329,7 @@ impl EngineCommand {
                 request_id,
                 notification_id,
             } => {
-                79u16.encode(out);
+                80u16.encode(out);
                 request_id.encode(out);
                 notification_id.encode(out);
             }
@@ -4313,7 +4337,7 @@ impl EngineCommand {
                 request_id,
                 location,
             } => {
-                80u16.encode(out);
+                81u16.encode(out);
                 request_id.encode(out);
                 location.encode(out);
             }
@@ -4321,12 +4345,12 @@ impl EngineCommand {
                 request_id,
                 preferences,
             } => {
-                81u16.encode(out);
+                82u16.encode(out);
                 request_id.encode(out);
                 preferences.encode(out);
             }
             Self::SetProxy { request_id, proxy } => {
-                82u16.encode(out);
+                83u16.encode(out);
                 request_id.encode(out);
                 proxy.encode(out);
             }
@@ -4334,7 +4358,7 @@ impl EngineCommand {
                 request_id,
                 view_id,
             } => {
-                83u16.encode(out);
+                84u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
             }
@@ -4345,7 +4369,7 @@ impl EngineCommand {
                 permission,
                 setting,
             } => {
-                84u16.encode(out);
+                85u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
                 origin.encode(out);
@@ -4353,11 +4377,11 @@ impl EngineCommand {
                 setting.encode(out);
             }
             Self::ListSiteData { request_id } => {
-                85u16.encode(out);
+                86u16.encode(out);
                 request_id.encode(out);
             }
             Self::ClearSite { request_id, site } => {
-                86u16.encode(out);
+                87u16.encode(out);
                 request_id.encode(out);
                 site.encode(out);
             }
@@ -4365,22 +4389,22 @@ impl EngineCommand {
                 request_id,
                 options,
             } => {
-                87u16.encode(out);
+                88u16.encode(out);
                 request_id.encode(out);
                 options.encode(out);
             }
             Self::SetBlockList { request_id, list } => {
-                88u16.encode(out);
+                89u16.encode(out);
                 request_id.encode(out);
                 list.encode(out);
             }
             Self::RemoveBlockList { request_id, id } => {
-                89u16.encode(out);
+                90u16.encode(out);
                 request_id.encode(out);
                 id.encode(out);
             }
             Self::SetBlockRules { request_id, rules } => {
-                90u16.encode(out);
+                91u16.encode(out);
                 request_id.encode(out);
                 rules.encode(out);
             }
@@ -4389,7 +4413,7 @@ impl EngineCommand {
                 site,
                 enabled,
             } => {
-                91u16.encode(out);
+                92u16.encode(out);
                 request_id.encode(out);
                 site.encode(out);
                 enabled.encode(out);
@@ -4399,7 +4423,7 @@ impl EngineCommand {
                 url,
                 max_bytes,
             } => {
-                92u16.encode(out);
+                93u16.encode(out);
                 request_id.encode(out);
                 url.encode(out);
                 max_bytes.encode(out);
@@ -4412,7 +4436,7 @@ impl EngineCommand {
                 username,
                 password,
             } => {
-                93u16.encode(out);
+                94u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
                 document.encode(out);
@@ -4421,11 +4445,11 @@ impl EngineCommand {
                 password.encode(out);
             }
             Self::GetProcesses { request_id } => {
-                94u16.encode(out);
+                95u16.encode(out);
                 request_id.encode(out);
             }
             Self::EndProcess { request_id, pid } => {
-                95u16.encode(out);
+                96u16.encode(out);
                 request_id.encode(out);
                 pid.encode(out);
             }
@@ -4433,7 +4457,7 @@ impl EngineCommand {
                 request_id,
                 enabled,
             } => {
-                96u16.encode(out);
+                97u16.encode(out);
                 request_id.encode(out);
                 enabled.encode(out);
             }
@@ -4869,9 +4893,22 @@ impl EngineCommand {
             45 => {
                 let request_id = Wire::decode(reader)?;
                 let path = Wire::decode(reader)?;
-                Self::ExtensionInstall { request_id, path }
+                let unattended = Wire::decode(reader)?;
+                Self::ExtensionInstall {
+                    request_id,
+                    path,
+                    unattended,
+                }
             }
             46 => {
+                let request_id = Wire::decode(reader)?;
+                let extension_id = Wire::decode(reader)?;
+                Self::RestorePasswordManager {
+                    request_id,
+                    extension_id,
+                }
+            }
+            47 => {
                 let request_id = Wire::decode(reader)?;
                 let prompt_id = Wire::decode(reader)?;
                 let accept = Wire::decode(reader)?;
@@ -4881,7 +4918,7 @@ impl EngineCommand {
                     accept,
                 }
             }
-            47 => {
+            48 => {
                 let request_id = Wire::decode(reader)?;
                 let prompt_id = Wire::decode(reader)?;
                 let accept = Wire::decode(reader)?;
@@ -4891,7 +4928,7 @@ impl EngineCommand {
                     accept,
                 }
             }
-            48 => {
+            49 => {
                 let request_id = Wire::decode(reader)?;
                 let extension_id = Wire::decode(reader)?;
                 let enabled = Wire::decode(reader)?;
@@ -4901,7 +4938,7 @@ impl EngineCommand {
                     enabled,
                 }
             }
-            49 => {
+            50 => {
                 let request_id = Wire::decode(reader)?;
                 let extension_id = Wire::decode(reader)?;
                 Self::ExtensionRemove {
@@ -4909,7 +4946,7 @@ impl EngineCommand {
                     extension_id,
                 }
             }
-            50 => {
+            51 => {
                 let request_id = Wire::decode(reader)?;
                 let extension_id = Wire::decode(reader)?;
                 let allowed = Wire::decode(reader)?;
@@ -4919,7 +4956,7 @@ impl EngineCommand {
                     allowed,
                 }
             }
-            51 => {
+            52 => {
                 let request_id = Wire::decode(reader)?;
                 let extension_id = Wire::decode(reader)?;
                 let pinned = Wire::decode(reader)?;
@@ -4929,7 +4966,7 @@ impl EngineCommand {
                     pinned,
                 }
             }
-            52 => {
+            53 => {
                 let request_id = Wire::decode(reader)?;
                 let enabled = Wire::decode(reader)?;
                 Self::ExtensionSetAllowUnsigned {
@@ -4937,7 +4974,7 @@ impl EngineCommand {
                     enabled,
                 }
             }
-            53 => {
+            54 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 let extension_id = Wire::decode(reader)?;
@@ -4947,7 +4984,7 @@ impl EngineCommand {
                     extension_id,
                 }
             }
-            54 => {
+            55 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 let extension_id = Wire::decode(reader)?;
@@ -4957,7 +4994,7 @@ impl EngineCommand {
                     extension_id,
                 }
             }
-            55 => {
+            56 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 let extension_id = Wire::decode(reader)?;
@@ -4967,7 +5004,7 @@ impl EngineCommand {
                     extension_id,
                 }
             }
-            56 => {
+            57 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 let shortcut = Wire::decode(reader)?;
@@ -4977,7 +5014,7 @@ impl EngineCommand {
                     shortcut,
                 }
             }
-            57 => {
+            58 => {
                 let request_id = Wire::decode(reader)?;
                 let shortcuts_json = Wire::decode(reader)?;
                 Self::ExtensionReserveShortcuts {
@@ -4985,7 +5022,7 @@ impl EngineCommand {
                     shortcuts_json,
                 }
             }
-            58 => {
+            59 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 Self::ExtensionClosePopup {
@@ -4993,12 +5030,12 @@ impl EngineCommand {
                     view_id,
                 }
             }
-            59 => {
+            60 => {
                 let request_id = Wire::decode(reader)?;
                 let json = Wire::decode(reader)?;
                 Self::ExtensionWindowReport { request_id, json }
             }
-            60 => {
+            61 => {
                 let request_id = Wire::decode(reader)?;
                 let window_request_id = Wire::decode(reader)?;
                 let error = Wire::decode(reader)?;
@@ -5012,7 +5049,7 @@ impl EngineCommand {
                     has_window_key,
                 }
             }
-            61 => {
+            62 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 Self::HardReload {
@@ -5020,7 +5057,7 @@ impl EngineCommand {
                     view_id,
                 }
             }
-            62 => {
+            63 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 let zoom = Wire::decode(reader)?;
@@ -5030,7 +5067,7 @@ impl EngineCommand {
                     zoom,
                 }
             }
-            63 => {
+            64 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 let muted = Wire::decode(reader)?;
@@ -5040,7 +5077,7 @@ impl EngineCommand {
                     muted,
                 }
             }
-            64 => {
+            65 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 let volume = Wire::decode(reader)?;
@@ -5050,7 +5087,7 @@ impl EngineCommand {
                     volume,
                 }
             }
-            65 => {
+            66 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 let action = Wire::decode(reader)?;
@@ -5060,7 +5097,7 @@ impl EngineCommand {
                     action,
                 }
             }
-            66 => {
+            67 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 let keep_playing = Wire::decode(reader)?;
@@ -5070,7 +5107,7 @@ impl EngineCommand {
                     keep_playing,
                 }
             }
-            67 => {
+            68 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 Self::ExitFullscreen {
@@ -5078,7 +5115,7 @@ impl EngineCommand {
                     view_id,
                 }
             }
-            68 => {
+            69 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 let area = Wire::decode(reader)?;
@@ -5090,7 +5127,7 @@ impl EngineCommand {
                     rect,
                 }
             }
-            69 => {
+            70 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 let width = Wire::decode(reader)?;
@@ -5102,7 +5139,7 @@ impl EngineCommand {
                     height,
                 }
             }
-            70 => {
+            71 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 let options = Wire::decode(reader)?;
@@ -5112,7 +5149,7 @@ impl EngineCommand {
                     options,
                 }
             }
-            71 => {
+            72 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 Self::GetPageSource {
@@ -5120,7 +5157,7 @@ impl EngineCommand {
                     view_id,
                 }
             }
-            72 => {
+            73 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 let source = Wire::decode(reader)?;
@@ -5130,7 +5167,7 @@ impl EngineCommand {
                     source,
                 }
             }
-            73 => {
+            74 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 Self::GetViewHistory {
@@ -5138,7 +5175,7 @@ impl EngineCommand {
                     view_id,
                 }
             }
-            74 => {
+            75 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 Self::SnapshotView {
@@ -5146,7 +5183,7 @@ impl EngineCommand {
                     view_id,
                 }
             }
-            75 => {
+            76 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 let id = Wire::decode(reader)?;
@@ -5156,7 +5193,7 @@ impl EngineCommand {
                     id,
                 }
             }
-            76 => {
+            77 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 let color = Wire::decode(reader)?;
@@ -5168,7 +5205,7 @@ impl EngineCommand {
                     done,
                 }
             }
-            77 => {
+            78 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 let value = Wire::decode(reader)?;
@@ -5178,7 +5215,7 @@ impl EngineCommand {
                     value,
                 }
             }
-            78 => {
+            79 => {
                 let request_id = Wire::decode(reader)?;
                 let notification_id = Wire::decode(reader)?;
                 Self::ClickNotification {
@@ -5186,7 +5223,7 @@ impl EngineCommand {
                     notification_id,
                 }
             }
-            79 => {
+            80 => {
                 let request_id = Wire::decode(reader)?;
                 let notification_id = Wire::decode(reader)?;
                 Self::CloseNotification {
@@ -5194,7 +5231,7 @@ impl EngineCommand {
                     notification_id,
                 }
             }
-            80 => {
+            81 => {
                 let request_id = Wire::decode(reader)?;
                 let location = Wire::decode(reader)?;
                 Self::SetLocation {
@@ -5202,7 +5239,7 @@ impl EngineCommand {
                     location,
                 }
             }
-            81 => {
+            82 => {
                 let request_id = Wire::decode(reader)?;
                 let preferences = Wire::decode(reader)?;
                 Self::SetPreferences {
@@ -5210,12 +5247,12 @@ impl EngineCommand {
                     preferences,
                 }
             }
-            82 => {
+            83 => {
                 let request_id = Wire::decode(reader)?;
                 let proxy = Wire::decode(reader)?;
                 Self::SetProxy { request_id, proxy }
             }
-            83 => {
+            84 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 Self::GetSiteInfo {
@@ -5223,7 +5260,7 @@ impl EngineCommand {
                     view_id,
                 }
             }
-            84 => {
+            85 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 let origin = Wire::decode(reader)?;
@@ -5237,16 +5274,16 @@ impl EngineCommand {
                     setting,
                 }
             }
-            85 => {
+            86 => {
                 let request_id = Wire::decode(reader)?;
                 Self::ListSiteData { request_id }
             }
-            86 => {
+            87 => {
                 let request_id = Wire::decode(reader)?;
                 let site = Wire::decode(reader)?;
                 Self::ClearSite { request_id, site }
             }
-            87 => {
+            88 => {
                 let request_id = Wire::decode(reader)?;
                 let options = Wire::decode(reader)?;
                 Self::ClearData {
@@ -5254,22 +5291,22 @@ impl EngineCommand {
                     options,
                 }
             }
-            88 => {
+            89 => {
                 let request_id = Wire::decode(reader)?;
                 let list = Wire::decode(reader)?;
                 Self::SetBlockList { request_id, list }
             }
-            89 => {
+            90 => {
                 let request_id = Wire::decode(reader)?;
                 let id = Wire::decode(reader)?;
                 Self::RemoveBlockList { request_id, id }
             }
-            90 => {
+            91 => {
                 let request_id = Wire::decode(reader)?;
                 let rules = Wire::decode(reader)?;
                 Self::SetBlockRules { request_id, rules }
             }
-            91 => {
+            92 => {
                 let request_id = Wire::decode(reader)?;
                 let site = Wire::decode(reader)?;
                 let enabled = Wire::decode(reader)?;
@@ -5279,7 +5316,7 @@ impl EngineCommand {
                     enabled,
                 }
             }
-            92 => {
+            93 => {
                 let request_id = Wire::decode(reader)?;
                 let url = Wire::decode(reader)?;
                 let max_bytes = Wire::decode(reader)?;
@@ -5289,7 +5326,7 @@ impl EngineCommand {
                     max_bytes,
                 }
             }
-            93 => {
+            94 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 let document = Wire::decode(reader)?;
@@ -5305,16 +5342,16 @@ impl EngineCommand {
                     password,
                 }
             }
-            94 => {
+            95 => {
                 let request_id = Wire::decode(reader)?;
                 Self::GetProcesses { request_id }
             }
-            95 => {
+            96 => {
                 let request_id = Wire::decode(reader)?;
                 let pid = Wire::decode(reader)?;
                 Self::EndProcess { request_id, pid }
             }
-            96 => {
+            97 => {
                 let request_id = Wire::decode(reader)?;
                 let enabled = Wire::decode(reader)?;
                 Self::SetDevTools {

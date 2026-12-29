@@ -99,7 +99,8 @@ pub(super) fn wanted(s: &State) -> Preferences {
         // Per site it is a filter rule, see `blocking`.
         javascript: true,
         default_zoom: default_zoom(s),
-        report_logins: s.config.on("passwords.save") || s.config.on("passwords.fill"),
+        report_logins: s.handles_passwords("passwords.save")
+            || s.handles_passwords("passwords.fill"),
         content_blocking: blocking::is_needed(s),
     }
 }

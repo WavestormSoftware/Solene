@@ -331,6 +331,11 @@ fn ads(s: &State, t: &ThemeTokens) -> Vec<El> {
         "",
         ui::number(t, blocked, size::BODY, REGULAR, t.text_secondary),
     ));
+    if super::blocking::rests(s) {
+        let note = "Solene's own blocker rests while uBlock Origin runs. Strict uses both.";
+        let name = "uBlock Origin blocks ads and trackers";
+        rows.push(ui::setting_row(t, name, note, rune::el()));
+    }
     if !status.on {
         return rows;
     }

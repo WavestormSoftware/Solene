@@ -9,5 +9,6 @@ description = "Browser logic without UI, engine or network: address bar, sun, fi
 lopdf = { version = "0.48", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }
+sha2 = "0.11"
 solene-core = { path = "../solene-core" }
 toml = { version = "1", default-features = false, features = ["parse", "display", "serde", "std"] }

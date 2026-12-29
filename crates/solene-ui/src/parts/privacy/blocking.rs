@@ -15,6 +15,7 @@ use solene_services::adblock::{
     self, CATALOGUE, Category, Entry, Request, Response, RuleError, check_rules, default_selection,
     find_list, normalize_site, system_locales,
 };
+use solene_services::addons::UBLOCK_ORIGIN;
 use solene_store::{Area, sites};
 
 use crate::state::State;
@@ -24,6 +25,8 @@ const MAX_BYTES: u32 = 32 << 20;
 const FIRST_LOOK: Duration = Duration::from_secs(15);
 const LOOK_AGAIN: Duration = Duration::from_secs(30 * 60);
 const BETWEEN: Duration = Duration::from_secs(2);
+/// Whether uBlock Origin does the work is known by then.
+const EXTENSIONS_KNOWN: Duration = Duration::from_secs(3);
 /// A download that takes longer is given up.
 const TOO_LONG: Duration = Duration::from_secs(180);
 /// Without a network a list is tried again after these; then it counts as
@@ -51,6 +54,8 @@ pub(super) struct Blocking {
     dir: Option<PathBuf>,
     lists: Lists,
     applied: Option<Choice>,
+    /// Since when it waits to hear which extensions there are.
+    asked: Option<Instant>,
     /// Lists the engine got from us.
     given: BTreeSet<String>,
     /// The seat that works on it, and since when.
@@ -141,8 +146,30 @@ pub(crate) fn status(s: &State) -> Status {
     }
 }
 
-fn is_on(s: &State) -> bool {
-    s.config.text("privacy.adblock") != "off"
+/// Two blockers do the work twice, and Solene's hides from uBlock Origin what
+/// it blocked. So it rests while the other one runs in every window, unless
+/// the user changed something about it.
+pub(super) fn rests(s: &State) -> bool {
+    let untouched = [
+        "privacy.adblock",
+        "privacy.adblock_lists",
+        "privacy.adblock_custom",
+    ];
+    let mut all = s.extensions.installed.iter();
+    untouched.iter().all(|key| s.config.is_default(key))
+        && all.any(|one| {
+            one.id == UBLOCK_ORIGIN
+                && one.enabled
+                && one.private_allowed
+                && !one.private_refused
+                && !one.blocked
+                && !one.removed
+                && one.load_error.is_none()
+        })
+}
+
+pub(crate) fn is_on(s: &State) -> bool {
+    s.config.text("privacy.adblock") != "off" && !rests(s)
 }
 
 /// Turning scripts off for a site is a filter rule too.
@@ -162,7 +189,11 @@ pub(super) fn is_needed(s: &State) -> bool {
 
 fn choice(s: &State) -> Choice {
     Choice {
-        level: s.config.text("privacy.adblock"),
+        level: if rests(s) {
+            "off".into()
+        } else {
+            s.config.text("privacy.adblock")
+        },
         lists: s.config.list("privacy.adblock_lists"),
         custom: s.config.list("privacy.adblock_custom"),
     }
@@ -352,8 +383,13 @@ pub(super) fn sync(s: &mut State) {
         return;
     };
     let choice = choice(s);
+    let unsure = s.extensions.started && !s.extensions.known;
     let (same, during_download) = {
         let blocking = &mut s.parts.privacy.shared.borrow_mut().blocking;
+        if unsure && now.duration_since(*blocking.asked.get_or_insert(now)) < EXTENSIONS_KNOWN {
+            // Loading the lists only to drop them again would cost seconds.
+            return;
+        }
         if blocking.applying.is_some() {
             return;
         }

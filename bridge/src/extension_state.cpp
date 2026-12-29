@@ -328,6 +328,12 @@ void BridgeEngine::handle(commands::ExtensionsList const& command)
         }
     }
 
+#if SOLENE_ENGINE_PATCHED
+    // The extension that turned the browser's own password saving off last, also while it doesn't run.
+    if (auto manager = WebView::ExtensionRegistry::password_manager(); manager.has_value())
+        root.set("password_manager"sv, manager.release_value());
+    root.set("password_saving"sv, WebView::ExtensionRegistry::password_saving_enabled());
+#endif
     root.set("extensions"sv, move(extensions));
     root.set("toolbar"sv, move(toolbar));
     root.set("shortcuts"sv, move(shortcuts));

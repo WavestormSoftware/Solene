@@ -155,7 +155,7 @@ pub(crate) struct State {
     pub engine: Box<dyn Engine>,
     /// Shared with the other windows; absent in tests.
     pub(crate) hub: Option<Arc<crate::shell::Hub>>,
-    window_id: u32,
+    pub(crate) window_id: u32,
     /// Set in a window that only shows one video.
     pub(crate) video: Option<crate::parts::page::video::Video>,
     pub(crate) asks: Vec<crate::shell::Ask>,
@@ -242,6 +242,7 @@ pub(crate) fn setup_state(s: &mut State, waker: Waker) {
     // Apply the configured search engine and the opt-in suggestions setting
     // once the real app starts; tests using Runtime directly do not send it.
     let _ = s.sync_search_engine();
+    crate::parts::extras::start(s);
     s.start_extensions();
     crate::parts::privacy::start(s);
 }

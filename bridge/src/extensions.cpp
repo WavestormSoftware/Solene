@@ -75,12 +75,42 @@ void BridgeEngine::handle(commands::ExtensionInstall const& command)
             if (auto combined = String::formatted("{} {}", error.message, error.detail); !combined.is_error())
                 text = combined.release_value();
         }
+        if (command.unattended) {
+            reply_error(command, Failure::Backend, text.bytes_as_string_view());
+            return;
+        }
         handle_show_extension_notice("Couldn’t install extension"_string, text);
         reply_ok(command);
         return;
     }
+    if (command.unattended) {
+        auto const& found = prompt.value();
+        if (!found.is_signed || found.is_reapproval || found.replaces_folder_copy) {
+            WebView::Application::the().answer_extension_install(found.request_id, false);
+            reply_error(command, Failure::Backend, "this extension needs your approval"sv);
+            return;
+        }
+        if (!found.is_update || found.groups.is_empty()) {
+            WebView::Application::the().answer_extension_install(found.request_id, true);
+            reply_ok(command);
+            return;
+        }
+    }
     handle_show_extension_install_prompt(prompt.value());
     reply_ok(command);
+}
+
+void BridgeEngine::handle(commands::RestorePasswordManager const& command)
+{
+    if (!require_extensions(command))
+        return;
+#if SOLENE_ENGINE_PATCHED
+    WebView::ExtensionRegistry::restore_password_manager(command.extension_id.bytes_as_string_view());
+    WebView::Application::the().extension_settings_may_have_changed();
+    reply_ok(command);
+#else
+    reply_needs_patched_engine(command);
+#endif
 }
 
 void BridgeEngine::handle(commands::AnswerExtensionInstall const& command)

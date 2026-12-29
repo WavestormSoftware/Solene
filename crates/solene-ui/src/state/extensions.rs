@@ -161,6 +161,8 @@ pub(crate) struct ExtensionPermissionPrompt {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct ParsedExtensionsState {
+    pub(crate) password_manager: Option<String>,
+    pub(crate) passwords_taken: bool,
     pub(crate) allow_unsigned: bool,
     pub(crate) installed: Vec<ExtensionInfo>,
     pub(crate) toolbar: Vec<ExtensionToolbarItem>,
@@ -238,6 +240,12 @@ pub(crate) struct ExtensionsUi {
     /// an ExtensionsChanged event). Tests that never start extensions keep
     /// seeing only the commands their feature expects.
     pub(crate) started: bool,
+    /// The engine told once which extensions there are.
+    pub(crate) known: bool,
+    /// Turned Solene's own password saving off last, and whether that holds
+    /// now: it doesn't while the extension is off.
+    pub(crate) password_manager: Option<String>,
+    pub(crate) passwords_taken: bool,
     pub(crate) allow_unsigned: bool,
     pub(crate) installed: Vec<ExtensionInfo>,
     pub(crate) toolbar: Vec<ExtensionToolbarItem>,
@@ -691,6 +699,8 @@ pub(crate) fn parse_extensions_state_json(json: &str) -> Option<ParsedExtensions
         .filter(|item| item.is_object())
         .and_then(parse_popup);
     Some(ParsedExtensionsState {
+        password_manager: value_str(&root, "password_manager"),
+        passwords_taken: !value_bool(&root, "password_saving", true),
         allow_unsigned,
         installed,
         toolbar,
@@ -866,6 +876,21 @@ fn reserved_shortcuts_signature(chords: &[String]) -> String {
 // ---------------------------------------------------------------------------
 
 impl State {
+    /// The extension that looks after the passwords instead of Solene.
+    pub(crate) fn passwords_extension(&self) -> Option<&ExtensionInfo> {
+        let ui = &self.extensions;
+        let id = ui
+            .password_manager
+            .as_ref()
+            .filter(|_| ui.passwords_taken)?;
+        ui.installed.iter().find(|extension| extension.id == *id)
+    }
+
+    /// Whether Solene may save or fill in passwords, as the setting says.
+    pub(crate) fn handles_passwords(&self, setting: &str) -> bool {
+        self.config.on(setting) && self.passwords_extension().is_none()
+    }
+
     pub(crate) fn active_tab_view(&self) -> Option<ViewId> {
         self.browser.active_tab().and_then(|tab| tab.view)
     }
@@ -1072,6 +1097,9 @@ impl State {
             windows: previous.windows,
             last_window_key: previous.last_window_key,
             started: previous.started,
+            known: true,
+            password_manager: parsed.password_manager,
+            passwords_taken: parsed.passwords_taken,
             allow_unsigned: parsed.allow_unsigned,
             installed: parsed.installed,
             toolbar: parsed.toolbar,
@@ -1278,7 +1306,11 @@ impl State {
         self.extensions.install_status = Some(format!("Installing {name}…"));
         let path = text.to_string();
         let request_id = self.next_request();
-        self.send_untracked(EngineCommand::ExtensionInstall { request_id, path });
+        self.send_untracked(EngineCommand::ExtensionInstall {
+            request_id,
+            path,
+            unattended: false,
+        });
         true
     }
 

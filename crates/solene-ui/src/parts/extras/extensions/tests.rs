@@ -10,8 +10,8 @@ use solene_engine::{
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-type CommandLog = Arc<Mutex<Vec<EngineCommand>>>;
-type EventQueue = Arc<Mutex<VecDeque<EngineEvent>>>;
+pub(super) type CommandLog = Arc<Mutex<Vec<EngineCommand>>>;
+pub(super) type EventQueue = Arc<Mutex<VecDeque<EngineEvent>>>;
 
 struct FakeEngine {
     commands: CommandLog,
@@ -59,12 +59,12 @@ impl Engine for FakeEngine {
     }
 }
 
-fn fake_state() -> (State, CommandLog, EventQueue) {
+pub(super) fn fake_state() -> (State, CommandLog, EventQueue) {
     let (engine, commands, events) = FakeEngine::new();
     (State::for_test(Box::new(engine)), commands, events)
 }
 
-fn take_commands(commands: &CommandLog) -> Vec<EngineCommand> {
+pub(super) fn take_commands(commands: &CommandLog) -> Vec<EngineCommand> {
     std::mem::take(&mut *commands.lock().unwrap())
 }
 

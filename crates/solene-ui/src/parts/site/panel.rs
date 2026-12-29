@@ -242,7 +242,7 @@ fn certificate(t: &ThemeTokens, info: &ConnectionInfo) -> El {
 fn switches(s: &State, t: &ThemeTokens, view: ViewId, url: &str) -> El {
     let blocked = s.page(view).map_or(0, |page| page.blocked);
     let mut rows = col().w_full();
-    if s.config.text("privacy.adblock") != "off" {
+    if privacy::blocks_ads(s) {
         let blocks = privacy::blocking_for_site(s, url);
         let note = match (blocks, blocked) {
             (false, _) => "Off on this site".to_string(),
@@ -268,24 +268,24 @@ fn switches(s: &State, t: &ThemeTokens, view: ViewId, url: &str) -> El {
                 s.site_facts_mut(view).reload = true;
             }),
         ));
-        let scripts = privacy::scripts_for_site(s, url);
-        rows = rows.child(entry(
-            t,
-            &icons::FILE_CODE_2,
-            "JavaScript",
-            if scripts {
-                ""
-            } else {
-                "Many pages need it to work"
-            },
-            choice(t, "site-scripts", "JavaScript", scripts, |s, view, on| {
-                if let Some(url) = s.view_url(view).map(str::to_string) {
-                    privacy::set_scripts_for_site(s, &url, on);
-                }
-                s.site_facts_mut(view).reload = true;
-            }),
-        ));
     }
+    let scripts = privacy::scripts_for_site(s, url);
+    rows = rows.child(entry(
+        t,
+        &icons::FILE_CODE_2,
+        "JavaScript",
+        if scripts {
+            ""
+        } else {
+            "Many pages need it to work"
+        },
+        choice(t, "site-scripts", "JavaScript", scripts, |s, view, on| {
+            if let Some(url) = s.view_url(view).map(str::to_string) {
+                privacy::set_scripts_for_site(s, &url, on);
+            }
+            s.site_facts_mut(view).reload = true;
+        }),
+    ));
     let dark = tools::darkens(s, url);
     rows = rows.child(entry(
         t,

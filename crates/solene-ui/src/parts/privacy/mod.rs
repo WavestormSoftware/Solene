@@ -34,7 +34,8 @@ use crate::state::{SceneEntry, State};
 use crate::theme::ThemeTokens;
 
 pub(crate) use blocking::{
-    blocking_for_site, scripts_for_site, set_blocking_for_site, set_scripts_for_site,
+    blocking_for_site, is_on as blocks_ads, scripts_for_site, set_blocking_for_site,
+    set_scripts_for_site,
 };
 #[cfg(test)]
 pub(crate) use blocking::{set_my_rules, status, update_now};
