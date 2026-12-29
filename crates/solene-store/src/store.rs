@@ -1,6 +1,6 @@
-use crate::History;
 use crate::db::{self, Db};
 use crate::time::Calendar;
+use crate::{Bookmarks, Favourites, History, Sites};
 use rusqlite::{Connection, Result};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -33,6 +33,9 @@ pub struct Store(Arc<Inner>);
 struct Inner {
     db: Db,
     history: History,
+    bookmarks: Bookmarks,
+    favourites: Favourites,
+    sites: Sites,
     writer: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -81,18 +84,36 @@ impl Store {
         let calendar = Arc::new(Calendar::new()?);
         let (db, inbox) = Db::new(path);
         let (history, load) = History::new(db.clone(), calendar);
+        let bookmarks = Bookmarks::load(db.clone(), &conn)?;
+        let favourites = Favourites::load(db.clone(), &conn)?;
+        let sites = Sites::load(db.clone(), &conn)?;
         let writer = inbox
             .spawn(conn, db.clone(), load)
             .map_err(|error| db::other(error.to_string()))?;
         Ok(Self(Arc::new(Inner {
             db,
             history,
+            bookmarks,
+            favourites,
+            sites,
             writer: Mutex::new(Some(writer)),
         })))
     }
 
     pub fn history(&self) -> &History {
         &self.0.history
+    }
+
+    pub fn bookmarks(&self) -> &Bookmarks {
+        &self.0.bookmarks
+    }
+
+    pub fn favourites(&self) -> &Favourites {
+        &self.0.favourites
+    }
+
+    pub fn sites(&self) -> &Sites {
+        &self.0.sites
     }
 
     /// Counts up whenever the area changes, so that a window can compare it

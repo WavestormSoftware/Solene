@@ -6,15 +6,21 @@
 //! its documentation says otherwise.
 
 pub mod address;
+mod bookmarks;
 mod db;
+mod favourites;
 mod history;
 mod schema;
+pub mod sites;
 mod store;
 mod time;
 
+pub use bookmarks::{Bookmark, BookmarkNode, Bookmarks, ImportedBookmark, ROOT};
+pub use favourites::{Favourite, Favourites};
 pub use history::{
     History, HistoryDay, HistoryDays, HistoryPage, HistoryVisit, ImportedVisit, TopSite, Transition,
 };
+pub use sites::{SiteKey, SiteSettings, Sites};
 pub use store::{Area, Store};
 pub use time::now;
 
