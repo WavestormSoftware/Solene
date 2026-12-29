@@ -25,7 +25,7 @@ pub(crate) struct PageInfo {
 /// A control that the page asks the browser to draw.
 pub(crate) enum Picker {
     Select(SelectRequest),
-    Color(u32),
+    Color,
     Date(DateRequest),
 }
 
@@ -98,8 +98,8 @@ impl State {
                 self.page_mut(view).picker = Some(Picker::Select(request));
                 true
             }
-            EngineEvent::ColorRequested { view_id, color } => {
-                self.page_mut(view_id).picker = Some(Picker::Color(color));
+            EngineEvent::ColorRequested { view_id, .. } => {
+                self.page_mut(view_id).picker = Some(Picker::Color);
                 true
             }
             EngineEvent::DateRequested(request) => {

@@ -280,7 +280,7 @@ fn extension(s: &State, t: &ThemeTokens, index: usize) -> Option<El> {
             }));
     }
     if !count.is_empty() {
-        let (fill, ink) = crate::view::extensions::badge_colors(&item.action, t);
+        let (fill, ink) = crate::parts::extras::badge_colors(&item.action, t);
         button = button.child(
             row()
                 .key(format!("tb-ext-badge-{index}"))

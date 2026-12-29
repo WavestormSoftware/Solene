@@ -13,7 +13,8 @@ pub(crate) fn notices(s: &State, t: &ThemeTokens) -> El {
         let mut card = row()
             .role("status")
             .label(notice.text.clone())
-            .h(44.0)
+            .min_h(44.0)
+            .py(sp(t, 6.0))
             .pl(sp(t, 16.0))
             .pr(sp(t, 6.0))
             .gap(sp(t, 10.0))
@@ -24,7 +25,7 @@ pub(crate) fn notices(s: &State, t: &ThemeTokens) -> El {
         card = card.child(
             plain(t, notice.text.clone(), size::BODY, MEDIUM, t.text)
                 .max_w(420.0)
-                .truncate()
+                .wrap()
                 .a11y_hidden(),
         );
         if let Some(action) = &notice.action {

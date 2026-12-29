@@ -154,7 +154,7 @@ pub(super) fn overlay(s: &State, t: &ThemeTokens) -> Option<El> {
             let at = [x + request.x, y + request.y, request.min_width, 1.0];
             (open.view(t, request), at, 4.0)
         }
-        (Open::Color(open), Picker::Color(_)) => {
+        (Open::Color(open), Picker::Color) => {
             (open.view(t, &s.parts.tools.colors), point(*pointer), 8.0)
         }
         (Open::Date(open), Picker::Date(request)) => (open.view(t, request), point(*pointer), 8.0),

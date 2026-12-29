@@ -471,6 +471,6 @@ pub(super) fn scene(s: &mut State) {
         login("https://forum.example", "robin"),
         login("https://shop.example", "robin@post.example"),
         login("https://shop.example", "team-account"),
-        login("https://travel.with-a-long-name.example", ""),
+        login("https://trips.with-a-long-name.example", ""),
     ]);
 }

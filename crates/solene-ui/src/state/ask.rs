@@ -13,12 +13,6 @@ pub(crate) struct Answers {
 }
 
 impl State {
-    pub(crate) fn apply_pending_focus(&mut self, tx: &mut Tx) {
-        if let Some(key) = self.pending_focus.take() {
-            tx.focus(key, true);
-        }
-    }
-
     /// Send a command and forget the reply.
     pub(crate) fn tell(&mut self, command: impl FnOnce(RequestId) -> EngineCommand) {
         let request_id = self.next_request();
@@ -46,6 +40,8 @@ impl State {
     }
 
     /// Hand an event to the question it answers. Gives it back when there is none.
+    // The event moves straight on; a box would only add a copy.
+    #[allow(clippy::result_large_err)]
     pub(super) fn take_answer(&mut self, event: EngineEvent) -> Result<(), EngineEvent> {
         let Some(id) = event.request_id() else {
             return Err(event);
@@ -96,9 +92,11 @@ pub(crate) struct Notice {
     seconds: f64,
 }
 
+pub(crate) type Act = std::rc::Rc<dyn Fn(&mut State, &mut Tx)>;
+
 pub(crate) struct NoticeAction {
     pub(crate) label: String,
-    pub(crate) run: std::rc::Rc<dyn Fn(&mut State, &mut Tx)>,
+    pub(crate) run: Act,
 }
 
 impl Notice {

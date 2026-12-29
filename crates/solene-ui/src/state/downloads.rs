@@ -267,8 +267,6 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
 
-    use rune::{Env, Runtime};
-
     use solene_engine::{
         DownloadChange, DownloadEntry, DownloadStatus, Engine, EngineCapabilities, EngineCommand,
         EngineError, EngineEvent, WakeCallback,

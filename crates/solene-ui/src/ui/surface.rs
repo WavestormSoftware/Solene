@@ -59,13 +59,17 @@ pub(crate) fn section_title(t: &ThemeTokens, title: impl Into<String>) -> El {
     words(t, title, size::BODY, STRONG, t.text_secondary).role("heading")
 }
 
-/// Rows that belong together, on one quiet surface with lines between them.
-pub(crate) fn group(t: &ThemeTokens, rows: impl IntoIterator<Item = El>) -> El {
-    let fill = if t.dark {
+pub(crate) fn group_fill(t: &ThemeTokens) -> Color {
+    if t.dark {
         Color::WHITE.alpha(0.045)
     } else {
         Color::BLACK.alpha(0.032)
-    };
+    }
+}
+
+/// Rows that belong together, on one quiet surface with lines between them.
+pub(crate) fn group(t: &ThemeTokens, rows: impl IntoIterator<Item = El>) -> El {
+    let fill = group_fill(t);
     let mut card = col().w_full().fill(fill);
     for (index, item) in rows.into_iter().enumerate() {
         if index > 0 {

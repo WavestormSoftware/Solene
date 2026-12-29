@@ -63,7 +63,7 @@ pub(crate) const SCENES: &[SceneEntry] = &[
 
 fn scene(s: &mut State, section: &str) {
     crate::state::reset_browser(s);
-    let tab = s.browser.new_tab(&format!("{PAGE}/{section}"), "Settings");
+    let tab = s.browser.new_tab(format!("{PAGE}/{section}"), "Settings");
     s.browser.active_tab = Some(tab);
     s.browser.finish_load(tab, None, None);
     s.address_focused = false;

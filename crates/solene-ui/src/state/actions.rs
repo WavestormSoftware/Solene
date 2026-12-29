@@ -144,14 +144,6 @@ pub(crate) fn run_action(
             state.open_settings_page();
             true
         }
-        "extensions.manage" => {
-            state.open_extensions_page();
-            true
-        }
-        "extensions.install" => {
-            state.open_extensions_install();
-            true
-        }
         _ => {
             let _ = ev;
             false

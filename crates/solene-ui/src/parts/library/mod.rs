@@ -54,7 +54,7 @@ pub(crate) const SCENES: &[SceneEntry] = &[
 
 fn scene_page(s: &mut State, path: &str, title: &str) {
     crate::state::reset_browser(s);
-    let tab = s.browser.new_tab(&format!("solene://{path}"), title);
+    let tab = s.browser.new_tab(format!("solene://{path}"), title);
     s.browser.active_tab = Some(tab);
     s.browser.finish_load(tab, None, None);
     s.address_focused = false;

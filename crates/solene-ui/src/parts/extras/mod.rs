@@ -1,6 +1,7 @@
 //! Command palette, task manager and diagnostics.
 
 mod diagnostics;
+mod extensions;
 mod palette;
 mod tasks;
 #[cfg(test)]
@@ -13,10 +14,12 @@ use crate::shell::Shell;
 use crate::state::{SceneEntry, State};
 use crate::theme::ThemeTokens;
 
+pub(crate) use extensions::{badge_colors, sidebar_on_left, sidebar_panel};
 pub(crate) use palette::is_open as palette_is_open;
 
 #[derive(Default)]
 pub(crate) struct Ui {
+    extensions: extensions::Ui,
     palette: palette::Ui,
     tasks: tasks::Ui,
 }
@@ -33,6 +36,8 @@ pub(crate) fn action(s: &mut State, action: &str, tx: &mut Tx) -> bool {
     match action {
         "palette.open" => palette::open(s, false, tx),
         "tab.search" => palette::open(s, true, tx),
+        "extensions.manage" => s.open_extensions_page(),
+        "extensions.install" => extensions::install(s, tx),
         "tasks.open" => {
             s.close_popover(tx);
             s.navigate_active("solene://tasks");
@@ -57,11 +62,14 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
 pub(crate) fn page(s: &State, t: &ThemeTokens, _cx: &mut Cx<Shell>, path: &str) -> Option<El> {
     match path.split(['/', '?', '#']).next()? {
         "tasks" => Some(tasks::page(s, t)),
+        "extensions" => Some(extensions::page(s, t)),
         "diagnostics" => Some(diagnostics::page(s, t)),
         _ => None,
     }
 }
 
 pub(crate) fn overlays(s: &State, t: &ThemeTokens, _cx: &mut Cx<Shell>) -> Vec<El> {
-    palette::view(s, t).into_iter().collect()
+    let mut all = extensions::overlays(s, t);
+    all.extend(palette::view(s, t));
+    all
 }

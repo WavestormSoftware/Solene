@@ -193,7 +193,7 @@ impl Place {
                 d,
             ]
         };
-        let sun = sky.sun.unwrap_or_else(|| Position {
+        let sun = sky.sun.unwrap_or(Position {
             across: match sky.moon {
                 Some(moon) if moon.across > 0.5 => 0.0,
                 _ => 1.0,

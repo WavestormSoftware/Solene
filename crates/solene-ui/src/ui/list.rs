@@ -54,12 +54,8 @@ pub(crate) fn initial(title: &str) -> String {
 pub(crate) enum Mark<'a> {
     /// The site's own icon, decoded.
     Picture(&'a rune::Pixels),
-    Glyph(&'static Icon),
     /// First letter on a colour that belongs to the host.
-    Letter {
-        title: &'a str,
-        host: &'a str,
-    },
+    Letter { title: &'a str, host: &'a str },
 }
 
 /// The icon in front of a tab, a favourite or a list entry.
@@ -71,7 +67,6 @@ pub(crate) fn favicon(t: &ThemeTokens, mark: Mark, size: f32) -> El {
             .size(size, size)
             .radius(corner)
             .a11y_hidden(),
-        Mark::Glyph(which) => glyph(which, size, t.tab_text_muted),
         Mark::Letter { title, host } => {
             let hue = host.bytes().fold(7u32, |sum, byte| {
                 sum.wrapping_mul(31).wrapping_add(byte.into())

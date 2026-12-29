@@ -38,7 +38,6 @@ pub(crate) mod size {
     /// Dialog and card titles.
     pub(crate) const TITLE: f32 = 20.0;
     /// Page titles.
-    pub(crate) const PAGE: f32 = 28.0;
     pub(crate) const DISPLAY: f32 = 40.0;
 }
 

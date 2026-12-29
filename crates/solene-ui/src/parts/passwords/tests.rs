@@ -165,7 +165,7 @@ fn only_the_same_origin_is_offered_and_only_a_choice_fills() {
     assert!(page.filled().is_empty(), "nothing before a choice");
     page.click("login-offer-0");
     let wanted = (SITE.to_string(), "robin".to_string(), "first".to_string());
-    assert_eq!(page.filled(), [wanted.clone()]);
+    assert_eq!(page.filled(), std::slice::from_ref(&wanted));
     assert!(!page.has("login-offer"));
     // By keyboard, while the page has the focus.
     page.focus(SITE, false);

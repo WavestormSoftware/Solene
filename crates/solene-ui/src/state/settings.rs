@@ -2,8 +2,6 @@
 //! the shortcut chord editor.
 
 use super::*;
-use solene_core::Density;
-use solene_core::keys;
 
 pub(crate) const BUILTIN_THEMES: &[(&str, &str)] =
     &[("neutral", "Neutral"), ("wavestorm", "Wavestorm")];
@@ -32,14 +30,6 @@ pub(crate) fn toolbar_item_label(name: &str) -> String {
         .unwrap_or_else(|| name.to_string())
 }
 
-pub(crate) fn search_engine_label(name: &str) -> String {
-    SEARCH_ENGINES
-        .iter()
-        .find(|(id, _)| id.eq_ignore_ascii_case(name))
-        .map(|(_, label)| (*label).to_string())
-        .unwrap_or_else(|| name.to_string())
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum CustomThemeResult {
     Ok(solene_core::ThemeFileConfig),
@@ -55,12 +45,6 @@ pub(crate) struct CachedCustomTheme {
     /// Last successfully parsed version of this theme file, kept so a later
     /// broken edit still renders the last good theme while showing the error.
     pub(crate) last_good: Option<solene_core::ThemeFileConfig>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ToolbarSide {
-    Left,
-    Right,
 }
 
 #[derive(Default)]
@@ -85,16 +69,6 @@ pub(crate) fn toolbar_available_items(config: &Config) -> Vec<&'static str> {
         .collect()
 }
 
-fn normalized_sidebar_width(width: i32) -> u16 {
-    let clamped = width.clamp(SIDEBAR_MIN as i32, SIDEBAR_MAX as i32);
-    let snapped = if (clamped as f32 - SIDEBAR_DEFAULT).abs() <= 8.0 {
-        SIDEBAR_DEFAULT as i32
-    } else {
-        clamped
-    };
-    snapped as u16
-}
-
 impl State {
     pub(crate) fn open_settings_page(&mut self) {
         self.settings.status = None;
@@ -105,6 +79,7 @@ impl State {
     }
 
     /// Re-read the themes folder listing and the selected custom theme file.
+    #[cfg(test)]
     pub(crate) fn refresh_themes_from_disk(&mut self) -> bool {
         let listed = self.refresh_custom_themes();
         let theme = self.refresh_theme_cache_inner(true);
@@ -116,6 +91,7 @@ impl State {
         true
     }
 
+    #[cfg(test)]
     pub(crate) fn reload_config_from_disk(&mut self) -> bool {
         let result = self.config_store.reload();
         let failed = match &result {
@@ -301,10 +277,6 @@ impl State {
         self.commit_config(next)
     }
 
-    pub(crate) fn set_appearance_mode(&mut self, mode: AppearanceMode) -> bool {
-        self.update_settings(|config| config.appearance.mode = mode)
-    }
-
     pub(crate) fn set_theme_choice(&mut self, theme: &str) -> bool {
         let theme = theme.trim();
         if theme.is_empty() {
@@ -312,141 +284,6 @@ impl State {
             return false;
         }
         self.update_settings(|config| config.appearance.theme = theme.to_string())
-    }
-
-    pub(crate) fn set_density(&mut self, density: Density) -> bool {
-        self.update_settings(|config| config.appearance.density = density)
-    }
-
-    pub(crate) fn set_accent(&mut self, accent: &str) -> bool {
-        let accent = accent.trim();
-        if accent.is_empty() {
-            self.settings.error = Some("Accent name cannot be empty.".to_string());
-            return false;
-        }
-        self.update_settings(|config| config.appearance.accent = accent.to_string())
-    }
-
-    pub(crate) fn set_tabs_layout(&mut self, tabs: solene_core::TabsLayout) -> bool {
-        self.update_settings(|config| config.layout.tabs = tabs)
-    }
-
-    pub(crate) fn set_sidebar_side(&mut self, side: SidebarSide) -> bool {
-        self.update_settings(|config| config.layout.sidebar_side = side)
-    }
-
-    pub(crate) fn set_sidebar_width(&mut self, width: i32) -> bool {
-        let width = normalized_sidebar_width(width);
-        self.update_settings(|config| config.layout.sidebar_width = width)
-    }
-
-    pub(crate) fn adjust_sidebar_width(&mut self, delta: i32) -> bool {
-        let next = normalized_sidebar_width(self.config.layout.sidebar_width as i32 + delta);
-        self.update_settings(|config| config.layout.sidebar_width = next)
-    }
-
-    pub(crate) fn set_collapsed(&mut self, collapsed: bool) -> bool {
-        self.update_settings(|config| config.layout.collapsed = collapsed)
-    }
-
-    pub(crate) fn set_frameless(&mut self, frameless: bool) -> bool {
-        self.update_settings(|config| config.layout.frameless = frameless)
-    }
-
-    pub(crate) fn set_page_card(&mut self, page_card: bool) -> bool {
-        self.update_settings(|config| config.layout.page_card = page_card)
-    }
-
-    pub(crate) fn toolbar_add(&mut self, side: ToolbarSide, item: &str) -> bool {
-        if !TOOLBAR_ITEMS.iter().any(|(id, _)| *id == item) {
-            self.settings.error = Some(format!("Unknown toolbar button `{item}`."));
-            self.settings.status = None;
-            return false;
-        }
-        if self.config.toolbar.left.iter().any(|name| name == item)
-            || self.config.toolbar.right.iter().any(|name| name == item)
-        {
-            self.settings.error = Some(format!(
-                "Toolbar already contains {}.",
-                toolbar_item_label(item)
-            ));
-            self.settings.status = None;
-            return false;
-        }
-        self.update_settings(|config| match side {
-            ToolbarSide::Left => config.toolbar.left.push(item.to_string()),
-            ToolbarSide::Right => config.toolbar.right.push(item.to_string()),
-        })
-    }
-
-    pub(crate) fn toolbar_move(&mut self, side: ToolbarSide, index: usize, delta: isize) -> bool {
-        let list = match side {
-            ToolbarSide::Left => &self.config.toolbar.left,
-            ToolbarSide::Right => &self.config.toolbar.right,
-        };
-        let len = list.len();
-        if index >= len {
-            return false;
-        }
-        let target = index as isize + delta;
-        if target < 0 || target >= len as isize {
-            return false;
-        }
-        let target = target as usize;
-        self.update_settings(|config| {
-            let list = match side {
-                ToolbarSide::Left => &mut config.toolbar.left,
-                ToolbarSide::Right => &mut config.toolbar.right,
-            };
-            let item = list.remove(index);
-            list.insert(target, item);
-        })
-    }
-
-    pub(crate) fn toolbar_remove(&mut self, side: ToolbarSide, index: usize) -> bool {
-        let list = match side {
-            ToolbarSide::Left => &self.config.toolbar.left,
-            ToolbarSide::Right => &self.config.toolbar.right,
-        };
-        if index >= list.len() {
-            return false;
-        }
-        self.update_settings(|config| {
-            let list = match side {
-                ToolbarSide::Left => &mut config.toolbar.left,
-                ToolbarSide::Right => &mut config.toolbar.right,
-            };
-            list.remove(index);
-        })
-    }
-
-    pub(crate) fn set_address_bar_layout(&mut self, layout: solene_core::AddressBarLayout) -> bool {
-        self.update_settings(|config| config.toolbar.address_bar = layout)
-    }
-
-    pub(crate) fn set_address_shows(&mut self, shows: AddressShows) -> bool {
-        self.update_settings(|config| config.toolbar.address_shows = shows)
-    }
-
-    pub(crate) fn set_search_engine_choice(&mut self, engine: &str) -> bool {
-        if !SEARCH_ENGINES
-            .iter()
-            .any(|(id, _)| id.eq_ignore_ascii_case(engine))
-        {
-            self.settings.error = Some(format!("Unknown search engine `{engine}`."));
-            self.settings.status = None;
-            return false;
-        }
-        let engine = engine.to_ascii_lowercase();
-        self.update_settings(|config| config.search.default = engine)
-    }
-
-    pub(crate) fn set_search_bangs(&mut self, bangs: bool) -> bool {
-        self.update_settings(|config| config.search.bangs = bangs)
-    }
-
-    pub(crate) fn set_search_suggestions(&mut self, suggestions: bool) -> bool {
-        self.update_settings(|config| config.search.suggestions = suggestions)
     }
 }
 
@@ -506,12 +343,6 @@ mod tests {
         }
     }
 
-    fn state_with(dir: &TempDir, contents: &str) -> State {
-        let path = dir.path.join("solene.toml");
-        std::fs::write(&path, contents).unwrap();
-        State::new(Box::new(NullEngine), ConfigStore::new(path))
-    }
-
     #[test]
     fn invalid_existing_config_prevents_save_and_keeps_inline_error() {
         let dir = TempDir::new("bad-save");
@@ -519,7 +350,7 @@ mod tests {
         std::fs::write(&path, "# bad\n[layout]\nsidebar_width = 10 # why\n").unwrap();
         let mut state = State::new(Box::new(NullEngine), ConfigStore::new(&path));
         assert!(state.settings.error.is_none());
-        assert!(!state.set_density(Density::Compact));
+        assert!(!state.update_settings(|config| config.appearance.density = solene_core::Density::Compact));
         assert_eq!(state.config.layout.sidebar_width, 200);
         let error = state.settings.error.clone().expect("inline error");
         assert!(error.contains("line 3"), "{error}");
@@ -527,55 +358,5 @@ mod tests {
             std::fs::read_to_string(&path).unwrap(),
             "# bad\n[layout]\nsidebar_width = 10 # why\n"
         );
-    }
-
-    #[test]
-    fn toolbar_add_move_remove_rejects_duplicates() {
-        let dir = TempDir::new("toolbar");
-        let mut state = state_with(&dir, "");
-        assert_eq!(
-            state.config.toolbar.left,
-            vec!["sidebar", "back", "forward", "reload"]
-        );
-        assert!(!state.toolbar_add(ToolbarSide::Left, "menu"));
-        assert!(state.settings.error.is_some());
-        assert!(state.toolbar_remove(ToolbarSide::Left, 0));
-        assert_eq!(state.config.toolbar.left, vec!["back", "forward", "reload"]);
-        assert!(state.toolbar_add(ToolbarSide::Right, "sidebar"));
-        assert_eq!(
-            state.config.toolbar.right,
-            vec!["extensions", "downloads", "menu", "sidebar"]
-        );
-        assert!(state.toolbar_move(ToolbarSide::Right, 3, -1));
-        assert_eq!(
-            state.config.toolbar.right,
-            vec!["extensions", "downloads", "sidebar", "menu"]
-        );
-        assert!(!state.toolbar_move(ToolbarSide::Right, 0, -1));
-        assert!(!state.toolbar_move(ToolbarSide::Right, 9, 1));
-        assert!(!state.toolbar_add(ToolbarSide::Right, "sidebar"));
-        assert_eq!(
-            ConfigStore::new(dir.path.join("solene.toml")).config(),
-            &state.config
-        );
-    }
-
-    #[test]
-    fn sidebar_width_clamps_and_snaps_to_200() {
-        let dir = TempDir::new("width");
-        let mut state = state_with(&dir, "");
-        assert_eq!(state.config.layout.sidebar_width, 200);
-        assert!(state.set_sidebar_width(220));
-        assert_eq!(state.config.layout.sidebar_width, 220);
-        assert!(state.set_sidebar_width(196));
-        assert_eq!(state.config.layout.sidebar_width, 200);
-        assert!(state.set_sidebar_width(100));
-        assert_eq!(state.config.layout.sidebar_width, 160);
-        assert!(state.set_sidebar_width(500));
-        assert_eq!(state.config.layout.sidebar_width, 360);
-        assert!(state.adjust_sidebar_width(-20));
-        assert_eq!(state.config.layout.sidebar_width, 340);
-        assert!(state.adjust_sidebar_width(-140));
-        assert_eq!(state.config.layout.sidebar_width, 200);
     }
 }

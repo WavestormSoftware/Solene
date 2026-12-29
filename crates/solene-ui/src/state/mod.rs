@@ -10,8 +10,8 @@ use rune::{
     PointerEvent, TextEdit, Tx, Waker, WheelEvent,
 };
 use solene_core::{
-    AddressShows, AppearanceMode, BrowserState, Config, ConfigError, ConfigStore, LoadState,
-    ReloadResult, RequestId, SidebarSide, TabId, TabState, ViewId,
+    AppearanceMode, BrowserState, Config, ConfigError, ConfigStore, LoadState, ReloadResult,
+    RequestId, SidebarSide, TabId, TabState, ViewId,
 };
 use solene_engine::{
     BufferRecycler, CpuFrame, CreateViewOptions, Engine, EngineCommand, EngineError, EngineEvent,
@@ -72,7 +72,6 @@ pub(crate) use scenes::*;
 pub(crate) use session::*;
 pub(crate) use settings::*;
 pub(crate) use tabs::*;
-pub(crate) use windows::*;
 
 #[cfg(test)]
 pub(crate) fn next_test_id() -> u64 {
@@ -169,6 +168,8 @@ pub(crate) struct State {
     next_request_id: u64,
     answers: Answers,
     pub(crate) notices: Vec<Notice>,
+    /// Key and front page of the other windows, for moving tabs there.
+    pub(crate) other_windows: Vec<(String, String)>,
     notices_moved: bool,
     pub(crate) store: Store,
     pub(crate) parts: crate::parts::Parts,
@@ -350,6 +351,7 @@ impl State {
             next_request_id: 1,
             answers: Answers::default(),
             notices: Vec::new(),
+            other_windows: Vec::new(),
             notices_moved: false,
             store,
             parts: Default::default(),
@@ -1112,16 +1114,6 @@ impl State {
         }
         if self.sync_extension_aux_focus() {
             changed = true;
-        }
-        if self.focused_key.as_deref() == Some(EXTENSION_INSTALL_PATH_KEY) {
-            self.extensions.install_focus = true;
-        } else if self.extensions.install_focus
-            && self
-                .focused_key
-                .as_deref()
-                .is_some_and(|key| key != EXTENSION_INSTALL_PATH_KEY)
-        {
-            self.extensions.install_focus = false;
         }
         changed
     }

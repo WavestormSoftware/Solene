@@ -1,10 +1,7 @@
 //! Root view composition.
 
 mod basics;
-pub(crate) mod extension_popup;
-pub(crate) mod extensions;
 mod prompts;
-mod widgets;
 
 use rune::{Color, Cx, El, PointerEvent, Tx, col, el, row};
 use solene_core::{SidebarSide, TabsLayout};
@@ -93,7 +90,6 @@ fn chrome(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, mut root: El) -> El {
 /// Everything above the window, lowest layer first. Popovers that belong to a
 /// control mount here through `portal(ui::ROOT, ..)`.
 fn overlays(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
-    let (win_w, _) = cx.window_size();
     let mut layer = el()
         .key(crate::ui::ROOT)
         .absolute(0.0, 0.0)
@@ -101,13 +97,9 @@ fn overlays(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
         .h_full()
         .overlay_target(crate::ui::ROOT);
     let old = [
-        extension_popup::popup_scrim(s, t),
-        extension_popup::popup_panel(s, t),
-        extensions::notice(s, t, win_w),
         basics::overlay(s, t, cx),
         // Questions come after page chrome so no page can cover them.
         prompts::overlay(s, t, cx),
-        extensions::modals(s, t, cx),
     ];
     for element in old.into_iter().flatten() {
         layer = layer.child(element);
@@ -237,15 +229,11 @@ mod tests {
             ),
             (
                 "extensions-install-prompt",
-                &[
-                    "ext-install-card",
-                    "ext-install-cancel",
-                    "ext-install-accept",
-                ],
+                &["ext-install", "ext-install-cancel", "ext-install-accept"],
             ),
             (
                 "extensions-permission-prompt",
-                &["ext-perm-card", "ext-perm-deny", "ext-perm-allow"],
+                &["ext-perm", "ext-perm-deny", "ext-perm-allow"],
             ),
             (
                 "extensions-toolbar-popup",

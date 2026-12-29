@@ -104,12 +104,6 @@ impl State {
         self.browser.tab(tab).map(|tab| tab.url.as_str())
     }
 
-    pub(super) fn is_private_view(&self, view: ViewId) -> bool {
-        self.tab_for_view(view)
-            .and_then(|tab| self.browser.tab(tab))
-            .is_some_and(|tab| tab.private)
-    }
-
     pub(super) fn site_load_started(&mut self, view: ViewId, url: &str) {
         let origin = origin_key(url);
         let facts = self.site_facts_mut(view);

@@ -15,7 +15,7 @@ struct Page {
     t: f64,
     /// Frames without a window run through every timer, so a notice is
     /// gone by the next one. This is the newest there was.
-    last: Option<(String, Option<std::rc::Rc<dyn Fn(&mut State, &mut Tx)>>)>,
+    last: Option<(String, Option<crate::state::Act>)>,
 }
 
 impl Page {

@@ -72,14 +72,16 @@ impl Shell {
         &mut self.windows[index].1
     }
 
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.windows.len()
+    }
+
+    #[cfg(test)]
     pub(crate) fn states(&mut self) -> impl Iterator<Item = (&str, &mut State)> {
         self.windows
             .iter_mut()
             .map(|(key, state)| (key.as_str(), state))
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.windows.len()
     }
 
     pub(crate) fn add(&mut self, key: String, state: State) {
@@ -194,14 +196,6 @@ pub(crate) fn on_drag(
     }
 }
 
-/// [`on`] for handlers without a transaction. They run on input, so the
-/// focused window is the right one.
-pub(crate) fn on0<R: 'static>(
-    f: impl Fn(&mut State) -> R + 'static,
-) -> impl Fn(&mut Shell) -> R + 'static {
-    move |shell| f(shell)
-}
-
 /// The text a field edits. Typing always happens in the focused window.
 pub(crate) fn edit(
     f: impl Fn(&mut State) -> &mut TextEdit + 'static,
@@ -223,6 +217,17 @@ pub(crate) fn poll(shell: &mut Shell, t: f64, tx: &mut Tx) -> bool {
     for ask in std::mem::take(&mut shell.windows[index].1.asks) {
         shell.answer(index, ask, tx);
         changed = true;
+    }
+    if shell.windows.len() > 1 || !shell.windows[index].1.other_windows.is_empty() {
+        let others = shell.windows.iter().enumerate();
+        shell.windows[index].1.other_windows = others
+            .filter(|(at, _)| *at != index)
+            .map(|(_, (key, state))| {
+                let tab = state.browser.active_tab();
+                let title = tab.map_or_else(String::new, |tab| tab.title.clone());
+                (key.clone(), title)
+            })
+            .collect();
     }
     changed
 }
@@ -286,15 +291,17 @@ pub(crate) fn quit(shell: &mut Shell, _tx: &mut Tx) {
 /// What a window asks of the app, because it needs more than itself.
 pub(crate) enum Ask {
     Window(Open),
-    MoveTab { tab: TabId, window: String },
+    /// To a window that is open, by its key.
+    MoveTabs {
+        tabs: Vec<TabId>,
+        window: String,
+    },
 }
 
 /// What a new window starts with.
 pub(crate) enum Open {
     Empty,
-    /// A tab from the window that asks.
-    Tab(TabId),
-    /// Several, in this order.
+    /// From the window that asks, in this order.
     Tabs(Vec<TabId>),
     Url(String),
     Session(SessionWindow),
@@ -312,13 +319,6 @@ impl Shell {
                 let mut state = self.windows[from].1.sibling(hub.port(id), id);
                 match open {
                     Open::Empty => {}
-                    Open::Tab(tab) => match self.windows[from].1.detach_tab(tab) {
-                        Some(moved) => state.adopt_only_tab(moved, &hub),
-                        None => {
-                            hub.close(id);
-                            return;
-                        }
-                    },
                     Open::Tabs(tabs) => {
                         let from = &mut self.windows[from].1;
                         let front = from.browser.active_tab_id();
@@ -348,9 +348,12 @@ impl Shell {
                 let geometry = self.windows[self.focused].1.geometry;
                 tx.open_shared_window(crate::app::window_spec(key, geometry));
             }
-            Ask::MoveTab { tab, window } => {
+            Ask::MoveTabs { tabs, window } => {
                 let from = self.windows[from].0.clone();
-                if let Some(id) = self.move_tab(&from, &window, tab) {
+                let moved = tabs
+                    .into_iter()
+                    .map(|tab| self.move_tab(&from, &window, tab));
+                if let Some(id) = moved.flatten().last() {
                     self.window_mut(Some(&window)).select_tab(id);
                 }
             }
@@ -370,13 +373,6 @@ impl Shell {
             let _ = state.engine.shutdown();
         }
     }
-}
-
-/// [`edit`] for a field that may be gone.
-pub(crate) fn edit_opt(
-    f: impl Fn(&mut State) -> Option<&mut TextEdit> + 'static,
-) -> impl Fn(&mut Shell) -> Option<&mut TextEdit> + 'static {
-    move |shell| f(shell)
 }
 
 pub(crate) fn view(shell: &Shell, cx: &mut Cx<Shell>) -> El {

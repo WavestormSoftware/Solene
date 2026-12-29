@@ -1,17 +1,18 @@
 //! Extension popup overlay and side panel surfaces.
 
 use rune::{
-    Align, Color, Drag, El, KeyEvent, PointerButton, PointerEvent, Side, SurfaceFit, Tx,
-    WheelEvent, col, el, icon, row,
+    Align, Drag, El, KeyEvent, PointerButton, PointerEvent, Side, SurfaceFit, Transition, Tx,
+    WheelEvent, col, el, row,
 };
 use solene_core::ViewId;
 
 use crate::icons::{PUZZLE, X};
 use crate::state::{EXTENSION_POPUP_SURFACE_KEY, EXTENSION_SIDEBAR_SURFACE_KEY, State};
 use crate::theme::ThemeTokens;
-use crate::view::widgets::{focus_border, ui_text};
+use crate::ui::{self, IconButton, MEDIUM, size, sp};
 
 const SIDEBAR_PANEL_WIDTH: f32 = 360.0;
+const GAP: f32 = 6.0;
 
 pub(crate) fn sidebar_on_left(s: &State) -> bool {
     use solene_core::{SidebarSide, TabsLayout};
@@ -91,7 +92,7 @@ fn has_frame(s: &State, view_id: ViewId) -> bool {
     s.extension_aux_has_frame(view_id)
 }
 
-pub(crate) fn popup_scrim(s: &State, t: &ThemeTokens) -> Option<El> {
+pub(super) fn popup_scrim(s: &State) -> Option<El> {
     if !s.extensions.popup_is_open() {
         return None;
     }
@@ -100,7 +101,6 @@ pub(crate) fn popup_scrim(s: &State, t: &ThemeTokens) -> Option<El> {
             .role("presentation")
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .hit()
-            .fill(Color::BLACK.alpha(if t.dark { 0.16 } else { 0.08 }))
             .on_background_press(crate::shell::on(|s: &mut State, _tx: &mut Tx| {
                 s.close_extension_popup();
             }))
@@ -141,23 +141,11 @@ pub(crate) fn popup_panel(s: &State, t: &ThemeTokens) -> Option<El> {
 
     let mut body = col()
         .key("extension-popup-body")
-        .w_full()
-        .h_full()
-        .fill(t.page_bg);
+        .w(width)
+        .h(height)
+        .clip_rounded(ui::radius(t, ui::popover_radius(t)));
     if !has_frame(s, view_id) {
-        body = body.child(
-            col()
-                .w_full()
-                .h_full()
-                .center()
-                .gap(6.0)
-                .child(icon(&PUZZLE, 22.0).color(t.text_muted).a11y_hidden())
-                .child(
-                    ui_text("Extension popup", t, 12.0, 500.0, t.text_muted)
-                        .role("status")
-                        .label("Extension popup"),
-                ),
-        );
+        body = body.child(waiting(t, "Extension popup"));
     }
     body = body.child(aux_surface_el(
         EXTENSION_POPUP_SURFACE_KEY,
@@ -167,27 +155,26 @@ pub(crate) fn popup_panel(s: &State, t: &ThemeTokens) -> Option<El> {
     ));
 
     Some(
-        col()
-            .key("extension-popup-panel")
+        ui::popover(t, "extension-popup-panel", col().child(body))
             .role("dialog")
             .label(format!("{title} extension popup"))
             .anchored(anchor, Side::Bottom, Align::End, 6.0)
-            .w(width)
-            .h(height)
-            .fill(t.page_card_bg)
-            .border(1.0, t.page_card_border)
-            .radius(t.radius_card)
-            .clip_rounded(t.radius_card)
-            .shadow(
-                8.0,
-                24.0,
-                Color::BLACK.alpha(if t.dark { 0.5 } else { 0.18 }),
-            )
             .on_escape(crate::shell::on(|s: &mut State, _tx: &mut Tx| {
                 s.close_extension_popup();
             }))
-            .child(body),
+            .transition(Transition::scale(0.98).combined(Transition::opacity()))
+            .transition_motion(t.motion.quick(), t.motion.quick()),
     )
+}
+
+fn waiting(t: &ThemeTokens, name: &'static str) -> El {
+    col()
+        .w_full()
+        .h_full()
+        .center()
+        .role("status")
+        .label(format!("{name} loads"))
+        .child(ui::glyph(&PUZZLE, 24.0, t.text_muted))
 }
 
 pub(crate) fn sidebar_panel(s: &State, t: &ThemeTokens, scale: f32) -> Option<El> {
@@ -206,25 +193,10 @@ pub(crate) fn sidebar_panel(s: &State, t: &ThemeTokens, scale: f32) -> Option<El
                 extension_id.clone()
             }
         });
-    let close_focused = s.focused_key.as_deref() == Some("extension-sidebar-close");
-    let close_button = row()
-        .key("extension-sidebar-close")
-        .role("button")
-        .label("Close extension side panel")
-        .description(format!("Close {name} side panel"))
-        .size(26.0, 26.0)
-        .center()
-        .radius(t.radius_button)
-        .fill(Color::TRANSPARENT)
-        .hover(t.control_hover)
-        .press(t.control_pressed)
-        .focusable(true)
-        .press_on_return()
-        .on_press(crate::shell::on(|s: &mut State, _tx: &mut Tx| {
-            s.close_extension_sidebar();
-        }))
-        .child(icon(&X, 14.0).color(t.text_secondary).a11y_hidden());
-    let close_button = focus_border(close_button, t, close_focused, None);
+    let close_button = IconButton::new("extension-sidebar-close", "Close side panel", &X)
+        .small()
+        .color(t.text_secondary)
+        .build(t, |s, _| s.close_extension_sidebar());
 
     let mut body = col()
         .key("extension-sidebar-body")
@@ -238,19 +210,7 @@ pub(crate) fn sidebar_panel(s: &State, t: &ThemeTokens, scale: f32) -> Option<El
             },
         ));
     if !has_frame(s, view_id) {
-        body = body.child(
-            col()
-                .w_full()
-                .h_full()
-                .center()
-                .gap(6.0)
-                .child(icon(&PUZZLE, 22.0).color(t.text_muted).a11y_hidden())
-                .child(
-                    ui_text("Extension side panel", t, 12.0, 500.0, t.text_muted)
-                        .role("status")
-                        .label("Extension side panel"),
-                ),
-        );
+        body = body.child(waiting(t, "Extension side panel"));
     }
     body = body.child(aux_surface_el(
         EXTENSION_SIDEBAR_SURFACE_KEY,
@@ -259,42 +219,48 @@ pub(crate) fn sidebar_panel(s: &State, t: &ThemeTokens, scale: f32) -> Option<El
         s,
     ));
 
-    let borders = if sidebar_on_left(s) {
-        [0.0, 1.0, 0.0, 0.0]
+    let card = col()
+        .w_full()
+        .h_full()
+        .fill(t.page_card_bg)
+        .child(
+            row()
+                .key("extension-sidebar-header")
+                .w_full()
+                .h(sp(t, 40.0))
+                .pl(sp(t, 14.0))
+                .pr(sp(t, 6.0))
+                .gap(sp(t, 8.0))
+                .center_y()
+                .child(
+                    ui::plain(t, name.clone(), size::BODY, MEDIUM, t.text)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate()
+                        .a11y_hidden(),
+                )
+                .child(close_button),
+        )
+        .child(ui::rule(t))
+        .child(body);
+    // The same gap to the window's edge as the page card has.
+    let (left, right) = if sidebar_on_left(s) {
+        (GAP, 0.0)
     } else {
-        [0.0, 0.0, 0.0, 1.0]
+        (0.0, GAP)
     };
     Some(
-        col()
+        row()
             .key("extension-sidebar-panel")
             .role("region")
             .label(format!("Extension side panel: {name}"))
             .w(SIDEBAR_PANEL_WIDTH)
-            .min_w(280.0)
-            .max_w(420.0)
             .h_full()
-            .fill(t.page_card_bg)
-            .border_sides(borders, t.divider)
-            .child(
-                row()
-                    .key("extension-sidebar-header")
-                    .w_full()
-                    .h(34.0)
-                    .px(10.0)
-                    .gap(8.0)
-                    .center_y()
-                    .fill(t.toolbar_bg)
-                    .border_sides([0.0, 0.0, 1.0, 0.0], t.divider)
-                    .child(
-                        ui_text(name, t, 12.0, 600.0, t.text)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .truncate()
-                            .a11y_hidden(),
-                    )
-                    .child(close_button),
-            )
-            .child(body),
+            .pt(if s.config.layout.frameless { GAP } else { 0.0 })
+            .pb(GAP)
+            .pl(left)
+            .pr(right)
+            .child(ui::rounded(t, card, t.radius_card).clip_rounded(ui::radius(t, t.radius_card))),
     )
 }
 
@@ -302,7 +268,7 @@ pub(crate) fn sidebar_panel(s: &State, t: &ThemeTokens, scale: f32) -> Option<El
 mod tests {
     use super::*;
     use crate::shell::Shell;
-    use crate::state::{on_app_key, poll_state};
+
     use rune::{Env, Key, KeyEvent, Mods, Runtime};
     use solene_core::{LoadState, ViewId};
     use solene_engine::{

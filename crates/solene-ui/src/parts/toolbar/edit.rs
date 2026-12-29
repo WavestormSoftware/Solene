@@ -403,7 +403,7 @@ impl State {
     }
 
     pub(super) fn jump_to(&mut self, place: &Place) {
-        self.travel(|trail| trail.jump(place));
+        self.step_trail(|trail| trail.jump(place));
     }
 }
 

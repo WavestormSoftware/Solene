@@ -3,9 +3,8 @@
 
 use super::*;
 use solene_core::Trail;
-use solene_engine::HistoryEntry;
 use solene_store::{SessionTab, SessionWindow};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Default)]
 pub(crate) struct SessionUi {
@@ -16,12 +15,6 @@ pub(crate) struct SessionUi {
     snapshots_at: Option<f64>,
     /// The tab whose next page came from the address bar.
     pub(super) typed: Option<(TabId, String)>,
-}
-
-fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
 }
 
 /// Read a UTF-8 regular file up to `max_bytes`, rejecting special files (like
@@ -44,21 +37,6 @@ pub(crate) fn read_regular_file_limited(path: &Path, max_bytes: u64) -> Result<S
         return Err(format!("file exceeds the {max_bytes}-byte limit"));
     }
     String::from_utf8(bytes).map_err(|_| "file is not valid UTF-8".to_string())
-}
-
-/// Expand a leading `~/` (or bare `~`) against `$HOME`.
-pub(crate) fn expand_user_path(input: &str) -> PathBuf {
-    let trimmed = input.trim();
-    if trimmed == "~" {
-        if let Some(home) = home_dir() {
-            return home;
-        }
-    } else if let Some(rest) = trimmed.strip_prefix("~/")
-        && let Some(home) = home_dir()
-    {
-        return home.join(rest);
-    }
-    PathBuf::from(trimmed)
 }
 
 /// A tab's trail and the engine's state of its page in one piece.
@@ -494,15 +472,6 @@ mod tests {
                 _ => None,
             })
             .collect()
-    }
-
-    fn history_entry(url: &str, title: &str) -> HistoryEntry {
-        HistoryEntry {
-            url: url.to_string(),
-            title: title.to_string(),
-            visit_count: 2,
-            last_visited_unix: 1_700_000_000,
-        }
     }
 
     #[test]

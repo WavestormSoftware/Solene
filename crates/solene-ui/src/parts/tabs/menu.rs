@@ -5,7 +5,7 @@ use solene_core::TabId;
 
 use super::groups;
 use crate::icons;
-use crate::shell::on;
+use crate::shell::{Ask, on};
 use crate::state::{State, is_http_or_https};
 use crate::theme::ThemeTokens;
 use crate::ui::{self, Item, Menu};
@@ -201,6 +201,24 @@ fn tab_menu<'t>(s: &State, t: &'t ThemeTokens, id: TabId) -> Option<Menu<'t>> {
             .enabled(count < all),
         with(|s, ids, _| s.tabs_to_window(&ids)),
     );
+    for (key, title) in s.other_windows.iter().take(5) {
+        let (window, tabs) = (key.clone(), ids.clone());
+        let title = if title.is_empty() { "New tab" } else { title };
+        menu = menu.item(
+            Item::new(
+                format!("menu-tab-to-{key}"),
+                format!("Move to the window with \u{201c}{title}\u{201d}"),
+            )
+            .icon(&icons::EXTERNAL_LINK)
+            .enabled(count < all),
+            pick(move |s, _| {
+                s.ask(Ask::MoveTabs {
+                    tabs: tabs.clone(),
+                    window: window.clone(),
+                });
+            }),
+        );
+    }
     let below = s.tabs_below(id).len();
     let name = s.below_label();
     menu = menu

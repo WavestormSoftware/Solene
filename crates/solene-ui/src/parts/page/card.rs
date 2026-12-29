@@ -12,7 +12,6 @@ use crate::shell::{Shell, on, on_drag, on_key, on1};
 use crate::state::State;
 use crate::theme::ThemeTokens;
 use crate::ui;
-use crate::view;
 
 /// Between the page and the edge of the window, and between two pages.
 pub(crate) const GAP: f32 = 6.0;
@@ -60,8 +59,8 @@ pub(crate) fn area(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
     if full {
         return area.fill(Color::BLACK).child(card);
     }
-    match view::extension_popup::sidebar_panel(s, t, scale) {
-        Some(panel) if view::extension_popup::sidebar_on_left(s) => {
+    match crate::parts::extras::sidebar_panel(s, t, scale) {
+        Some(panel) if crate::parts::extras::sidebar_on_left(s) => {
             area = area.child(panel).child(card);
         }
         Some(panel) => area = area.child(card).child(panel),
@@ -252,10 +251,6 @@ fn content(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, tab: &TabState) -> El
     let path = tab.url.strip_prefix("solene://").unwrap_or_default();
     if let Some(page) = crate::parts::page(s, t, cx, path) {
         return page;
-    }
-    match path.split(['/', '?', '#']).next().unwrap_or_default() {
-        "extensions" => return view::extensions::manager_page(s, t, tab),
-        _ => {}
     }
     match &tab.navigation.load {
         LoadState::NewTab => crate::parts::start::view(s, t, cx),

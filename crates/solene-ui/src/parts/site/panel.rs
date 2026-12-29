@@ -189,9 +189,11 @@ fn head(s: &State, t: &ThemeTokens, url: &str) -> El {
 fn certificate(t: &ThemeTokens, info: &ConnectionInfo) -> El {
     let zone = Zone::system();
     let now = solene_store::now() / 1000;
-    let until = (info.valid_until_unix > 0)
-        .then(|| date_text(info.valid_until_unix, now, &zone))
-        .unwrap_or_default();
+    let until = if info.valid_until_unix > 0 {
+        date_text(info.valid_until_unix, now, &zone)
+    } else {
+        Default::default()
+    };
     let refused = if info.state == ConnectionState::BadCertificate {
         info.problem.clone()
     } else {

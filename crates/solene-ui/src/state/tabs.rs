@@ -334,15 +334,15 @@ impl State {
     }
 
     pub(crate) fn go_back(&mut self) {
-        self.travel(Trail::back);
+        self.step_trail(Trail::back);
     }
 
     pub(crate) fn go_forward(&mut self) {
-        self.travel(Trail::forward);
+        self.step_trail(Trail::forward);
     }
 
     /// Move through the tab's history and show what `go` arrives at.
-    pub(crate) fn travel(&mut self, go: impl FnOnce(&mut Trail) -> Option<Step>) {
+    pub(crate) fn step_trail(&mut self, go: impl FnOnce(&mut Trail) -> Option<Step>) {
         let Some(tab) = self.browser.active_tab_mut() else {
             return;
         };

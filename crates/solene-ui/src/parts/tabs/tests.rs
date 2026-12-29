@@ -315,7 +315,7 @@ pub(super) fn title_event(n: u64, title: &str) -> EngineEvent {
 fn a_tab_with_a_page_moves_to_a_new_window_and_stays_alive() {
     let (mut rt, commands, events) = app();
     let id = live_tab(&mut rt.state, 71);
-    rt.state.ask(Ask::Window(Open::Tab(id)));
+    rt.state.ask(Ask::Window(Open::Tabs(vec![id])));
     settle(&mut rt);
     let windows: Vec<String> = rt
         .shared_window_keys()
@@ -340,6 +340,38 @@ fn a_tab_with_a_page_moves_to_a_new_window_and_stays_alive() {
         .iter()
         .any(|command| matches!(command, EngineCommand::CloseView { .. }));
     assert!(!closed, "the page was closed on the way");
+}
+
+#[test]
+fn a_tab_moves_to_a_window_that_is_open() {
+    let (mut rt, _, _) = app();
+    let first = live_tab(&mut rt.state, 72);
+    let second = live_tab(&mut rt.state, 73);
+    rt.state.ask(Ask::Window(Open::Tabs(vec![first])));
+    settle(&mut rt);
+    let key = rt.shared_window_keys()[0].to_string();
+    rt.with_window(&key, settle);
+    let main = rt.state.window_mut(Some("main"));
+    main.other_windows.clear();
+    settle(&mut rt);
+    let main = rt.state.window_mut(Some("main"));
+    assert_eq!(main.other_windows.len(), 1);
+    assert_eq!(main.other_windows[0].0, key);
+    let window = main.other_windows[0].0.clone();
+    main.ask(Ask::MoveTabs {
+        tabs: vec![second],
+        window,
+    });
+    settle(&mut rt);
+    let urls: Vec<String> = rt
+        .state
+        .window(Some(&key))
+        .browser
+        .tabs
+        .iter()
+        .map(|tab| tab.url.clone())
+        .collect();
+    assert_eq!(urls, ["https://site72.example/", "https://site73.example/"]);
 }
 
 #[test]
@@ -369,7 +401,7 @@ fn closing_one_window_leaves_the_other_working() {
     let (mut rt, commands, events) = app();
     let id = live_tab(&mut rt.state, 74);
     live_tab(&mut rt.state, 75);
-    rt.state.ask(Ask::Window(Open::Tab(id)));
+    rt.state.ask(Ask::Window(Open::Tabs(vec![id])));
     settle(&mut rt);
     let key = rt.shared_window_keys()[0].to_string();
     rt.with_window(&key, settle);

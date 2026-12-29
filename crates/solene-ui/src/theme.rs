@@ -755,12 +755,17 @@ mod tests {
                 ("accent_text/accent", t.accent_text, t.accent),
                 ("danger/card", t.danger, t.page_card_bg),
                 ("danger/page", t.danger, t.page_bg),
+                ("text_muted/group", t.text_muted, crate::ui::group_fill(&t)),
+                ("danger/group", t.danger, crate::ui::group_fill(&t)),
                 ("text/raised", t.text, t.raised),
                 ("text_muted/raised", t.text_muted, t.raised),
                 ("accent/card", t.accent, t.page_card_bg),
             ];
             for (name, fg, bg) in pairs {
-                let under = if name.ends_with("hover") || name.ends_with("pressed") {
+                let under = if ["hover", "pressed", "group"]
+                    .iter()
+                    .any(|end| name.ends_with(end))
+                {
                     t.page_card_bg
                 } else {
                     t.window_bg

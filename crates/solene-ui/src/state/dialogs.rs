@@ -110,7 +110,6 @@ pub(crate) struct Prompt {
     /// Optional third choice (for example "Allow always" for permissions).
     pub(crate) extra_label: Option<String>,
     /// Origin-scoped key recorded when the user allows popups for this site.
-    pub(crate) allow_key: String,
     pub(crate) modal: bool,
 }
 
@@ -352,7 +351,6 @@ impl State {
             safe_label: "Block".to_string(),
             allow_label: "Allow once".to_string(),
             extra_label: None,
-            allow_key: String::new(),
             modal: true,
         };
         self.push_modal_prompt(prompt);
@@ -719,7 +717,6 @@ impl State {
             safe_label,
             allow_label,
             extra_label,
-            allow_key: String::new(),
             modal: true,
         };
         self.push_modal_prompt(prompt);
@@ -799,7 +796,6 @@ impl State {
             safe_label: "Cancel".to_string(),
             allow_label: "Sign in".to_string(),
             extra_label: None,
-            allow_key: String::new(),
             modal: true,
         };
         self.push_modal_prompt(prompt);
@@ -881,7 +877,6 @@ impl State {
             safe_label: "Cancel".to_string(),
             allow_label: "Open".to_string(),
             extra_label: None,
-            allow_key: String::new(),
             modal: true,
         };
         self.push_modal_prompt(prompt);
@@ -921,7 +916,6 @@ impl State {
             safe_label: "Cancel".to_string(),
             allow_label,
             extra_label: None,
-            allow_key: String::new(),
             modal: true,
         };
         self.push_modal_prompt(prompt);
@@ -968,7 +962,6 @@ impl State {
             safe_label: "Cancel".to_string(),
             allow_label: "Save".to_string(),
             extra_label: None,
-            allow_key: String::new(),
             modal: true,
         };
         self.push_modal_prompt(prompt);

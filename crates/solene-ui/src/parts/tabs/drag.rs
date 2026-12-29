@@ -323,7 +323,7 @@ mod tests {
         let (mut rt, _, events) = app();
         let id = live_tab(&mut rt.state, 91);
         live_tab(&mut rt.state, 92);
-        rt.state.ask(Ask::Window(Open::Tab(id)));
+        rt.state.ask(Ask::Window(Open::Tabs(vec![id])));
         settle(&mut rt);
         let key = rt.shared_window_keys()[0].to_string();
         rt.with_window(&key, settle);

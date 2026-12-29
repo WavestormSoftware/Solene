@@ -123,7 +123,7 @@ pub(super) fn view(s: &State, t: &ThemeTokens, ink: Ink, plain: bool, layout: &L
     // The plus follows the last one. It waits for a hand near a full page, so
     // it doesn't count when the row is centred and never opens a row to scroll.
     let full = kept.div_ceil(columns);
-    let adds = kept % columns != 0 || full < layout.rows;
+    let adds = !kept.is_multiple_of(columns) || full < layout.rows;
     let rows = (kept + usize::from(adds)).div_ceil(columns);
     let count = kept + usize::from(list.is_empty());
     // One centred row, or a grid that lines up with the field.
@@ -296,7 +296,7 @@ fn tile_menu(s: &State, t: &ThemeTokens, id: i64) -> Option<El> {
             .width(228.0)
             .item(
                 Item::new("favourite-open", "Open").icon(&icons::ARROW_RIGHT),
-                run(|s, id, tx| favourites::open(s, id, tx)),
+                run(favourites::open),
             )
             .item(
                 Item::new("favourite-open-tab", "Open in new tab").icon(&icons::PLUS),
