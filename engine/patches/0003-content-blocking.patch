@@ -893,7 +893,7 @@ index d31bb243..a4453a63 100644
      if (!host.has_value())
          return connect(request, protocols, client, loader_config);
 diff --git a/Libraries/LibWebView/Application.cpp b/Libraries/LibWebView/Application.cpp
-index 0ff19ec9..79c5fafd 100644
+index 0ff19ec9..fbdc5f70 100644
 --- a/Libraries/LibWebView/Application.cpp
 +++ b/Libraries/LibWebView/Application.cpp
 @@ -15,6 +15,7 @@
@@ -1214,9 +1214,11 @@ index 0ff19ec9..79c5fafd 100644
 +    ByteString identifier { identifier_to_remove };
      if (!m_settings->remove_content_blocker_list(identifier))
 -        return;
+-    m_pending_content_blocker_list_updates.remove_all_matching([&](auto const& update) { return update.identifier == identifier; });
+-    if (m_active_content_blocker_list_update.has_value() && m_active_content_blocker_list_update->identifier == identifier)
 +        return false;
-     m_pending_content_blocker_list_updates.remove_all_matching([&](auto const& update) { return update.identifier == identifier; });
-     if (m_active_content_blocker_list_update.has_value() && m_active_content_blocker_list_update->identifier == identifier)
++    m_pending_content_blocker_list_updates.remove_all_matching([&](auto const& update) { return update.identifier.bytes_as_string_view() == identifier.view(); });
++    if (m_active_content_blocker_list_update.has_value() && m_active_content_blocker_list_update->identifier.bytes_as_string_view() == identifier.view())
          stop_current_content_blocker_list_update_and_continue();
      (void)FileSystem::remove(content_blocker_list_path(identifier), FileSystem::RecursionMode::Disallowed);
 +    return true;

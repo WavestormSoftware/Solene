@@ -1,36 +1,37 @@
 # Solene status
 
-Last updated: 29 December 2026, branch `phase-5-polish`. Older detail: `docs/history.md`.
+Last updated: 29 December 2026 (11:00), branch `phase-5-polish`. Older detail: `docs/history.md`.
 
 ## Pins
 
 | Component | Version |
 |---|---|
-| Ladybird | `2026.52.0`, `839165a3e293f736395ac4268ce3c5ea1f489e99`, unpatched |
-| Engine key | `cd1fb1dde71a6beef22314cbd402ddc486cc0159dc7de2e47dee594fc48e7e70` |
+| Ladybird | `2026.52.0`, `839165a3e293f736395ac4268ce3c5ea1f489e99`, five patches |
+| Engine key | changes with every patch, see `cargo xtask engine status`. Last unpatched: `cd1fb1dde71a6beef22314cbd402ddc486cc0159dc7de2e47dee594fc48e7e70` |
 | Rune | `dev`, `46d482a99c575cacd11a435662526dd2b35d618f` |
-| Bridge API | 8 |
+| Bridge API | 9 |
 
 ## Where we are
 
-Phases 0 to 5 are merged into `main`. Now: a second pass on phase 5.
+Phases 0 to 5 are merged into `main`. Now: a second pass on phase 5, with the
+Horizon design (`docs/design.md`) and Ladybird patches allowed.
 
 | Part | State |
 |---|---|
-| 0 Clean start | Done: `docs/ui-audit.md` is the work list |
-| 1 Design | Three directions built. **Waiting for a choice** |
-| 2 Foundations | Not started |
-| 3 Start page | Not started |
-| 4 Motion | Not started |
-| 5 Transparency | Not started |
-| 6 Comforts | Not started |
+| Work list | `docs/ui-audit.md`, all visible faults of the old version |
+| Design tokens and component library | In `theme.rs` and `ui/`, used by the new screens only |
+| Engine protocol | One schema (`bridge/protocol.schema`) generates both sides. The Rust side and the mock are done, the C++ handlers are being written |
+| Ladybird patches | Five in `engine/patches/`: PDF, proxy, blocking, page state, host hooks. **Not yet through CI** |
+| Storage | `solene-store` (SQLite): history, bookmarks, sites, icons, downloads, session, groups. Imports the old files once |
+| Services | `solene-services`: address ranking, sun, filter lists, sleep rules, reader, file names, passwords |
+| Tabs and history | One trail per tab, pages survive behind Solene's own pages, sleep and wake with state (mock tested) |
+| Several windows | One engine through `shell.rs`; size and place remembered. Not yet tried by hand |
+| Screens | Being rebuilt, one folder per feature in `crates/solene-ui/src/parts/` |
 
 ## What works and what doesn't
 
-`docs/ui-audit.md` is the honest list. In short: pages load, scroll and take input
-with GPU frames, sessions restore, and uBlock Origin, Bitwarden and Dark Reader ran.
-Back after an internal page, dragging the toolbar, the site panel, `<select>` lists
-and most tab handling are broken or missing.
+Until the new engine is built, only the mock runs the new code. The real browser
+was last tested at tag `polish-0`; its faults are in `docs/ui-audit.md`.
 
 ## Commands
 
