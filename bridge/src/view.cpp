@@ -137,6 +137,16 @@ void BridgeView::install_callbacks()
         return m_engine.create_popup_view(*this, traversable, activate_tab == Web::HTML::ActivateTab::Yes, hints.popup);
     };
 
+    // Extensions show a tab with these.
+    on_activate_tab = [this] {
+        if (should_emit())
+            m_engine.emit(events::TabActivationRequested { .view_id = m_bridge_id });
+    };
+    on_activate_tab_and_window = [this] {
+        if (on_activate_tab)
+            on_activate_tab();
+    };
+
     on_request_alert = [this](Utf16String const& message) {
         request_alert(message);
     };
@@ -222,6 +232,8 @@ void BridgeView::detach_handlers()
     on_top_level_navigation_commit = nullptr;
     on_web_content_crashed = nullptr;
     on_new_web_view = nullptr;
+    on_activate_tab = nullptr;
+    on_activate_tab_and_window = nullptr;
     on_request_alert = nullptr;
     on_request_confirm = nullptr;
     on_request_prompt = nullptr;

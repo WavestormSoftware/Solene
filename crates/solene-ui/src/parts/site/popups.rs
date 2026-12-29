@@ -46,6 +46,7 @@ impl State {
         url: String,
         activate: bool,
         is_popup: bool,
+        trusted: bool,
     ) -> bool {
         let opener_tab = opener
             .or_else(|| self.active_view())
@@ -53,12 +54,8 @@ impl State {
         let (opener_url, private) = opener_tab
             .and_then(|tab| self.browser.tab(tab))
             .map(|tab| (tab.url.clone(), tab.private))
-            .unwrap_or_default();
+            .unwrap_or((String::new(), self.private_window));
         let request_id = self.next_request();
-        if !is_popup_url_allowed(&url, &opener_url) {
-            self.answer_popup(request_id, popup_id, false);
-            return false;
-        }
         let recent_action = opener_tab.is_some_and(|tab| {
             self.window_has_focus()
                 && self.browser.active_tab_id() == Some(tab)
@@ -67,10 +64,19 @@ impl State {
                     .get(&tab)
                     .is_some_and(|at| at.elapsed() < GESTURE)
         });
+        // A link the user opened in a new tab comes this way too.
+        let unasked = trusted && !recent_action && crate::parts::extras::is_quiet(self);
+        if unasked || !is_popup_url_allowed(&url, &opener_url) {
+            self.answer_popup(request_id, popup_id, false);
+            return false;
+        }
         let allowed = self.popup_allowlist.contains(&key(&opener_url, private))
             || crate::parts::privacy::popups_allowed(self, &opener_url);
-        if recent_action || allowed {
-            if recent_action && let Some(tab) = opener_tab {
+        if trusted || recent_action || allowed {
+            if !trusted
+                && recent_action
+                && let Some(tab) = opener_tab
+            {
                 self.user_action_at.remove(&tab);
             }
             // The tab is created when the engine answers with the view.

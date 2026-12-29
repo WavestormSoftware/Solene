@@ -84,8 +84,13 @@ keyboard in the running browser with the real engine, in a private desktop.
 
 | Feature | State | Tested | Note |
 |---|---|---|---|
+| uBlock Origin and Bitwarden come along | works | real | The Firefox versions, from Mozilla at the first start with a network |
+| Updates for those two | works | test | Looked for once a day, used at the next start |
 | Install from a file, switch on and off | works | real |  |
-| Remove | works | real | Asks first |
+| Remove | works | real | Asks first. The Extensions page offers the two again |
+| Popups, also on the start page | works | real |  |
+| Tabs and windows of extensions | works | real | A window shows as a tab |
+| Entries in the page menu | works | real | More than two get a menu of their own |
 | With only a service worker | skipped |  | The engine can not run these |
 
 ## Browser

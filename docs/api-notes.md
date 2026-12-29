@@ -870,3 +870,22 @@ Ladybird `839165a3e293f736395ac4268ce3c5ea1f489e99`, SDK headers under
   color scheme from `appearance.mode` (and Wavestorm -> Dark); native
   titlebar/widget tint may therefore follow the mode until that signature is
   extended.
+
+### Default extensions notes (29 Dec 2026)
+
+- `https://addons.mozilla.org/api/v5/addons/addon/<slug>/` gives `guid`,
+  `current_version.version` and `.file.{url,hash,size}`. The engine checks
+  Mozilla's signature itself, `ExtensionInstallPrompt::is_signed`
+  (`ExtensionRegistry.h:49`). For an update `groups` holds only what is new (`:41`).
+- `Application::open_blank_new_tab` is what `tabs.create` and `windows.create`
+  need from a UI. Without it they fail with "The tab could not be opened".
+- The engine closes an extension popup when the page of its owner view starts a
+  load, so an empty view must have finished loading before the click.
+- `privacy.services.passwordSavingEnabled` needs patch 0007
+  (`browser_settings.rs`, `CONTROLLABLE`). The engine keeps no such value between
+  starts; Solene keeps the id and sends `RestorePasswordManager`.
+- uBlock Origin `js/vapi-scripting.js` reads `self.wrappedJSObject` and inserts
+  inline scripts, on the first load of a site. Patch 0006 gives it both. Later
+  loads use `contentScripts.register` with `world: "MAIN"`.
+- Bitwarden opens `bitwarden.com/browser-start` when it is installed. Solene
+  drops tabs that an extension opens in the 15 seconds after it added one itself.

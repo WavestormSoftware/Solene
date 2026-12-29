@@ -32,7 +32,11 @@ pub(super) fn submitted(s: &mut State, login: &SubmittedLogin) -> bool {
         return false;
     };
     let never = s.store.sites().get(&login.origin, &NEVER) == Some(true);
-    if s.private_window || !s.config.on("passwords.save") || login.password.is_empty() || never {
+    if s.private_window
+        || !s.handles_passwords("passwords.save")
+        || login.password.is_empty()
+        || never
+    {
         return false;
     }
     let who = Login {

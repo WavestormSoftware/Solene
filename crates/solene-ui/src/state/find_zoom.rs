@@ -703,6 +703,7 @@ mod tests {
             "solene://extensions".to_string(),
             true,
             true,
+            false,
         );
         assert!(!changed);
         assert!(state.current_prompt().is_none());

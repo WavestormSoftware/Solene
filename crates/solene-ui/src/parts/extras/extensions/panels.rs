@@ -92,22 +92,6 @@ fn has_frame(s: &State, view_id: ViewId) -> bool {
     s.extension_aux_has_frame(view_id)
 }
 
-pub(super) fn popup_scrim(s: &State) -> Option<El> {
-    if !s.extensions.popup_is_open() {
-        return None;
-    }
-    Some(
-        el().key("extension-popup-scrim")
-            .role("presentation")
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .hit()
-            .on_background_press(crate::shell::on(|s: &mut State, _tx: &mut Tx| {
-                s.close_extension_popup();
-            }))
-            .a11y_hidden(),
-    )
-}
-
 pub(crate) fn popup_panel(s: &State, t: &ThemeTokens) -> Option<El> {
     let popup = s.extensions.popup.as_ref().filter(|popup| popup.shown)?;
     let view_id = popup.view_id;
@@ -159,9 +143,16 @@ pub(crate) fn popup_panel(s: &State, t: &ThemeTokens) -> Option<El> {
             .role("dialog")
             .label(format!("{title} extension popup"))
             .anchored(anchor, Side::Bottom, Align::End, 6.0)
-            .on_escape(crate::shell::on(|s: &mut State, _tx: &mut Tx| {
-                s.close_extension_popup();
-            }))
+            .modal_tx(
+                true,
+                crate::shell::on(|s: &mut State, _tx: &mut Tx| {
+                    s.close_extension_popup();
+                }),
+            )
+            // The click that closes it also does its own work, as when it
+            // opens the popup of another extension.
+            .modal_primary_repost(true)
+            .modal_secondary_repost(true)
             .transition(Transition::scale(0.98).combined(Transition::opacity()))
             .transition_motion(t.motion.quick(), t.motion.quick()),
     )
@@ -412,11 +403,7 @@ mod tests {
         let (mut rt, commands) = setup(true, false);
         rt.frame(0.0);
         rt.frame(0.0);
-        for key in [
-            "extension-popup-scrim",
-            "extension-popup-panel",
-            "extension-popup-surface",
-        ] {
+        for key in ["extension-popup-panel", "extension-popup-surface"] {
             assert!(rt.find(key).is_some(), "missing {key}");
         }
         assert!(

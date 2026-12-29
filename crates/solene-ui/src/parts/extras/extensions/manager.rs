@@ -410,6 +410,7 @@ pub(crate) fn page(s: &State, t: &ThemeTokens) -> El {
         let all = ui_state.installed.iter().enumerate();
         body.child(ui::group(t, all.map(|(at, one)| card(s, t, at, one))).key("extensions-list"))
     };
+    body = body.children(super::defaults::missing(s, t));
     let unsigned = ui::switch(
         t,
         "ext-allow-unsigned",

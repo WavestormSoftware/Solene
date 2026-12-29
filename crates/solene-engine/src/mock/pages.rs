@@ -265,6 +265,7 @@ pub(super) fn start_load(state: &mut MockState, view_id: ViewId, url: String, pu
                         url: POPUP_URL.to_string(),
                         activate: true,
                         is_popup: false,
+                        trusted: false,
                     },
                 );
             }

@@ -448,6 +448,7 @@ pub(crate) fn scene_popup_blocked(state: &mut State) {
         "https://popup.example/window".to_string(),
         true,
         true,
+        false,
     );
 }
 

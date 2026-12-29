@@ -60,6 +60,8 @@ pub(crate) struct Ui {
     focus: Option<&'static str>,
     /// Bring the choice of a new picker in sight.
     reveal: bool,
+    /// The extension whose entries the page menu shows, by its place.
+    menu_group: Option<usize>,
     /// An engine event opened or closed a layer; the next poll animates it.
     moved: bool,
 }

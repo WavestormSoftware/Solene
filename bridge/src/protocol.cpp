@@ -1950,11 +1950,12 @@ struct Wire<protocol::commands::ExtensionsList> {
 
 template<>
 struct Wire<protocol::commands::ExtensionInstall> {
-    static constexpr size_t min_size = Wire<u64>::min_size + Wire<String>::min_size;
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<String>::min_size + Wire<bool>::min_size;
     static void write(Writer& writer, protocol::commands::ExtensionInstall const& value)
     {
         writer.write(value.request_id);
         writer.write(value.path);
+        writer.write(value.unattended);
     }
     static protocol::commands::ExtensionInstall read(Reader& reader)
     {
@@ -1963,6 +1964,26 @@ struct Wire<protocol::commands::ExtensionInstall> {
         value.path = reader.read<String>();
         reader.require(has_no_nul(value.path));
         reader.require(is_absolute(value.path));
+        value.unattended = reader.read<bool>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::RestorePasswordManager> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<String>::min_size;
+    static void write(Writer& writer, protocol::commands::RestorePasswordManager const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.extension_id);
+    }
+    static protocol::commands::RestorePasswordManager read(Reader& reader)
+    {
+        protocol::commands::RestorePasswordManager value;
+        value.request_id = reader.read<u64>();
+        value.extension_id = reader.read<String>();
+        reader.require(is_nonempty(value.extension_id));
+        reader.require(has_no_nul(value.extension_id));
         return value;
     }
 };
@@ -3127,7 +3148,7 @@ struct Wire<protocol::events::Crashed> {
 
 template<>
 struct Wire<protocol::events::PopupRequested> {
-    static constexpr size_t min_size = Wire<u64>::min_size + Wire<Optional<u64>>::min_size + Wire<String>::min_size + Wire<bool>::min_size + Wire<bool>::min_size;
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<Optional<u64>>::min_size + Wire<String>::min_size + Wire<bool>::min_size + Wire<bool>::min_size + Wire<bool>::min_size;
     static void write(Writer& writer, protocol::events::PopupRequested const& value)
     {
         writer.write(value.popup_id);
@@ -3135,6 +3156,7 @@ struct Wire<protocol::events::PopupRequested> {
         writer.write(value.url);
         writer.write(value.activate);
         writer.write(value.is_popup);
+        writer.write(value.trusted);
     }
     static protocol::events::PopupRequested read(Reader& reader)
     {
@@ -3144,6 +3166,22 @@ struct Wire<protocol::events::PopupRequested> {
         value.url = reader.read<String>();
         value.activate = reader.read<bool>();
         value.is_popup = reader.read<bool>();
+        value.trusted = reader.read<bool>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::TabActivationRequested> {
+    static constexpr size_t min_size = Wire<u64>::min_size;
+    static void write(Writer& writer, protocol::events::TabActivationRequested const& value)
+    {
+        writer.write(value.view_id);
+    }
+    static protocol::events::TabActivationRequested read(Reader& reader)
+    {
+        protocol::events::TabActivationRequested value;
+        value.view_id = reader.read<u64>();
         return value;
     }
 };
@@ -4089,6 +4127,7 @@ template void encode(Vector<u8>&, commands::ConfigurePresentationGpu const&);
 template void encode(Vector<u8>&, commands::SetViewCpuFrames const&);
 template void encode(Vector<u8>&, commands::ExtensionsList const&);
 template void encode(Vector<u8>&, commands::ExtensionInstall const&);
+template void encode(Vector<u8>&, commands::RestorePasswordManager const&);
 template void encode(Vector<u8>&, commands::AnswerExtensionInstall const&);
 template void encode(Vector<u8>&, commands::AnswerExtensionPermission const&);
 template void encode(Vector<u8>&, commands::ExtensionSetEnabled const&);
@@ -4151,6 +4190,7 @@ template void encode(Vector<u8>&, events::LoadFailed const&);
 template void encode(Vector<u8>&, events::FrameReady const&);
 template void encode(Vector<u8>&, events::Crashed const&);
 template void encode(Vector<u8>&, events::PopupRequested const&);
+template void encode(Vector<u8>&, events::TabActivationRequested const&);
 template void encode(Vector<u8>&, events::VideoWindowOpened const&);
 template void encode(Vector<u8>&, events::VideoWindowResized const&);
 template void encode(Vector<u8>&, events::ViewClosed const&);

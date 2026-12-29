@@ -56,6 +56,14 @@ public:
         return LexicalPath::join(directory, name.to_byte_string());
     }
 
+#if SOLENE_ENGINE_PATCHED
+    virtual void password_saving_did_change() override
+    {
+        if (m_engine)
+            m_engine->extensions_did_change(0);
+    }
+#endif
+
     virtual void extensions_did_change() override
     {
         if (m_engine)
@@ -90,6 +98,14 @@ public:
             m_engine->handle_show_extension_notice(title, text);
         else
             WebView::Application::show_extension_notice(title, text);
+    }
+
+    // Extensions and the pages of the browser open tabs here; pages use `on_new_web_view`.
+    virtual Optional<WebView::ViewImplementation&> open_blank_new_tab(Web::HTML::ActivateTab activate, WebView::ViewImplementation const* source, MayBePrivate may_be_private) const override
+    {
+        if (!m_engine)
+            return {};
+        return m_engine->open_blank_new_tab(activate == Web::HTML::ActivateTab::Yes, source, may_be_private == MayBePrivate::Yes);
     }
 
     virtual bool supports_picture_in_picture() const override { return true; }

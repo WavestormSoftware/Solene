@@ -205,6 +205,7 @@ impl State {
         if !self.browser.begin_navigation(tab_id, url.clone()) {
             return;
         }
+        self.drop_waiting_for_view(tab_id);
         if let Some(tab) = self.browser.tab_mut(tab_id) {
             // Going somewhere else: the kept state is of the page before.
             tab.snapshot = None;
@@ -322,6 +323,11 @@ impl State {
         let Some(url) = tab.trail.page().map(|(url, _)| url.to_string()) else {
             return;
         };
+        // The engine gives the pages of an extension only to someone who opens
+        // the address, not to a kept history.
+        if url.starts_with("moz-extension:") {
+            tab.snapshot = None;
+        }
         let traverse = if tab.snapshot.is_some() {
             traverse
         } else {
@@ -551,6 +557,13 @@ impl State {
             self.set_tab_muted(tab_id, true);
         }
         let _ = view_id;
+    }
+
+    /// An empty page behind one of Solene's own, unless one is on its way.
+    pub(super) fn create_blank_view(&mut self, tab_id: TabId) {
+        if !self.pending_creates.contains_key(&tab_id) {
+            self.create_view(tab_id, "about:blank".into(), 0);
+        }
     }
 
     pub(super) fn record_visit(&mut self, tab_id: TabId, url: &str) {

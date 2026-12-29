@@ -405,6 +405,7 @@ fn engine_errors_failures_crashes_and_closed_tabs_are_handled() {
             url: "https://example.com/popup".to_string(),
             activate: true,
             is_popup: false,
+            trusted: false,
         },
     );
     assert!(!state.drain_engine());

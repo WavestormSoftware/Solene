@@ -7,6 +7,8 @@ mod tasks;
 #[cfg(test)]
 mod tests;
 
+use std::path::PathBuf;
+
 use rune::{Cx, El, Tx};
 use solene_engine::EngineEvent;
 
@@ -14,7 +16,7 @@ use crate::shell::Shell;
 use crate::state::{SceneEntry, State};
 use crate::theme::ThemeTokens;
 
-pub(crate) use extensions::{badge_colors, sidebar_on_left, sidebar_panel};
+pub(crate) use extensions::{badge_colors, end_quiet, is_quiet, sidebar_on_left, sidebar_panel};
 pub(crate) use palette::is_open as palette_is_open;
 
 #[derive(Default)]
@@ -22,6 +24,25 @@ pub(crate) struct Ui {
     extensions: extensions::Ui,
     palette: palette::Ui,
     tasks: tasks::Ui,
+}
+
+impl Ui {
+    pub(crate) fn use_computer(&mut self, addon_dir: PathBuf) {
+        self.extensions.use_folder(addon_dir);
+    }
+
+    /// For another window of the same browser.
+    pub(crate) fn sibling(&self) -> Self {
+        Self {
+            extensions: self.extensions.sibling(),
+            ..Self::default()
+        }
+    }
+}
+
+/// Runs once, before the engine is asked for its extensions.
+pub(crate) fn start(s: &mut State) {
+    extensions::at_start(s);
 }
 
 pub(crate) const SCENES: &[SceneEntry] = &[
@@ -56,6 +77,7 @@ pub(crate) fn event(s: &mut State, event: &EngineEvent) -> bool {
 
 pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     tasks::poll(s, t, tx);
+    extensions::poll(s);
     false
 }
 

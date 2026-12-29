@@ -155,7 +155,7 @@ pub(crate) struct State {
     pub engine: Box<dyn Engine>,
     /// Shared with the other windows; absent in tests.
     pub(crate) hub: Option<Arc<crate::shell::Hub>>,
-    window_id: u32,
+    pub(crate) window_id: u32,
     /// Set in a window that only shows one video.
     pub(crate) video: Option<crate::parts::page::video::Video>,
     pub(crate) asks: Vec<crate::shell::Ask>,
@@ -242,6 +242,7 @@ pub(crate) fn setup_state(s: &mut State, waker: Waker) {
     // Apply the configured search engine and the opt-in suggestions setting
     // once the real app starts; tests using Runtime directly do not send it.
     let _ = s.sync_search_engine();
+    crate::parts::extras::start(s);
     s.start_extensions();
     crate::parts::privacy::start(s);
 }
@@ -646,6 +647,9 @@ impl State {
     }
 
     fn command_failed(&mut self, tab: TabId, kind: PendingKind, error: EngineError) {
+        if kind == PendingKind::CreateView {
+            self.drop_waiting_for_view(tab);
+        }
         match kind {
             PendingKind::CreateView | PendingKind::Navigate | PendingKind::Reload
                 if self.browser.tab(tab).is_some() =>
@@ -746,6 +750,7 @@ impl State {
                     return false;
                 };
                 self.session.snapshots_due.insert(view_id);
+                self.run_waiting_for_view(tab_id, view_id);
                 self.record_visit(tab_id, &url);
                 self.on_page_moved(tab_id, view_id, Some(url), Some(LoadState::Loaded))
             }
@@ -811,7 +816,15 @@ impl State {
                 url,
                 activate,
                 is_popup,
-            } => self.on_popup_requested(popup_id, opener, url, activate, is_popup),
+                trusted,
+            } => self.on_popup_requested(popup_id, opener, url, activate, is_popup, trusted),
+            EngineEvent::TabActivationRequested { view_id } => match self.tab_for_view(view_id) {
+                Some(tab) => {
+                    self.select_tab(tab);
+                    true
+                }
+                None => false,
+            },
             EngineEvent::CursorChanged { view_id, cursor } => {
                 let mapped = input_map::cursor_from_engine(cursor);
                 let active = self.visible_views().contains(&view_id)
@@ -993,7 +1006,15 @@ impl State {
                         view_id: previous,
                     });
                 }
-                let changed = self.browser.set_view(pending.tab, Some(view_id));
+                let blank = self.is_blank_view_for(pending.tab);
+                let changed = match self.browser.tab_mut(pending.tab) {
+                    // It stays behind the page of Solene that the tab shows.
+                    Some(tab) if blank => {
+                        tab.view = Some(view_id);
+                        true
+                    }
+                    _ => self.browser.set_view(pending.tab, Some(view_id)),
+                };
                 if let Some((viewport, delta)) = created_viewport {
                     self.view_viewports.insert(view_id, viewport);
                     if delta != 0 {

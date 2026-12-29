@@ -400,6 +400,8 @@ String BridgeEngine::create_popup_view(BridgeView& opener, WebView::CanonicalTra
         .url = move(url),
         .activate = activate_tab,
         .is_popup = is_popup,
+        // A page of an extension opens windows as the extension does.
+        .trusted = opener.is_extension_popup() || opener.extension_sidebar_window().has_value(),
     });
 
     return view_handle;

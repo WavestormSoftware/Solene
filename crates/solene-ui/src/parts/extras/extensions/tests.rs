@@ -10,8 +10,8 @@ use solene_engine::{
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-type CommandLog = Arc<Mutex<Vec<EngineCommand>>>;
-type EventQueue = Arc<Mutex<VecDeque<EngineEvent>>>;
+pub(super) type CommandLog = Arc<Mutex<Vec<EngineCommand>>>;
+pub(super) type EventQueue = Arc<Mutex<VecDeque<EngineEvent>>>;
 
 struct FakeEngine {
     commands: CommandLog,
@@ -59,12 +59,12 @@ impl Engine for FakeEngine {
     }
 }
 
-fn fake_state() -> (State, CommandLog, EventQueue) {
+pub(super) fn fake_state() -> (State, CommandLog, EventQueue) {
     let (engine, commands, events) = FakeEngine::new();
     (State::for_test(Box::new(engine)), commands, events)
 }
 
-fn take_commands(commands: &CommandLog) -> Vec<EngineCommand> {
+pub(super) fn take_commands(commands: &CommandLog) -> Vec<EngineCommand> {
     std::mem::take(&mut *commands.lock().unwrap())
 }
 
@@ -571,7 +571,7 @@ fn toolbar_actions_render_badges_and_send_click_action() {
                 && extension_id == "sample@example"
     )));
 
-    // Without an active view, clicking shows a notice instead.
+    // Without a page the click waits for an empty one.
     let (mut state, commands, _events) = fake_state();
     assert!(state.apply_extensions_state_json(&sample_state_json()));
     state.extensions.started = false;
@@ -580,12 +580,14 @@ fn toolbar_actions_render_badges_and_send_click_action() {
     rt.frame(0.0);
     rt.click("tb-ext-action-0");
     rt.frame(0.0);
-    assert!(!rt.state.notices.is_empty());
-    assert!(
-        !take_commands(&commands)
-            .iter()
-            .any(|command| matches!(command, EngineCommand::ExtensionClickAction { .. }))
-    );
+    let sent = take_commands(&commands);
+    let clicked =
+        |command: &EngineCommand| matches!(command, EngineCommand::ExtensionClickAction { .. });
+    assert!(!sent.iter().any(clicked));
+    assert!(sent.iter().any(|command| matches!(
+        command,
+        EngineCommand::CreateView { options, .. } if options.url == "about:blank"
+    )));
 }
 
 #[test]

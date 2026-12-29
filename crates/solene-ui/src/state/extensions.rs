@@ -56,6 +56,8 @@ pub(crate) struct ExtensionInfo {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) version: String,
+    /// Where its own pages are, while it runs.
+    pub(crate) base_url: String,
     pub(crate) enabled: bool,
     pub(crate) loaded: bool,
     pub(crate) blocked: bool,
@@ -161,6 +163,8 @@ pub(crate) struct ExtensionPermissionPrompt {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct ParsedExtensionsState {
+    pub(crate) password_manager: Option<String>,
+    pub(crate) passwords_taken: bool,
     pub(crate) allow_unsigned: bool,
     pub(crate) installed: Vec<ExtensionInfo>,
     pub(crate) toolbar: Vec<ExtensionToolbarItem>,
@@ -213,12 +217,41 @@ pub(crate) struct ExtensionWindowRequestData {
     pub(crate) extension: String,
 }
 
+/// The window key of everything that no extension opened.
+type OnceForView = Box<dyn FnOnce(&mut State, ViewId)>;
+
+/// Extensions know the windows of Solene by the number of the window above
+/// `EXTENSION_WINDOW_SHIFT` and this below it. The windows they open count on from here.
+const MAIN_WINDOW: u64 = 1;
+
+/// A window that an extension opened. Solene shows its pages as tabs, but the
+/// extension closes, focuses and finds it as a window of its own.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ExtensionWindow {
+    key: u64,
+    is_popup: bool,
+    tabs: Vec<TabId>,
+    /// The tab to go back to once the window is gone.
+    opener: Option<TabId>,
+    /// The request that waits until the pages exist.
+    waiting: Option<u64>,
+    last_report: Option<ExtensionWindowReportKey>,
+}
+
 #[derive(Default)]
 pub(crate) struct ExtensionsUi {
+    pub(crate) windows: Vec<ExtensionWindow>,
+    pub(crate) last_window_key: u64,
     /// Set once the extension subsystem has been started (real app setup or
     /// an ExtensionsChanged event). Tests that never start extensions keep
     /// seeing only the commands their feature expects.
     pub(crate) started: bool,
+    /// The engine told once which extensions there are.
+    pub(crate) known: bool,
+    /// Turned Solene's own password saving off last, and whether that holds
+    /// now: it doesn't while the extension is off.
+    pub(crate) password_manager: Option<String>,
+    pub(crate) passwords_taken: bool,
     pub(crate) allow_unsigned: bool,
     pub(crate) installed: Vec<ExtensionInfo>,
     pub(crate) toolbar: Vec<ExtensionToolbarItem>,
@@ -226,6 +259,10 @@ pub(crate) struct ExtensionsUi {
     pub(crate) sidebars: Vec<ExtensionSidebarState>,
     pub(crate) sidebar: Option<ExtensionSidebarState>,
     pub(crate) popup: Option<ExtensionPopupState>,
+    /// What the user asked for in a tab that has no page yet.
+    waiting_for_view: Option<(TabId, OnceForView)>,
+    /// The popup that closed last, and when.
+    pub(crate) popup_closed: Option<(String, std::time::Instant)>,
     pub(crate) install_prompt: Option<ExtensionInstallPrompt>,
     pub(crate) permission_prompt: Option<ExtensionPermissionPrompt>,
     pub(crate) install_error: Option<String>,
@@ -540,6 +577,7 @@ fn parse_extension(item: &Value) -> ExtensionInfo {
         id: value_str(item, "id").unwrap_or_default(),
         name: value_str(item, "name").unwrap_or_default(),
         version: value_str(item, "version").unwrap_or_default(),
+        base_url: value_str(item, "base_url").unwrap_or_default(),
         enabled: value_bool(item, "enabled", true),
         loaded: value_bool(item, "loaded", false),
         blocked: value_bool(item, "blocked", false),
@@ -672,6 +710,8 @@ pub(crate) fn parse_extensions_state_json(json: &str) -> Option<ParsedExtensions
         .filter(|item| item.is_object())
         .and_then(parse_popup);
     Some(ParsedExtensionsState {
+        password_manager: value_str(&root, "password_manager"),
+        passwords_taken: !value_bool(&root, "password_saving", true),
         allow_unsigned,
         installed,
         toolbar,
@@ -847,15 +887,67 @@ fn reserved_shortcuts_signature(chords: &[String]) -> String {
 // ---------------------------------------------------------------------------
 
 impl State {
+    /// The extension that looks after the passwords instead of Solene.
+    pub(crate) fn passwords_extension(&self) -> Option<&ExtensionInfo> {
+        let ui = &self.extensions;
+        let id = ui
+            .password_manager
+            .as_ref()
+            .filter(|_| ui.passwords_taken)?;
+        ui.installed.iter().find(|extension| extension.id == *id)
+    }
+
+    /// The name of the extension a page belongs to. Its address is only a
+    /// number that says nothing.
+    pub(crate) fn extension_of_page(&self, url: &str) -> Option<&str> {
+        let base = |extension: &ExtensionInfo| !extension.base_url.is_empty();
+        let mut all = self.extensions.installed.iter().filter(|one| base(one));
+        all.find(|one| url.starts_with(&one.base_url))
+            .map(|one| one.name.as_str())
+    }
+
+    /// Whether Solene may save or fill in passwords, as the setting says.
+    pub(crate) fn handles_passwords(&self, setting: &str) -> bool {
+        self.config.on(setting) && self.passwords_extension().is_none()
+    }
+
     pub(crate) fn active_tab_view(&self) -> Option<ViewId> {
         self.browser.active_tab().and_then(|tab| tab.view)
     }
 
-    /// The active tab's view, or the first tab that has a view, for commands
-    /// that require a view id.
-    pub(crate) fn active_extension_view(&self) -> Option<ViewId> {
-        self.active_tab_view()
-            .or_else(|| self.browser.tabs.iter().find_map(|tab| tab.view))
+    /// Extensions work on a page. One of Solene's own, such as the start page,
+    /// gets an empty one behind it first.
+    fn with_extension_view(&mut self, run: impl FnOnce(&mut Self, ViewId) + 'static) {
+        crate::parts::extras::end_quiet(self);
+        if let Some(view_id) = self.active_tab_view() {
+            run(self, view_id);
+        } else if let Some(tab) = self.browser.active_tab_id() {
+            self.extensions.waiting_for_view = Some((tab, Box::new(run)));
+            self.create_blank_view(tab);
+        }
+    }
+
+    /// Whether the view a tab gets is only there for an extension.
+    pub(super) fn is_blank_view_for(&self, id: TabId) -> bool {
+        let waiting = self.extensions.waiting_for_view.as_ref();
+        let tab = self.browser.tab(id);
+        waiting.is_some_and(|(wanted, _)| *wanted == id)
+            && tab.is_some_and(|tab| !tab.trail.has_web())
+    }
+
+    /// Once the empty page is there: a page that starts to load closes the
+    /// popup in front of it.
+    pub(super) fn run_waiting_for_view(&mut self, tab: TabId, view_id: ViewId) {
+        let waiting = &mut self.extensions.waiting_for_view;
+        if let Some((_, run)) = waiting.take_if(|(wanted, _)| *wanted == tab) {
+            run(self, view_id);
+        }
+    }
+
+    /// The tab went elsewhere or got no page.
+    pub(super) fn drop_waiting_for_view(&mut self, tab: TabId) {
+        let waiting = &mut self.extensions.waiting_for_view;
+        waiting.take_if(|(wanted, _)| *wanted == tab);
     }
 
     pub(crate) fn start_extensions(&mut self) {
@@ -1050,7 +1142,12 @@ impl State {
         icon_cache.retain(|key, _| live_icon_keys.contains(key));
 
         self.extensions = ExtensionsUi {
+            windows: previous.windows,
+            last_window_key: previous.last_window_key,
             started: previous.started,
+            known: true,
+            password_manager: parsed.password_manager,
+            passwords_taken: parsed.passwords_taken,
             allow_unsigned: parsed.allow_unsigned,
             installed: parsed.installed,
             toolbar: parsed.toolbar,
@@ -1058,6 +1155,8 @@ impl State {
             sidebars: parsed.sidebars,
             sidebar: parsed.sidebar,
             popup: parsed.popup,
+            waiting_for_view: previous.waiting_for_view,
+            popup_closed: previous.popup_closed,
             install_prompt: previous.install_prompt,
             permission_prompt: previous.permission_prompt,
             install_error: previous.install_error,
@@ -1257,7 +1356,11 @@ impl State {
         self.extensions.install_status = Some(format!("Installing {name}…"));
         let path = text.to_string();
         let request_id = self.next_request();
-        self.send_untracked(EngineCommand::ExtensionInstall { request_id, path });
+        self.send_untracked(EngineCommand::ExtensionInstall {
+            request_id,
+            path,
+            unattended: false,
+        });
         true
     }
 
@@ -1306,15 +1409,20 @@ impl State {
     }
 
     pub(crate) fn extension_click_action(&mut self, extension_id: &str) {
-        let Some(view_id) = self.active_extension_view() else {
-            self.set_extension_notice("Extensions", "Open a web page to use extensions");
+        // The same click closed its popup, which is what it was for.
+        if let Some((id, at)) = self.extensions.popup_closed.take()
+            && id == extension_id
+            && at.elapsed() < std::time::Duration::from_millis(400)
+        {
             return;
-        };
-        let request_id = self.next_request();
-        self.send_untracked(EngineCommand::ExtensionClickAction {
-            request_id,
-            view_id,
-            extension_id: extension_id.to_string(),
+        }
+        let extension_id = extension_id.to_string();
+        self.with_extension_view(move |s, view_id| {
+            s.tell(|request_id| EngineCommand::ExtensionClickAction {
+                request_id,
+                view_id,
+                extension_id,
+            });
         });
     }
 
@@ -1336,28 +1444,24 @@ impl State {
             self.navigate_tab(tab_id, options_url);
             return;
         }
-        let Some(view_id) = self.active_extension_view() else {
-            self.set_extension_notice("Extensions", "Open a web page to use extensions");
-            return;
-        };
-        let request_id = self.next_request();
-        self.send_untracked(EngineCommand::ExtensionOpenOptions {
-            request_id,
-            view_id,
-            extension_id: extension_id.to_string(),
+        let extension_id = extension_id.to_string();
+        self.with_extension_view(move |s, view_id| {
+            s.tell(|request_id| EngineCommand::ExtensionOpenOptions {
+                request_id,
+                view_id,
+                extension_id,
+            });
         });
     }
 
     pub(crate) fn extension_toggle_sidebar(&mut self, extension_id: &str) {
-        let Some(view_id) = self.active_extension_view() else {
-            self.set_extension_notice("Extensions", "Open a web page to use extensions");
-            return;
-        };
-        let request_id = self.next_request();
-        self.send_untracked(EngineCommand::ExtensionToggleSidebar {
-            request_id,
-            view_id,
-            extension_id: extension_id.to_string(),
+        let id = extension_id.to_string();
+        self.with_extension_view(move |s, view_id| {
+            s.tell(|request_id| EngineCommand::ExtensionToggleSidebar {
+                request_id,
+                view_id,
+                extension_id: id,
+            });
         });
         // Give immediate feedback; the refresh confirms the real state.
         if let Some(sidebar) = self.extensions.visible_sidebar()
@@ -1411,6 +1515,8 @@ impl State {
             request_id,
             view_id: owner,
         });
+        let now = std::time::Instant::now();
+        self.extensions.popup_closed = Some((popup.extension_id.clone(), now));
         if let Some(state) = self.extensions.popup.as_mut() {
             state.shown = false;
         }
@@ -1590,14 +1696,13 @@ impl State {
         else {
             return false;
         };
-        if let Some(view_id) = self.active_extension_view() {
-            let request_id = self.next_request();
-            self.send_untracked(EngineCommand::ExtensionDispatchShortcut {
+        self.with_extension_view(move |s, view_id| {
+            s.tell(|request_id| EngineCommand::ExtensionDispatchShortcut {
                 request_id,
                 view_id,
                 shortcut,
             });
-        }
+        });
         true
     }
 
@@ -1605,47 +1710,109 @@ impl State {
     // Window reports
     // -----------------------------------------------------------------------
 
+    fn extension_window_of(&self, tab: TabId) -> Option<usize> {
+        self.extensions
+            .windows
+            .iter()
+            .position(|window| window.tabs.contains(&tab))
+    }
+
+    /// Forget tabs that are gone. A main window without tabs takes over the rest.
+    fn prune_extension_windows(&mut self) {
+        if self.extensions.windows.is_empty() {
+            return;
+        }
+        let mut gone = Vec::new();
+        let browser = &self.browser;
+        self.extensions.windows.retain_mut(|window| {
+            window.tabs.retain(|id| browser.tab(*id).is_some());
+            if window.tabs.is_empty() {
+                gone.push((window.key, window.waiting, window.last_report.take()));
+            }
+            !window.tabs.is_empty()
+        });
+        for (key, waiting, last_report) in gone {
+            self.report_extension_window_closed(key, waiting, last_report);
+        }
+        let only_extension_tabs = self
+            .browser
+            .tabs
+            .iter()
+            .all(|tab| self.extension_window_of(tab.id).is_some());
+        if only_extension_tabs {
+            for window in std::mem::take(&mut self.extensions.windows) {
+                self.report_extension_window_closed(window.key, window.waiting, window.last_report);
+            }
+        }
+    }
+
+    fn report_extension_window_closed(
+        &mut self,
+        key: u64,
+        waiting: Option<u64>,
+        last_report: Option<ExtensionWindowReportKey>,
+    ) {
+        if let Some(request) = waiting {
+            self.reply_extension_window_request(request, "The window was closed", None);
+        }
+        if let Some(mut report) = last_report {
+            report.is_closing = true;
+            report.focused = false;
+            report.view_ids.clear();
+            report.current_index = None;
+            self.send_extension_window_report_for(key, &report, None);
+        }
+    }
+
     fn extension_window_report_key(
         &self,
+        window: Option<usize>,
         excluded_tab: Option<TabId>,
-        excluded_view: Option<ViewId>,
         is_closing: bool,
     ) -> ExtensionWindowReportKey {
-        let mut view_ids = Vec::new();
-        let mut included_ids = Vec::new();
-        for tab in &self.browser.tabs {
-            if Some(tab.id) == excluded_tab {
-                continue;
-            }
-            let view = if excluded_view.is_some() && tab.view == excluded_view {
-                None
-            } else {
-                tab.view
-            };
-            view_ids.push(view.map(ViewId::get));
-            included_ids.push((tab.id, view));
-        }
-        let active_id = self.browser.active_tab_id();
-        let current_index = active_id.and_then(|active| {
-            if let Some(index) = included_ids.iter().position(|(id, _)| *id == active) {
-                return Some(index as u64);
-            }
-            if Some(active) == excluded_tab && !included_ids.is_empty() {
-                let original = self
+        let included: Vec<(TabId, Option<ViewId>)> = self
+            .browser
+            .tabs
+            .iter()
+            .filter(|tab| {
+                Some(tab.id) != excluded_tab && self.extension_window_of(tab.id) == window
+            })
+            .map(|tab| (tab.id, tab.view))
+            .collect();
+        let position = |id: TabId| included.iter().position(|(tab, _)| *tab == id);
+        let active = self.browser.active_tab_id();
+        // While another window has the focus, this one still shows a tab.
+        let active_window = active.and_then(|id| self.extension_window_of(id));
+        let shown = if active_window == window {
+            active
+        } else {
+            active_window
+                .and_then(|other| self.extensions.windows[other].opener)
+                .or_else(|| included.first().map(|(tab, _)| *tab))
+        };
+        let current_index = shown.and_then(|id| {
+            position(id).or_else(|| {
+                if included.is_empty() {
+                    return None;
+                }
+                // The shown tab closes: the one that takes its place.
+                let before = self
                     .browser
                     .tabs
                     .iter()
-                    .position(|tab| tab.id == active)
-                    .unwrap_or(0);
-                let next = original.min(included_ids.len().saturating_sub(1));
-                return Some(next as u64);
-            }
-            None
+                    .take_while(|tab| tab.id != id)
+                    .filter(|tab| self.extension_window_of(tab.id) == window)
+                    .count();
+                Some(before.min(included.len() - 1))
+            })
         });
         ExtensionWindowReportKey {
-            view_ids,
-            current_index,
-            focused: self.window_focused,
+            view_ids: included
+                .iter()
+                .map(|(_, view)| view.map(ViewId::get))
+                .collect(),
+            current_index: current_index.map(|index| index as u64),
+            focused: self.window_focused && active_window == window,
             is_private: self.private_window,
             width: self.viewport.width,
             height: self.viewport.height,
@@ -1653,14 +1820,20 @@ impl State {
         }
     }
 
-    fn extension_window_report_json(
-        &self,
+    fn send_extension_window_report_for(
+        &mut self,
+        window_key: u64,
         key: &ExtensionWindowReportKey,
         moved_view_id: Option<ViewId>,
-    ) -> String {
+    ) {
+        let is_popup = self
+            .extensions
+            .windows
+            .iter()
+            .any(|window| window.key == window_key && window.is_popup);
         let mut value = json!({
-            "window_key": 1,
-            "is_popup": false,
+            "window_key": window_key,
+            "is_popup": is_popup,
             "state": "normal",
             "focused": key.focused,
             "is_closing": key.is_closing,
@@ -1679,62 +1852,95 @@ impl State {
         {
             object.insert("moved_view_id".to_string(), json!(moved.get()));
         }
-        value.to_string()
+        let request_id = self.next_request();
+        self.send_untracked(EngineCommand::ExtensionWindowReport {
+            request_id,
+            json: value.to_string(),
+        });
     }
 
-    fn send_extension_window_report_key(
-        &mut self,
-        key: ExtensionWindowReportKey,
-        moved_view_id: Option<ViewId>,
-    ) -> bool {
+    fn main_window_key(&self) -> u64 {
+        u64::from(self.window_id) << crate::shell::EXTENSION_WINDOW_SHIFT | MAIN_WINDOW
+    }
+
+    fn send_extension_window_reports(&mut self, force: bool, excluded_tab: Option<TabId>) -> bool {
         // Extensions only know windows with tabs.
-        if self.is_video_window() {
+        if !self.extensions.started || self.is_video_window() {
             return false;
         }
-        let json = self.extension_window_report_json(&key, moved_view_id);
-        let request_id = self.next_request();
-        self.send_untracked(EngineCommand::ExtensionWindowReport { request_id, json });
+        self.prune_extension_windows();
+        let moved = self.extensions.pending_moved_view.take();
+        let mut sent = false;
+        let key = self.extension_window_report_key(None, excluded_tab, false);
+        if force || moved.is_some() || self.extensions.last_window_report.as_ref() != Some(&key) {
+            self.send_extension_window_report_for(self.main_window_key(), &key, moved);
+            self.extensions.last_window_report = Some(key);
+            sent = true;
+        }
+        for index in 0..self.extensions.windows.len() {
+            let key = self.extension_window_report_key(Some(index), excluded_tab, false);
+            let window = &self.extensions.windows[index];
+            let window_key = window.key;
+            // The extension hears about its window once the pages in it exist.
+            let is_ready = !window
+                .tabs
+                .iter()
+                .any(|id| self.pending_creates.contains_key(id));
+            if window.last_report.as_ref() != Some(&key) {
+                self.send_extension_window_report_for(window_key, &key, None);
+                sent = true;
+            }
+            let window = &mut self.extensions.windows[index];
+            window.last_report = Some(key);
+            if is_ready && let Some(request) = window.waiting.take() {
+                self.reply_extension_window_request(request, "", Some(window_key));
+            }
+        }
+        sent
+    }
+
+    pub(crate) fn maybe_send_extension_window_report(&mut self) -> bool {
+        self.send_extension_window_reports(false, None)
+    }
+
+    pub(crate) fn force_extension_window_report(&mut self) -> bool {
+        self.send_extension_window_reports(true, None)
+    }
+
+    pub(crate) fn send_extension_window_report_before_close_tab(&mut self, tab: TabId) -> bool {
+        self.send_extension_window_reports(true, Some(tab))
+    }
+
+    pub(crate) fn send_closing_extension_window_report(&mut self) -> bool {
+        if !self.extensions.started || self.extensions.closing_reported || self.is_video_window() {
+            return false;
+        }
+        self.extensions.closing_reported = true;
+        for window in std::mem::take(&mut self.extensions.windows) {
+            self.report_extension_window_closed(window.key, window.waiting, window.last_report);
+        }
+        let key = self.extension_window_report_key(None, None, true);
+        self.send_extension_window_report_for(self.main_window_key(), &key, None);
         self.extensions.last_window_report = Some(key);
         true
     }
 
-    pub(crate) fn maybe_send_extension_window_report(&mut self) -> bool {
-        if !self.extensions.started {
-            return false;
+    /// Close the tabs of a window that an extension opened, and go back to where it came from.
+    fn close_extension_window(&mut self, index: usize) {
+        let window = self.extensions.windows[index].clone();
+        let was_active = self
+            .browser
+            .active_tab_id()
+            .is_some_and(|id| window.tabs.contains(&id));
+        if was_active
+            && let Some(opener) = window.opener
+            && self.browser.tab(opener).is_some()
+        {
+            self.select_tab(opener);
         }
-        let key = self.extension_window_report_key(None, None, false);
-        let has_moved = self.extensions.pending_moved_view.is_some();
-        if self.extensions.last_window_report.as_ref() == Some(&key) && !has_moved {
-            return false;
+        for tab in window.tabs {
+            self.close_tab(tab);
         }
-        let moved = self.extensions.pending_moved_view.take();
-        self.send_extension_window_report_key(key, moved)
-    }
-
-    pub(crate) fn force_extension_window_report(&mut self) -> bool {
-        if !self.extensions.started {
-            return false;
-        }
-        let key = self.extension_window_report_key(None, None, false);
-        let moved = self.extensions.pending_moved_view.take();
-        self.send_extension_window_report_key(key, moved)
-    }
-
-    pub(crate) fn send_extension_window_report_before_close_tab(&mut self, tab: TabId) -> bool {
-        if !self.extensions.started {
-            return false;
-        }
-        let key = self.extension_window_report_key(Some(tab), None, false);
-        self.send_extension_window_report_key(key, None)
-    }
-
-    pub(crate) fn send_closing_extension_window_report(&mut self) -> bool {
-        if !self.extensions.started || self.extensions.closing_reported {
-            return false;
-        }
-        self.extensions.closing_reported = true;
-        let key = self.extension_window_report_key(None, None, true);
-        self.send_extension_window_report_key(key, None)
     }
 
     // -----------------------------------------------------------------------
@@ -1794,7 +2000,7 @@ impl State {
             "move" => {
                 let mut moved = None;
                 for step in &request.moves {
-                    if step.window != 0 && step.window != 1 {
+                    if step.window != 0 && step.window != self.main_window_key() {
                         continue;
                     }
                     let Some(view_id) = step.tab else { continue };
@@ -1805,6 +2011,12 @@ impl State {
                     else {
                         continue;
                     };
+                    // The main window takes it in.
+                    if let Some(window) = self.extension_window_of(tab_id) {
+                        self.extensions.windows[window]
+                            .tabs
+                            .retain(|id| *id != tab_id);
+                    }
                     let tab = self.browser.tabs.remove(position);
                     let index = step.index.min(self.browser.tabs.len());
                     self.browser.tabs.insert(index, tab);
@@ -1844,6 +2056,7 @@ impl State {
                     );
                     return false;
                 }
+                let opener = self.browser.active_tab_id();
                 let mut created = Vec::new();
                 for url in urls {
                     let tab_id = self.browser.new_tab("", "New Tab");
@@ -1858,7 +2071,18 @@ impl State {
                     }
                     created.push(tab_id);
                 }
-                if request.focused == Some(true)
+                self.extensions.last_window_key =
+                    self.extensions.last_window_key.max(self.main_window_key()) + 1;
+                self.extensions.windows.push(ExtensionWindow {
+                    key: self.extensions.last_window_key,
+                    is_popup: request.popup,
+                    tabs: created.clone(),
+                    opener,
+                    waiting: Some(window_request_id),
+                    last_report: None,
+                });
+                // A new window has the focus unless the extension asks otherwise.
+                if request.focused != Some(false)
                     && let Some(first) = created.first().copied()
                 {
                     self.select_tab(first);
@@ -1866,20 +2090,50 @@ impl State {
                     self.sync_view_state();
                 }
                 self.maybe_send_extension_window_report();
-                self.reply_extension_window_request(window_request_id, "", Some(1));
                 changed = true;
             }
             "update" => {
-                // Single window; bounds/state updates are acknowledged only.
-                let _ = (&request.state, &request.extension, request.popup);
+                // The tabs of the window share this one, so its size and state stay.
+                if request.focused == Some(true) {
+                    let active = self.browser.active_tab_id();
+                    let index = self
+                        .extensions
+                        .windows
+                        .iter()
+                        .position(|window| window.key == request.window);
+                    let target = match index {
+                        Some(index) => self.extensions.windows[index].tabs.first().copied(),
+                        None => active
+                            .and_then(|id| self.extension_window_of(id))
+                            .and_then(|other| self.extensions.windows[other].opener),
+                    };
+                    if let Some(tab) = target
+                        && self.browser.tab(tab).is_some()
+                        && active.and_then(|id| self.extension_window_of(id)) != index
+                    {
+                        self.select_tab(tab);
+                        changed = true;
+                    }
+                }
                 self.reply_extension_window_request(window_request_id, "", None);
             }
             "close" => {
-                self.reply_extension_window_request(
-                    window_request_id,
-                    "Solene has a single window and cannot close it from an extension",
-                    None,
-                );
+                if let Some(index) = self
+                    .extensions
+                    .windows
+                    .iter()
+                    .position(|window| window.key == request.window)
+                {
+                    self.close_extension_window(index);
+                    self.reply_extension_window_request(window_request_id, "", None);
+                    changed = true;
+                } else {
+                    self.reply_extension_window_request(
+                        window_request_id,
+                        "An extension can only close the windows it opened",
+                        None,
+                    );
+                }
             }
             _ => {
                 self.reply_extension_window_request(
@@ -2389,15 +2643,13 @@ mod tests {
         )));
         assert!(state.extensions.allow_unsigned);
 
-        // View-required commands use the active tab's view; without a view they
-        // fall back to the first tab that has one.
+        // Commands that need a view use the active tab's; without one they
+        // wait for an empty page.
         state.extension_click_action("ext@example");
-        assert!(
-            !take_commands(&commands)
-                .iter()
-                .any(|command| matches!(command, EngineCommand::ExtensionClickAction { .. }))
-        );
-        assert!(state.notices.pop().is_some());
+        assert!(matches!(
+            take_commands(&commands).as_slice(),
+            [EngineCommand::CreateView { options, .. }] if options.url == "about:blank"
+        ));
 
         let tab = state.browser.active_tab_id().unwrap();
         state.browser.set_view(tab, Some(ViewId::new(9)));
@@ -2429,12 +2681,50 @@ mod tests {
             EngineCommand::ExtensionClickAction { view_id, .. } if *view_id == ViewId::new(7)
         )));
 
-        // The active_extension_view fallback picks the first tab with a view
-        // even when the active tab has no view.
-        let second = state.browser.new_tab("https://second.example/", "Second");
+        // The start page has no view. It gets one, and then the click goes on
+        // to that one and not to another tab.
+        let second = state.browser.new_tab(TabState::NEW_TAB_URL, "New Tab");
         state.browser.select_tab(second);
         assert_eq!(state.active_tab_view(), None);
-        assert_eq!(state.active_extension_view(), Some(ViewId::new(7)));
+        state.extension_click_action("ext@example");
+        let sent = take_commands(&commands);
+        let [
+            EngineCommand::CreateView {
+                request_id,
+                options,
+            },
+        ] = &sent[..]
+        else {
+            panic!("one view expected: {sent:?}");
+        };
+        assert_eq!(options.url, "about:blank");
+        let view_id = ViewId::new(8);
+        state.handle_engine_event(EngineEvent::Reply {
+            request_id: *request_id,
+            reply: Ok(EngineReply::ViewCreated { view_id }),
+        });
+        let url = "about:blank".to_string();
+        state.handle_engine_event(EngineEvent::LoadStarted {
+            view_id,
+            url: url.clone(),
+        });
+        let clicked = |command: &EngineCommand| {
+            matches!(command, EngineCommand::ExtensionClickAction { view_id, .. }
+                if *view_id == ViewId::new(8))
+        };
+        assert!(!take_commands(&commands).iter().any(clicked), "too early");
+        state.handle_engine_event(EngineEvent::LoadFinished { view_id, url });
+        assert!(take_commands(&commands).iter().any(clicked));
+        let tab = state.browser.active_tab().unwrap();
+        assert!(tab.is_new_tab(), "{tab:?}");
+
+        // The user goes elsewhere before that: the click is over.
+        let third = state.browser.new_tab(TabState::NEW_TAB_URL, "New Tab");
+        state.browser.select_tab(third);
+        state.extension_click_action("ext@example");
+        assert!(state.extensions.waiting_for_view.is_some());
+        state.navigate_tab(third, "https://example.org/".into());
+        assert!(state.extensions.waiting_for_view.is_none());
     }
 
     fn report_commands(commands: &[EngineCommand]) -> Vec<Value> {
@@ -2599,7 +2889,8 @@ mod tests {
         assert_eq!(report["moved_view_id"], 8);
         assert_eq!(done_replies(&sent), vec![(103, String::new(), 0, false)]);
 
-        // Create with a URL opens a focused tab and replies with window key 1.
+        // Create with a URL opens a focused tab. The answer names its own window
+        // and waits until the page exists.
         state.on_extension_window_request(
             104,
             r#"{"id":104,"kind":"create","window":0,"urls":["https://created.example/"],"focused":true,"popup":false}"#
@@ -2616,7 +2907,17 @@ mod tests {
             EngineCommand::CreateView { options, .. }
                 if options.url == "https://created.example/"
         )));
-        assert_eq!(done_replies(&sent), vec![(104, String::new(), 1, true)]);
+        assert_eq!(done_replies(&sent), vec![]);
+        let popup = state.browser.active_tab_id().unwrap();
+        state.browser.set_view(popup, Some(ViewId::new(40)));
+        state.pending_creates.remove(&popup);
+        state.maybe_send_extension_window_report();
+        let sent = take_commands(&commands);
+        assert_eq!(done_replies(&sent), vec![(104, String::new(), 2, true)]);
+        let reports = report_commands(&sent);
+        let own = reports.iter().find(|r| r["window_key"] == 2).unwrap();
+        assert_eq!(own["view_ids"], json!([40]));
+        assert_eq!(own["focused"], json!(state.window_focused));
 
         // Create with no URLs opens a background New Tab.
         let active_before = state.browser.active_tab_id();
@@ -2628,7 +2929,7 @@ mod tests {
         assert_eq!(state.browser.tabs.len(), tabs_before + 1);
         assert_eq!(state.browser.active_tab_id(), active_before);
         let sent = take_commands(&commands);
-        assert_eq!(done_replies(&sent), vec![(105, String::new(), 1, true)]);
+        assert_eq!(done_replies(&sent), vec![(105, String::new(), 3, true)]);
 
         state.on_extension_window_request(
             106,
@@ -2648,12 +2949,30 @@ mod tests {
             done_replies(&sent),
             vec![(
                 107,
-                "Solene has a single window and cannot close it from an extension".to_string(),
+                "An extension can only close the windows it opened".to_string(),
                 0,
                 false
             )]
         );
         assert_eq!(state.browser.tabs.len(), tabs_before_close);
+
+        // Closing its own window closes the tab, goes back to where it was
+        // opened from, and the browser hears that the window is gone.
+        state.select_tab(popup);
+        take_commands(&commands);
+        state.on_extension_window_request(
+            109,
+            r#"{"id":109,"kind":"close","window":2}"#.to_string(),
+        );
+        let sent = take_commands(&commands);
+        assert_eq!(done_replies(&sent), vec![(109, String::new(), 0, false)]);
+        assert!(state.browser.tab(popup).is_none());
+        assert_ne!(state.browser.active_tab_id(), Some(popup));
+        assert!(
+            report_commands(&sent)
+                .iter()
+                .any(|r| r["window_key"] == 2 && r["is_closing"] == true)
+        );
 
         state.on_extension_window_request(108, "not json".to_string());
         let sent = take_commands(&commands);

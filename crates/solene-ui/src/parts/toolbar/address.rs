@@ -151,6 +151,8 @@ fn resting(s: &State, t: &ThemeTokens, url: &str, new_tab: bool, room: f32) -> E
         )
     } else if let Some(title) = internal_page_title(url) {
         one(title, ui::MEDIUM, t.address_text)
+    } else if let Some(name) = s.extension_of_page(url) {
+        one(name, ui::MEDIUM, t.address_text)
     } else {
         let shown = display_url(url);
         let full = s.config.toolbar.address_shows == AddressShows::Full;

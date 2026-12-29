@@ -359,6 +359,11 @@ fn with_content(
         body = body.child(rows::titled(t, name, rows.collect()));
     }
     if section == Section::Passwords {
+        if let Some(extension) = s.passwords_extension() {
+            let name = format!("{} looks after your passwords", extension.name);
+            let note = "Solene doesn't offer to save or fill them in. You can change this in the extension's own settings.";
+            body = body.child(ui::group(t, [ui::setting_row(t, &name, note, rune::el())]));
+        }
         let open = ui::button(t, "settings-passwords", "Show", Tone::Normal, |s, _| {
             s.navigate_active("solene://passwords")
         });

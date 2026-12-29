@@ -80,7 +80,12 @@ fn install(s: &State, t: &ThemeTokens) -> Option<El> {
     // The engine says the same about an unsigned one, in its own words.
     let said = !prompt.is_signed && prompt.notice.contains("unsigned");
     if !prompt.notice.trim().is_empty() && !said {
-        body = body.child(warning(t, "ext-install-notice", &prompt.notice));
+        let harmless = prompt.is_signed && !prompt.notice.contains("saved data");
+        body = body.child(if harmless {
+            text(t, &prompt.notice).key("ext-install-notice")
+        } else {
+            warning(t, "ext-install-notice", &prompt.notice)
+        });
     }
     if prompt.is_reapproval {
         body = body.child(text(t, "This extension wants more than before."));
