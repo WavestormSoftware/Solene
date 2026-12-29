@@ -138,6 +138,33 @@ pub fn default_addon_dir() -> PathBuf {
     solene_core::default_data_dir().join("addons")
 }
 
+/// Compares versions as Firefox does: by number between the dots, and `1.0b1`
+/// comes before `1.0`.
+pub fn is_newer(version: &str, than: &str) -> bool {
+    fn parts(version: &str) -> Vec<(u64, bool, &str)> {
+        let part = |part: &'_ str| {
+            part.find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(part.len())
+        };
+        let mut parts: Vec<_> = version
+            .split('.')
+            .map(|text| {
+                let (number, rest) = text.split_at(part(text));
+                (number.parse().unwrap_or(0), rest.is_empty(), rest)
+            })
+            .collect();
+        while parts.last() == Some(&(0, true, "")) {
+            parts.pop();
+        }
+        parts
+    }
+    let (mut new, mut old) = (parts(version), parts(than));
+    let length = new.len().max(old.len());
+    new.resize(length, (0, true, ""));
+    old.resize(length, (0, true, ""));
+    new > old
+}
+
 pub fn package_path(dir: &Path, addon: &Addon) -> PathBuf {
     dir.join(format!("{}.xpi", addon.slug))
 }
@@ -183,6 +210,21 @@ mod tests {
         assert!(read(answer(addon.id, "https://example.org/x.xpi", "sha256:ab")).is_err());
         assert!(read(answer(addon.id, url, "md5:ab")).is_err());
         assert!(read(b"<html>".to_vec()).is_err());
+    }
+
+    #[test]
+    fn versions_compare_by_number() {
+        for (new, old) in [
+            ("1.10", "1.9"),
+            ("2", "1.99.9"),
+            ("1.78.3", "1.78.2"),
+            ("1.0", "1.0b1"),
+            ("1.0.1", "1.0"),
+        ] {
+            assert!(is_newer(new, old), "{new} {old}");
+            assert!(!is_newer(old, new), "{old} {new}");
+        }
+        assert!(!is_newer("1.0", "1.0.0") && !is_newer("1", "1.0"));
     }
 
     #[test]

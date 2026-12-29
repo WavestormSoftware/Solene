@@ -647,6 +647,9 @@ impl State {
     }
 
     fn command_failed(&mut self, tab: TabId, kind: PendingKind, error: EngineError) {
+        if kind == PendingKind::CreateView {
+            self.drop_waiting_for_view(tab);
+        }
         match kind {
             PendingKind::CreateView | PendingKind::Navigate | PendingKind::Reload
                 if self.browser.tab(tab).is_some() =>

@@ -56,11 +56,6 @@ impl State {
             .map(|tab| (tab.url.clone(), tab.private))
             .unwrap_or((String::new(), self.private_window));
         let request_id = self.next_request();
-        let unasked = trusted && crate::parts::extras::is_quiet(self);
-        if unasked || !is_popup_url_allowed(&url, &opener_url) {
-            self.answer_popup(request_id, popup_id, false);
-            return false;
-        }
         let recent_action = opener_tab.is_some_and(|tab| {
             self.window_has_focus()
                 && self.browser.active_tab_id() == Some(tab)
@@ -69,6 +64,12 @@ impl State {
                     .get(&tab)
                     .is_some_and(|at| at.elapsed() < GESTURE)
         });
+        // A link the user opened in a new tab comes this way too.
+        let unasked = trusted && !recent_action && crate::parts::extras::is_quiet(self);
+        if unasked || !is_popup_url_allowed(&url, &opener_url) {
+            self.answer_popup(request_id, popup_id, false);
+            return false;
+        }
         let allowed = self.popup_allowlist.contains(&key(&opener_url, private))
             || crate::parts::privacy::popups_allowed(self, &opener_url);
         if trusted || recent_action || allowed {

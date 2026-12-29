@@ -205,6 +205,7 @@ impl State {
         if !self.browser.begin_navigation(tab_id, url.clone()) {
             return;
         }
+        self.drop_waiting_for_view(tab_id);
         if let Some(tab) = self.browser.tab_mut(tab_id) {
             // Going somewhere else: the kept state is of the page before.
             tab.snapshot = None;

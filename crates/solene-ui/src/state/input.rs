@@ -159,6 +159,9 @@ impl State {
             return;
         }
         self.window_focused = focused;
+        if focused && let Some(hub) = &self.hub {
+            hub.came_to_front(self.window_id);
+        }
         if !focused {
             self.user_action_at.clear();
             self.release_page_input();

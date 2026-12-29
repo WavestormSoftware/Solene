@@ -312,6 +312,76 @@ pub(super) fn title_event(n: u64, title: &str) -> EngineEvent {
 }
 
 #[test]
+fn one_window_answers_an_extension_and_each_has_its_own_number() {
+    let (mut rt, commands, events) = app();
+    rt.state.window_mut(Some("main")).start_extensions();
+    let id = live_tab(&mut rt.state, 71);
+    live_tab(&mut rt.state, 72);
+    rt.state.ask(Ask::Window(Open::Tabs(vec![id])));
+    settle(&mut rt);
+    let key = rt.shared_window_keys()[0].to_string();
+    rt.with_window(&key, settle);
+    let second = rt.state.window_mut(Some(&key));
+    second.start_extensions();
+    second.force_extension_window_report();
+    let ask = |request_id: u64, json: serde_json::Value| EngineEvent::ExtensionWindowRequest {
+        request_id,
+        json: json.to_string(),
+    };
+    let first_key = 1;
+    let second_key = 1 + (1 << crate::shell::EXTENSION_WINDOW_SHIFT);
+    let mut keys: Vec<u64> = take_commands(&commands)
+        .iter()
+        .filter_map(|command| match command {
+            EngineCommand::ExtensionWindowReport { json, .. } => {
+                let report: serde_json::Value = serde_json::from_str(json).unwrap();
+                report["window_key"].as_u64()
+            }
+            _ => None,
+        })
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    assert_eq!(keys, [first_key, second_key]);
+
+    // Only the window with the tab pins it, and one window opens a new one.
+    queue(
+        &events,
+        ask(
+            5,
+            serde_json::json!({"id": 5, "kind": "pin", "tab": 71, "pinned": true}),
+        ),
+    );
+    queue(
+        &events,
+        ask(
+            6,
+            serde_json::json!({"id": 6, "kind": "create", "window": 0, "urls": []}),
+        ),
+    );
+    let count = |rt: &Runtime<Shell>| {
+        let tabs = |key| rt.state.window(Some(key)).browser.tabs.len();
+        tabs("main") + tabs(&key)
+    };
+    let before = count(&rt);
+    settle(&mut rt);
+    rt.with_window(&key, settle);
+    assert_eq!(count(&rt), before + 1);
+    let answers = |wanted: u64, all: &[EngineCommand]| {
+        all.iter()
+            .filter(|command| matches!(command, EngineCommand::ExtensionWindowRequestDone { window_request_id, error, .. }
+                if *window_request_id == wanted && error.is_empty()))
+            .count()
+    };
+    let all = take_commands(&commands);
+    assert_eq!(answers(5, &all), 1);
+    let failed = all.iter().any(|command| {
+        matches!(command, EngineCommand::ExtensionWindowRequestDone { error, .. } if !error.is_empty())
+    });
+    assert!(!failed);
+}
+
+#[test]
 fn a_tab_with_a_page_moves_to_a_new_window_and_stays_alive() {
     let (mut rt, commands, events) = app();
     let id = live_tab(&mut rt.state, 71);

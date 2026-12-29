@@ -34,6 +34,8 @@ const RETRIES: [Duration; 3] = [
 const RARELY: Duration = Duration::from_secs(3 * 60 * 60);
 /// An extension that Solene added opens no welcome page for so long.
 const QUIET: Duration = Duration::from_secs(15);
+/// The engine lists an extension at once, but an older list can be on its way.
+const PROOF: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 pub(super) struct Defaults {
@@ -51,7 +53,16 @@ pub(super) struct Defaults {
     next: Option<Instant>,
     added: Vec<&'static str>,
     quiet_until: Option<Instant>,
+    /// Said to be installed. The next list of the engine has to show it.
+    unproven: Option<Unproven>,
     problem: Option<String>,
+}
+
+struct Unproven {
+    addon: &'static Addon,
+    /// The version it had before, if it was there.
+    before: Option<String>,
+    until: Instant,
 }
 
 impl Defaults {
@@ -79,6 +90,9 @@ impl Defaults {
         let now = Instant::now();
         self.next = Some(now);
         self.retries.values_mut().for_each(|(_, at)| *at = now);
+        if let Some(unproven) = &mut self.unproven {
+            unproven.until = now;
+        }
     }
 }
 
@@ -122,6 +136,7 @@ pub(crate) fn poll(s: &mut State) {
         return;
     }
     remember_password_manager(s);
+    prove(s);
     let now = Instant::now();
     let window = s.window_id;
     let rests = with(s, |defaults| {
@@ -129,6 +144,7 @@ pub(crate) fn poll(s: &mut State) {
             && (owner != window || now.duration_since(since) >= TOO_LONG)
         {
             defaults.busy = None;
+            defaults.unproven = None;
         }
         defaults.busy.is_some() || defaults.next.is_some_and(|next| now < next)
     });
@@ -184,7 +200,7 @@ fn work_for(s: &State, addon: &'static Addon, now: Instant) -> Option<Work> {
             return None;
         }
         if let Some(newer) = defaults.waiting.remove(addon.id)
-            && newer != version
+            && addons::is_newer(&newer, &version)
         {
             return Some(Work::Update);
         }
@@ -263,7 +279,10 @@ fn look(s: &mut State, addon: &'static Addon, work: Work) {
                 Err(why) => return failed(s, addon, &why),
             };
             let here = find(s, addon).map(|extension| extension.version.clone());
-            let is_here = here.as_ref() == Some(&listing.version);
+            // The user can have a newer one than Mozilla offers to all.
+            let is_here = here
+                .as_ref()
+                .is_some_and(|here| !addons::is_newer(&listing.version, here));
             let is_waiting = with(s, |d| {
                 d.saved.waiting.get(addon.id) == Some(&listing.version)
             }) && here.is_some();
@@ -321,7 +340,8 @@ fn update(s: &mut State, addon: &'static Addon) {
 
 fn install(s: &mut State, addon: &'static Addon, path: PathBuf) {
     // The user can have added it from a file while it came in.
-    let is_new = find(s, addon).is_none();
+    let before = find(s, addon).map(|extension| extension.version.clone());
+    let is_new = before.is_none();
     let Some(text) = path.to_str().map(str::to_string) else {
         return failed(s, addon, "its folder has a name that can't be used");
     };
@@ -349,23 +369,57 @@ fn install(s: &mut State, addon: &'static Addon, path: PathBuf) {
                 return;
             }
             with(s, |defaults| {
-                defaults.saved.given.insert(addon.id.to_string());
-                if is_new {
-                    defaults.added.push(addon.name);
-                }
+                defaults.unproven = Some(Unproven {
+                    addon,
+                    before,
+                    until: Instant::now() + PROOF,
+                });
             });
-            checked(s, addon);
-            if is_new {
-                // Without it, private windows would have ads: Solene's own
-                // blocker rests while uBlock Origin runs.
-                s.extension_set_private_allowed(addon.id, true);
-            }
             // Nothing else until the new list is here.
             s.extensions.known = false;
             s.refresh_extensions_now();
-            done(s, addon);
         },
     );
+}
+
+/// The engine only answers that it tried, so the list decides.
+fn prove(s: &mut State) {
+    let Some(Unproven {
+        addon,
+        before,
+        until,
+    }) = with(s, |defaults| defaults.unproven.take())
+    else {
+        return;
+    };
+    let now = find(s, addon).map(|extension| extension.version.clone());
+    if now == before {
+        if Instant::now() < until {
+            let again = Unproven {
+                addon,
+                before,
+                until,
+            };
+            with(s, |defaults| defaults.unproven = Some(again));
+        } else {
+            failed(s, addon, "it could not be saved");
+        }
+        return;
+    }
+    let is_new = before.is_none();
+    with(s, |defaults| {
+        defaults.saved.given.insert(addon.id.to_string());
+        if is_new {
+            defaults.added.push(addon.name);
+        }
+    });
+    checked(s, addon);
+    if is_new {
+        // Without it, private windows would have ads: Solene's own blocker
+        // rests while uBlock Origin runs.
+        s.extension_set_private_allowed(addon.id, true);
+    }
+    done(s, addon);
 }
 
 /// The user wants one back.
@@ -559,13 +613,18 @@ mod tests {
             assert_eq!(std::fs::read(&path).unwrap(), b"abc");
             reply(&mut s, request, Ok(solene_engine::EngineReply::Empty));
             assert!(!path.exists());
-            let private = take_commands(&log).iter().any(|command| {
+            // An answer alone is no proof.
+            list(&mut s, &here);
+            tick(&mut s);
+            assert!(!Saved::load(&dir.0).given.contains(addon.id));
+            here.push((addon.id, "1.0"));
+            list(&mut s, &here);
+            poll(&mut s);
+            let private = log.lock().unwrap().iter().any(|command| {
                 matches!(command, EngineCommand::ExtensionSetPrivateAllowed { extension_id, allowed: true, .. }
                     if extension_id == addon.id)
             });
             assert!(private);
-            here.push((addon.id, "1.0"));
-            list(&mut s, &here);
         }
         tick(&mut s);
         assert_eq!(fetched(&log), None);
@@ -614,6 +673,8 @@ mod tests {
         let commands = take_commands(&log);
         let (request, _) = installs(&commands).expect("the newer one");
         reply(&mut s, request, Ok(solene_engine::EngineReply::Empty));
+        list(&mut s, &[(UBLOCK_ORIGIN, "2.0"), (BITWARDEN, "1.0")]);
+        poll(&mut s);
         let private = |command: &EngineCommand| {
             matches!(command, EngineCommand::ExtensionSetPrivateAllowed { .. })
         };
@@ -621,6 +682,40 @@ mod tests {
             !take_commands(&log).iter().any(private),
             "the user's choice"
         );
+    }
+
+    #[test]
+    fn an_install_that_did_not_happen_is_tried_again() {
+        let dir = Dir::new();
+        let here = [(BITWARDEN, "1.0")];
+        let (mut s, log) = start(&dir, &here);
+        download(&mut s, &log, UBLOCK_ORIGIN, "1.0");
+        let (request, _) = installs(&take_commands(&log)).expect("installs it");
+        reply(&mut s, request, Ok(solene_engine::EngineReply::Empty));
+        list(&mut s, &here);
+        with(&s, Defaults::hurry);
+        poll(&mut s);
+        let given = with(&s, |defaults| defaults.saved.given.contains(UBLOCK_ORIGIN));
+        assert!(!given && s.notices.is_empty());
+        // The other one is asked about meanwhile.
+        let (request, _) = fetched(&log).unwrap();
+        answer(&mut s, request, &listing(BITWARDEN, "1.0"));
+        with(&s, Defaults::hurry);
+        tick(&mut s);
+        assert!(fetched(&log).unwrap().1.contains("ublock-origin"));
+    }
+
+    #[test]
+    fn an_older_version_never_replaces_a_newer_one() {
+        let dir = Dir::new();
+        let here = [(UBLOCK_ORIGIN, "2.0"), (BITWARDEN, "1.0")];
+        let (mut s, log) = start(&dir, &here);
+        tick(&mut s);
+        let (request, _) = fetched(&log).unwrap();
+        answer(&mut s, request, &listing(UBLOCK_ORIGIN, "1.9"));
+        tick(&mut s);
+        let (_, url) = fetched(&log).unwrap();
+        assert!(url.contains("bitwarden"), "{url}");
     }
 
     #[test]

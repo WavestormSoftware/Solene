@@ -218,6 +218,10 @@ pub(crate) struct ExtensionWindowRequestData {
 }
 
 /// The window key of everything that no extension opened.
+type OnceForView = Box<dyn FnOnce(&mut State, ViewId)>;
+
+/// Extensions know the windows of Solene by the number of the window above
+/// `EXTENSION_WINDOW_SHIFT` and this below it. The windows they open count on from here.
 const MAIN_WINDOW: u64 = 1;
 
 /// A window that an extension opened. Solene shows its pages as tabs, but the
@@ -256,7 +260,7 @@ pub(crate) struct ExtensionsUi {
     pub(crate) sidebar: Option<ExtensionSidebarState>,
     pub(crate) popup: Option<ExtensionPopupState>,
     /// What the user asked for in a tab that has no page yet.
-    waiting_for_view: Option<(TabId, Box<dyn FnOnce(&mut State, ViewId)>)>,
+    waiting_for_view: Option<(TabId, OnceForView)>,
     /// The popup that closed last, and when.
     pub(crate) popup_closed: Option<(String, std::time::Instant)>,
     pub(crate) install_prompt: Option<ExtensionInstallPrompt>,
@@ -938,6 +942,12 @@ impl State {
         if let Some((_, run)) = waiting.take_if(|(wanted, _)| *wanted == tab) {
             run(self, view_id);
         }
+    }
+
+    /// The tab went elsewhere or got no page.
+    pub(super) fn drop_waiting_for_view(&mut self, tab: TabId) {
+        let waiting = &mut self.extensions.waiting_for_view;
+        waiting.take_if(|(wanted, _)| *wanted == tab);
     }
 
     pub(crate) fn start_extensions(&mut self) {
@@ -1849,6 +1859,10 @@ impl State {
         });
     }
 
+    fn main_window_key(&self) -> u64 {
+        u64::from(self.window_id) << crate::shell::EXTENSION_WINDOW_SHIFT | MAIN_WINDOW
+    }
+
     fn send_extension_window_reports(&mut self, force: bool, excluded_tab: Option<TabId>) -> bool {
         // Extensions only know windows with tabs.
         if !self.extensions.started || self.is_video_window() {
@@ -1859,7 +1873,7 @@ impl State {
         let mut sent = false;
         let key = self.extension_window_report_key(None, excluded_tab, false);
         if force || moved.is_some() || self.extensions.last_window_report.as_ref() != Some(&key) {
-            self.send_extension_window_report_for(MAIN_WINDOW, &key, moved);
+            self.send_extension_window_report_for(self.main_window_key(), &key, moved);
             self.extensions.last_window_report = Some(key);
             sent = true;
         }
@@ -1906,7 +1920,7 @@ impl State {
             self.report_extension_window_closed(window.key, window.waiting, window.last_report);
         }
         let key = self.extension_window_report_key(None, None, true);
-        self.send_extension_window_report_for(MAIN_WINDOW, &key, None);
+        self.send_extension_window_report_for(self.main_window_key(), &key, None);
         self.extensions.last_window_report = Some(key);
         true
     }
@@ -1986,7 +2000,7 @@ impl State {
             "move" => {
                 let mut moved = None;
                 for step in &request.moves {
-                    if step.window != 0 && step.window != MAIN_WINDOW {
+                    if step.window != 0 && step.window != self.main_window_key() {
                         continue;
                     }
                     let Some(view_id) = step.tab else { continue };
@@ -2058,7 +2072,7 @@ impl State {
                     created.push(tab_id);
                 }
                 self.extensions.last_window_key =
-                    self.extensions.last_window_key.max(MAIN_WINDOW) + 1;
+                    self.extensions.last_window_key.max(self.main_window_key()) + 1;
                 self.extensions.windows.push(ExtensionWindow {
                     key: self.extensions.last_window_key,
                     is_popup: request.popup,
@@ -2703,6 +2717,14 @@ mod tests {
         assert!(take_commands(&commands).iter().any(clicked));
         let tab = state.browser.active_tab().unwrap();
         assert!(tab.is_new_tab(), "{tab:?}");
+
+        // The user goes elsewhere before that: the click is over.
+        let third = state.browser.new_tab(TabState::NEW_TAB_URL, "New Tab");
+        state.browser.select_tab(third);
+        state.extension_click_action("ext@example");
+        assert!(state.extensions.waiting_for_view.is_some());
+        state.navigate_tab(third, "https://example.org/".into());
+        assert!(state.extensions.waiting_for_view.is_none());
     }
 
     fn report_commands(commands: &[EngineCommand]) -> Vec<Value> {

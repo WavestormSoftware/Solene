@@ -24,6 +24,8 @@ pub(crate) const MAIN: &str = "main";
 /// Request ids carry their window in the top bits, so a reply finds its way
 /// back without a table.
 pub(crate) const WINDOW_SHIFT: u32 = 40;
+/// The same for the windows that extensions see. Their numbers fit in 32 bits.
+pub(crate) const EXTENSION_WINDOW_SHIFT: u32 = 20;
 
 pub(crate) struct Shell {
     windows: Vec<(String, State)>,
@@ -449,6 +451,8 @@ struct Routes {
     queues: HashMap<u32, VecDeque<EngineEvent>>,
     /// Windows that don't want what concerns every window.
     quiet: HashSet<u32>,
+    /// The window the user was in last.
+    front: u32,
 }
 
 /// One engine, shared by every window.
@@ -492,6 +496,13 @@ impl Hub {
         self.routes().quiet.insert(window);
     }
 
+    pub(crate) fn came_to_front(&self, window: u32) {
+        let mut routes = self.routes();
+        if !routes.quiet.contains(&window) {
+            routes.front = window;
+        }
+    }
+
     pub(crate) fn move_view(&self, view: ViewId, window: u32) {
         self.routes().views.insert(view, window);
     }
@@ -524,6 +535,26 @@ impl Hub {
 }
 
 impl Routes {
+    /// The one window that does what an extension asks for.
+    fn window_for_request(&self, json: &str) -> Option<u32> {
+        let request = crate::state::parse_extension_window_request(json)?;
+        let moved = request.moves.iter().find_map(|step| step.tab);
+        let tab = request.tab.or(moved);
+        let shown_in = tab.and_then(|view| self.views.get(&view).copied());
+        let named =
+            (request.window != 0).then_some((request.window >> EXTENSION_WINDOW_SHIFT) as u32);
+        shown_in.or(named)
+    }
+
+    /// The window the user is in, or any when that one is gone.
+    fn front(&self) -> Option<u32> {
+        let mut open = self.queues.keys().filter(|id| !self.quiet.contains(id));
+        let is_open = self.queues.contains_key(&self.front) && !self.quiet.contains(&self.front);
+        is_open
+            .then_some(self.front)
+            .or_else(|| open.next().copied())
+    }
+
     fn deliver(&mut self, event: EngineEvent) {
         use solene_engine::EngineReply;
         let owner = event
@@ -534,6 +565,15 @@ impl Routes {
                     .view_id()
                     .and_then(|view| self.views.get(&view).copied())
             });
+        let owner = match &event {
+            EngineEvent::ExtensionWindowRequest { json, .. } => self
+                .window_for_request(json)
+                .filter(|window| self.queues.contains_key(window))
+                .or_else(|| self.front()),
+            // Two windows can't both take it.
+            EngineEvent::PopupRequested { .. } => owner.or_else(|| self.front()),
+            _ => owner,
+        };
         if let EngineEvent::Reply {
             reply: Ok(EngineReply::ViewCreated { view_id }),
             ..
