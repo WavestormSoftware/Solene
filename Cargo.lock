@@ -1142,6 +1142,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "solene-services"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "solene-core",
+ "toml",
+]
+
+[[package]]
 name = "solene-store"
 version = "0.1.0"
 dependencies = [
