@@ -314,7 +314,7 @@ pub(super) fn header(
     if frame.form == Form::Rail {
         let badge = if folded {
             row()
-                .size(22.0, 22.0)
+                .size(24.0, 24.0)
                 .center()
                 .radius(ui::radius(t, 7.0))
                 .fill(ink.alpha(if t.dark { 0.24 } else { 0.18 }))

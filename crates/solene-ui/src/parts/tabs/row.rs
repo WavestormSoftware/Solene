@@ -15,7 +15,7 @@ const MARK: f32 = 16.0;
 const PAD: f32 = 8.0;
 const LEAD: f32 = 10.0;
 /// Close and sound: a 22 px button in a 32 px row leaves 5 on each side.
-const TOOL: f32 = 22.0;
+const TOOL: f32 = 24.0;
 
 pub(super) fn key(id: TabId) -> String {
     format!("tab-{}", id.get())
