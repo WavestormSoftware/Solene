@@ -35,11 +35,6 @@ static SCENES: &[SceneEntry] = &[
     ("address-suggestions", |s| scene_address_suggestions(s)),
     ("frameless", |s| scene_frameless_hidden(s)),
     ("frameless-revealed", |s| scene_frameless_revealed(s)),
-    ("page-loaded", |s| scene_tabs_one(s)),
-    ("page-github", |s| scene_page_loaded_github(s)),
-    ("page-loading", |s| scene_page_loading(s)),
-    ("page-error", |s| scene_page_error(s)),
-    ("page-crashed", |s| scene_page_crashed(s)),
     ("no-page-card", |s| scene_no_page_card(s)),
     ("config-error", |s| scene_config_error(s)),
     ("dense", |s| scene_dense(s)),
@@ -301,48 +296,6 @@ pub(crate) fn scene_frameless_revealed(state: &mut State) {
     state.config.layout.frameless = true;
     state.frameless_revealed = true;
     state.frameless_hide_at = None;
-}
-
-pub(crate) fn scene_page_loading(state: &mut State) {
-    scene_single_page(
-        state,
-        "en.wikipedia.org",
-        "https://en.wikipedia.org/wiki/Web_browser",
-        LoadState::Loading {
-            progress: Some(0.55),
-        },
-    );
-}
-
-pub(crate) fn scene_page_error(state: &mut State) {
-    scene_single_page(
-        state,
-        "unreachable.example",
-        "https://unreachable.example/",
-        LoadState::Failed {
-            message: "ERR_NAME_NOT_RESOLVED — the host could not be reached.".to_string(),
-        },
-    );
-}
-
-pub(crate) fn scene_page_crashed(state: &mut State) {
-    scene_single_page(
-        state,
-        "Example Domain",
-        "https://example.com/",
-        LoadState::Crashed {
-            message: "The renderer process stopped unexpectedly.".to_string(),
-        },
-    );
-}
-
-pub(crate) fn scene_page_loaded_github(state: &mut State) {
-    scene_single_page(
-        state,
-        "anomalyco/solene — GitHub",
-        "https://github.com/anomalyco/solene",
-        LoadState::Loaded,
-    );
 }
 
 pub(crate) fn scene_no_page_card(state: &mut State) {

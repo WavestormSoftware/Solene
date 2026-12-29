@@ -293,6 +293,9 @@ pub(crate) fn on_app_key(state: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool 
         }
         return false;
     }
+    if state.stop_autoscroll() {
+        return true;
+    }
     if let Key::Escape = ev.key {
         if state.menu.is_some() {
             state.close_menu(Some(tx));
@@ -300,6 +303,9 @@ pub(crate) fn on_app_key(state: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool 
         }
         if state.suggestions_open {
             state.suggestions_open = false;
+            return true;
+        }
+        if state.fullscreen_key(ev, tx) {
             return true;
         }
     }

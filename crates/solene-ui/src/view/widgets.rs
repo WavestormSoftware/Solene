@@ -1,7 +1,7 @@
 //! Small shared view helpers: typography, focus rings and icon buttons.
 
 use rune::tok::Family;
-use rune::{Color, El, Icon, TextStyle, col, el, icon, row, text};
+use rune::{Color, El, Icon, TextStyle, el, icon, row, text};
 
 use crate::state::State;
 use crate::theme::ThemeTokens;
@@ -249,22 +249,6 @@ pub(crate) fn primary_button(
     }
     button = button.child(ui_text(label, t, 12.5, 600.0, t.text).a11y_hidden());
     focus_border(button, t, focused, None)
-}
-
-pub(crate) fn skeleton_line(width: f32, height: f32, t: &ThemeTokens) -> El {
-    el().w(width)
-        .max_w_full()
-        .h(height)
-        .radius(radius_for(t, height.min(6.0) * 0.5))
-        .fill(t.control_hover)
-}
-
-pub(crate) fn skeleton_block(height: f32, t: &ThemeTokens) -> El {
-    col()
-        .w_full()
-        .h(height)
-        .radius(radius_for(t, 6.0))
-        .fill(t.control_hover)
 }
 
 #[cfg(test)]

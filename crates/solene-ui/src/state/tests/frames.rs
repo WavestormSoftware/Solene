@@ -188,10 +188,10 @@ fn viewport_measures_the_page_surface_shell_not_the_card() {
     );
     rt.frame(0.0);
     rt.frame(0.0);
-    assert_eq!(rt.state.viewport, ViewportSize::new(1078, 758, 1.5));
+    assert_eq!(rt.state.viewport, ViewportSize::new(1074, 754, 1.5));
 
     // Loading (with the overlay loading-line visible) and Loaded keep the exact
-    // same 1078x758 page-surface height with no 3 px layout shift.
+    // same 1074x754 page-surface height with no 3 px layout shift.
     let (mut state, _commands, events) = state_with_active_view(ViewId::new(32), false);
     queue(&events, frame_event(ViewId::new(32), 1, 7));
     assert!(state.drain_engine());
@@ -203,7 +203,7 @@ fn viewport_measures_the_page_surface_shell_not_the_card() {
     );
     rt.frame(0.0);
     rt.frame(0.0);
-    assert_eq!(rt.state.viewport, ViewportSize::new(1078, 758, 1.0));
+    assert_eq!(rt.state.viewport, ViewportSize::new(1074, 754, 1.0));
 
     queue(
         &events,
@@ -217,7 +217,7 @@ fn viewport_measures_the_page_surface_shell_not_the_card() {
     });
     rt.frame(0.0);
     rt.frame(0.0);
-    assert_eq!(rt.state.viewport, ViewportSize::new(1078, 758, 1.0));
+    assert_eq!(rt.state.viewport, ViewportSize::new(1074, 754, 1.0));
 }
 
 #[test]
@@ -231,7 +231,7 @@ fn create_view_resizes_on_reply_only_if_viewport_changed_in_flight() {
     };
 
     // Window resizes before CreateView finishes.
-    state.update_viewport([0.0, 40.0, 1078.0, 758.0], 1.5);
+    state.update_viewport([0.0, 40.0, 1074.0, 754.0], 1.5);
     assert!(take_commands(&commands).is_empty());
 
     queue(
@@ -248,7 +248,7 @@ fn create_view_resizes_on_reply_only_if_viewport_changed_in_flight() {
     assert!(sent.iter().any(|command| matches!(
         command,
         EngineCommand::Resize { view_id, viewport, .. }
-            if *view_id == ViewId::new(9) && *viewport == ViewportSize::new(1078, 758, 1.5)
+            if *view_id == ViewId::new(9) && *viewport == ViewportSize::new(1074, 754, 1.5)
     )));
 }
 

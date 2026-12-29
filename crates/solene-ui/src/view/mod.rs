@@ -2,18 +2,17 @@
 
 mod basics;
 mod context_menu;
-mod diagnostics;
+pub(crate) mod diagnostics;
 pub(crate) use context_menu::menu_item_keys;
-mod downloads;
-mod extension_popup;
-mod extensions;
+pub(crate) mod downloads;
+pub(crate) mod extension_popup;
+pub(crate) mod extensions;
 mod find;
-mod history;
+pub(crate) mod history;
 mod menus;
-mod page;
 mod palette;
 mod prompts;
-mod settings;
+pub(crate) mod settings;
 mod sidebar;
 mod tab_bar;
 mod toolbar;
@@ -23,6 +22,7 @@ use rune::{Color, Cx, El, PointerEvent, Tx, col, el, icon, row, text};
 use solene_core::{SidebarSide, TabsLayout};
 
 use crate::icons::TRIANGLE_ALERT;
+use crate::parts::page;
 use crate::shell::Shell;
 use crate::state::State;
 use crate::theme::{Motion, ThemeTokens};
@@ -45,7 +45,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<Shell>) -> El {
         }
     }
 
-    let corner = if window_is_square(cx) {
+    let corner = if window_is_square(cx) || s.is_page_fullscreen() {
         0.0
     } else {
         t.radius_window
@@ -65,6 +65,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<Shell>) -> El {
     let full_screen = cx.is_full_screen();
     let root = root.on_layout_tx(crate::shell::on1(
         move |s: &mut State, [_, _, width, height]: [f32; 4], tx: &mut Tx| {
+            s.window_is_full(full_screen);
             if !full_screen {
                 s.window_resized(width, height, tx);
             }
@@ -72,7 +73,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<Shell>) -> El {
     ));
     let root = crate::ui::rounded(&t, root, corner).clip_rounded(crate::ui::radius(&t, corner));
     let root = if s.is_page_fullscreen() {
-        root.child(page::page_area(s, &t, cx))
+        root.child(page::area(s, &t, cx))
     } else {
         chrome(s, &t, cx, root)
     };
@@ -86,15 +87,33 @@ fn window_is_square(cx: &Cx<Shell>) -> bool {
 
 fn chrome(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, mut root: El) -> El {
     let (win_w, _) = cx.window_size();
-    if !s.config.layout.frameless || s.frameless_revealed {
+    let frameless = s.config.layout.frameless;
+    let mut bar = None;
+    if !frameless {
         root = root.child(toolbar::toolbar(s, t, cx, win_w));
-        if let Some(error) = &s.config_error {
-            root = root.child(config_banner(t, error));
-        }
-        if let Some(error) = &s.theme_error {
-            root = root.child(theme_banner(t, error));
-        }
+    } else if s.frameless_revealed {
+        bar = Some(toolbar::toolbar(s, t, cx, win_w));
+    }
+    if let Some(error) = &s.config_error {
+        root = root.child(config_banner(t, error));
+    }
+    if let Some(error) = &s.theme_error {
+        root = root.child(theme_banner(t, error));
+    }
+    if !frameless {
         root = root.child(main_content(s, t, cx));
+    } else {
+        root = root.child(page::area(s, t, cx));
+        if let Some(bar) = bar {
+            let tabs = if s.config.layout.tabs == TabsLayout::Horizontal {
+                tab_bar::tab_bar(s, t, cx)
+            } else {
+                sidebar::sidebar(s, t, cx)
+            };
+            root = root.children(page::chrome(s, t, bar, tabs));
+        }
+    }
+    if !frameless || s.frameless_revealed {
         if s.suggestions_open {
             root = root.child(toolbar::suggestions_panel(s, t, cx, win_w));
         }
@@ -102,8 +121,6 @@ fn chrome(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, mut root: El) -> El {
             root = root.child(menus::menu_scrim(t));
             root = root.child(menus::menu_panel(s, t));
         }
-    } else {
-        root = root.child(page::page_area(s, t, cx));
     }
     root
 }
@@ -142,7 +159,7 @@ fn overlays(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
 }
 
 fn main_content(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
-    let page_el = page::page_area(s, t, cx);
+    let page_el = page::area(s, t, cx);
     if s.config.layout.tabs == TabsLayout::Horizontal {
         return col()
             .key("main-content")

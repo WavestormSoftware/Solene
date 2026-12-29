@@ -187,7 +187,7 @@ fn navigation_creates_views_and_maps_engine_events() {
         },
     );
     assert!(state.drain_engine());
-    assert!(state.active_surface().is_some());
+    assert!(state.surface_of(ViewId::new(7)).is_some());
     let sent = take_commands(&commands);
     assert_eq!(sent.len(), 1);
     match &sent[0] {

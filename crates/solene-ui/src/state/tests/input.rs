@@ -292,7 +292,7 @@ fn ime_and_cursor_events_track_the_active_view() {
         },
     );
     assert!(state.drain_engine());
-    assert_eq!(state.page_cursor(), Cursor::Text);
+    assert_eq!(state.aux_cursor(ViewId::new(9)), Cursor::Text);
     queue(
         &events,
         EngineEvent::InputMethodStateChanged {

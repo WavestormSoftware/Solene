@@ -556,6 +556,10 @@ pub(crate) fn overlay(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> Option<
     } else {
         0.0
     };
+    // The page's own place counts: it can be the right half of a split.
+    let (offset_x, offset_y) = s
+        .page_rect(request.view_id)
+        .map_or((offset_x, offset_y), |rect| (rect[0], rect[1]));
     let raw_x = offset_x + request.x.max(0) as f32;
     let raw_y = offset_y + request.y.max(0) as f32;
     let max_x = (win_w - MENU_WIDTH - 8.0).max(8.0);

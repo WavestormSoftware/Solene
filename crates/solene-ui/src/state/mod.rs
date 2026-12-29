@@ -31,7 +31,6 @@ pub(crate) const SIDEBAR_MIN: f32 = 160.0;
 pub(crate) const SIDEBAR_MAX: f32 = 360.0;
 pub(crate) const SIDEBAR_DEFAULT: f32 = 200.0;
 pub(crate) const SIDEBAR_COLLAPSED: f32 = 44.0;
-const FRAMELESS_HIDE_DELAY: f64 = 0.6;
 const CONFIG_POLL_INTERVAL: f64 = 0.5;
 const DRAIN_BATCH_LIMIT: usize = 512;
 const DRAIN_EVENT_BUDGET: usize = 1024;
@@ -194,7 +193,7 @@ pub(crate) struct State {
     pub sidebar_width_override: Option<f32>,
     sidebar_drag_base: f32,
     pub frameless_revealed: bool,
-    frameless_hide_at: Option<f64>,
+    pub(crate) frameless_hide_at: Option<f64>,
     pub pending_focus: Option<String>,
     pub focused_key: Option<String>,
     page_focused: bool,
@@ -443,13 +442,13 @@ impl State {
         Self::new(engine, ConfigStore::new(path))
     }
 
-    fn active_view(&self) -> Option<ViewId> {
+    pub(crate) fn active_view(&self) -> Option<ViewId> {
         self.browser.active_tab().and_then(TabState::shown_view)
     }
 
     fn view_is_visible(&self, view_id: ViewId) -> bool {
         self.window_visible
-            && (self.active_view() == Some(view_id) || self.extensions.is_aux_view(view_id))
+            && (self.visible_views().contains(&view_id) || self.extensions.is_aux_view(view_id))
     }
 
     fn views_in_tabs(&self) -> Vec<ViewId> {
@@ -482,7 +481,14 @@ impl State {
         });
     }
 
+    pub(crate) fn want_window_full(&mut self, full: bool) {
+        self.window_fullscreen_wanted = Some(full);
+    }
+
     pub(crate) fn sync_view_state(&mut self) {
+        self.settle_split();
+        self.settle_fullscreen();
+        let visible = self.visible_views();
         let views = self.views_in_tabs();
         let aux_views = self.extensions.aux_view_ids();
         let mut current: BTreeSet<ViewId> = views.iter().copied().collect();
@@ -498,9 +504,10 @@ impl State {
             .retain(|view_id, _| current.contains(view_id));
         self.view_ime.retain(|view_id, _| current.contains(view_id));
         self.surfaces.retain(|view_id, _| current.contains(view_id));
+        self.forget_page_layouts(|view_id| current.contains(view_id));
 
         for view_id in views {
-            let want_visible = self.window_visible && active_view == Some(view_id);
+            let want_visible = self.window_visible && visible.contains(&view_id);
             let previous_visible = self.view_visible.get(&view_id).copied();
             let visibility_changed = previous_visible != Some(want_visible);
             if visibility_changed {
@@ -521,9 +528,15 @@ impl State {
             }
             self.view_focus.insert(view_id, want_focus);
 
-            let viewport_changed = self.view_viewports.get(&view_id) != Some(&self.viewport);
-            if want_visible && (viewport_changed || previous_visible == Some(false)) {
-                self.push_resize_to_view(view_id, self.viewport);
+            let size = self
+                .tab_for_view(view_id)
+                .map_or(Some(self.viewport), |tab| self.page_size(tab));
+            if want_visible
+                && let Some(size) = size
+                && (self.view_viewports.get(&view_id) != Some(&size)
+                    || previous_visible == Some(false))
+            {
+                self.push_resize_to_view(view_id, size);
             }
         }
         self.sync_extension_aux_focus();
@@ -846,7 +859,7 @@ impl State {
             } => self.on_popup_requested(popup_id, opener, url, activate, is_popup),
             EngineEvent::CursorChanged { view_id, cursor } => {
                 let mapped = input_map::cursor_from_engine(cursor);
-                let active = self.active_view() == Some(view_id)
+                let active = self.visible_views().contains(&view_id)
                     || self.extensions.focused_aux_view == Some(view_id);
                 let changed = active && self.view_cursors.get(&view_id) != Some(&mapped);
                 self.view_cursors.insert(view_id, mapped);
@@ -1225,15 +1238,6 @@ impl State {
             tx.set_color_scheme(desired_color_scheme(&self.config));
             changed = true;
         }
-        if let Some(deadline) = self.frameless_hide_at
-            && t >= deadline
-        {
-            self.frameless_hide_at = None;
-            if self.config.layout.frameless {
-                self.frameless_revealed = false;
-                changed = true;
-            }
-        }
         if t >= self.next_config_check {
             self.next_config_check = t + CONFIG_POLL_INTERVAL;
             let result = self.config_store.reload_if_changed();
@@ -1241,7 +1245,7 @@ impl State {
             tx.wake_after(Duration::from_secs_f64(CONFIG_POLL_INTERVAL));
         }
         if let Some(full) = self.window_fullscreen_wanted.take() {
-            tx.set_full_screen(full);
+            tx.set_full_screen(self.window_full_for_page(full));
         }
         self.sync_transparency(tx);
         changed |= self.session_tick(t);

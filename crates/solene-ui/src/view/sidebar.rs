@@ -401,9 +401,12 @@ fn sidebar_grip(s: &State, t: &ThemeTokens, side: SidebarSide) -> El {
         .focusable(true)
         .on_drag(crate::shell::on_drag(
             move |s: &mut State, drag: &mut Drag, _tx: &mut Tx| match drag.phase {
-                Phase::Down => s.sidebar_drag_start(),
+                Phase::Down => {
+                    s.hold_page_size(true);
+                    s.sidebar_drag_start();
+                }
                 Phase::Move => s.sidebar_drag_to(drag.dx),
-                Phase::Up => {}
+                Phase::Up => s.hold_page_size(false),
             },
         ))
         .on_key(crate::shell::on_key(

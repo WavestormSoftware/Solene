@@ -76,6 +76,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     a("window.quit", "Windows", "Quit Solene", &["ctrl+q"], "exit"),
     a("split.toggle", "Windows", "Split view", &["ctrl+alt+s"], "side by side two pages"),
     a("split.swap", "Windows", "Swap split sides", &[], ""),
+    a("split.focus", "Windows", "Go to the other side", &["f6"], "split focus switch"),
     a("sidebar.toggle", "Windows", "Toggle sidebar", &["ctrl+\\"], "collapse tabs"),
     a("layout.frameless", "Windows", "Hide toolbar and tabs", &["ctrl+alt+h"], "frameless focus zen"),
 
