@@ -147,6 +147,13 @@ pub(crate) fn on_key<R: 'static>(
     }
 }
 
+/// [`on_key`] for a text field. The tab switcher, while it is up, comes first.
+pub(crate) fn on_field_key(
+    f: impl Fn(&mut State, &KeyEvent, &mut Tx) -> bool + 'static,
+) -> impl Fn(&mut Shell, &KeyEvent, &mut Tx) -> bool + 'static {
+    on_key(move |s, event, tx| crate::parts::tabs::switch_key(s, event, tx) || f(s, event, tx))
+}
+
 /// [`on`] for answers from the clipboard.
 pub(crate) fn on_clipboard(
     f: impl Fn(&mut State, &ClipboardContent, &mut Tx) + 'static,
@@ -154,6 +161,26 @@ pub(crate) fn on_clipboard(
     move |shell, content, tx| {
         let index = shell.index(tx.window_key());
         f(&mut shell.windows[index].1, content, tx)
+    }
+}
+
+/// [`on`] for one answer, such as that of a file dialog.
+pub(crate) fn answer<T>(
+    f: impl FnOnce(&mut State, T, &mut Tx) + 'static,
+) -> impl FnOnce(&mut Shell, T, &mut Tx) + 'static {
+    move |shell, value, tx| {
+        let index = shell.index(tx.window_key());
+        f(&mut shell.windows[index].1, value, tx)
+    }
+}
+
+/// [`on`] for text from another app.
+pub(crate) fn on_text(
+    f: impl Fn(&mut State, &str, &mut Tx) + 'static,
+) -> impl Fn(&mut Shell, &str, &mut Tx) + 'static {
+    move |shell, text, tx| {
+        let index = shell.index(tx.window_key());
+        f(&mut shell.windows[index].1, text, tx)
     }
 }
 

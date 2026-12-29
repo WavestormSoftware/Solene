@@ -11,7 +11,7 @@ use solene_services::omnibox::{UrlWarning, display_url};
 use super::omnibox::{Panel, omnibox_panel};
 use super::{SITE, menus};
 use crate::icons;
-use crate::shell::{Shell, edit, on, on_key, on1};
+use crate::shell::{Shell, edit, on, on_field_key, on1};
 use crate::state::{State, internal_page_title, is_solene_scheme, run_action};
 use crate::theme::ThemeTokens;
 use crate::ui::{self, IconButton, Menu, sp};
@@ -236,7 +236,7 @@ fn input(s: &State, t: &ThemeTokens, editing: bool) -> El {
         s.parts.toolbar.held = held;
         tx.wake_after(std::time::Duration::from_millis(16));
     }))
-    .on_input_key(on_key(|s: &mut State, event, tx| {
+    .on_input_key(on_field_key(|s: &mut State, event, tx| {
         s.on_address_key(event, tx)
     }))
     .on_secondary_press(on1(

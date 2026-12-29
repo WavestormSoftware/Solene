@@ -2143,6 +2143,8 @@ mod tests {
                 default_text: String::new(),
             },
         );
+        // An alert comes from a web page, and the start page would take the focus.
+        state.browser.tabs[0].navigation.load = LoadState::Loaded;
         assert!(state.drain_engine());
         let mut rt = runtime(state);
         rt.frame(0.0);
