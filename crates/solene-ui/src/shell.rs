@@ -352,12 +352,18 @@ impl Shell {
             }
             Ask::Raise => tx.focus_window(self.windows[from].0.clone()),
             Ask::MoveTabs { tabs, window } => {
+                let all = self.windows[from].1.browser.tabs.len();
                 let from = self.windows[from].0.clone();
-                let moved = tabs
+                let moved: Vec<_> = tabs
                     .into_iter()
-                    .map(|tab| self.move_tab(&from, &window, tab));
-                if let Some(id) = moved.flatten().last() {
-                    self.window_mut(Some(&window)).select_tab(id);
+                    .filter_map(|tab| self.move_tab(&from, &window, tab))
+                    .collect();
+                if let Some(id) = moved.last() {
+                    self.window_mut(Some(&window)).select_tab(*id);
+                    tx.focus_window(window);
+                }
+                if moved.len() == all {
+                    tx.close_window();
                 }
             }
         }

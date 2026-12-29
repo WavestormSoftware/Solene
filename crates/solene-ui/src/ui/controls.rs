@@ -396,6 +396,7 @@ pub(crate) fn select(
     let id = key.to_string();
     let list = format!("{key}-list");
     let toggle = id.clone();
+    let chosen = format!("{key}-option-{current}");
     let trigger = row()
         .key(id.clone())
         .role("combobox")
@@ -407,7 +408,12 @@ pub(crate) fn select(
         .pr(sp(t, 8.0))
         .gap(sp(t, 8.0))
         .center_y()
-        .on_press(on(move |s, tx| s.toggle_popover(&toggle, tx)));
+        .on_press(on(move |s, tx| {
+            s.toggle_popover(&toggle, tx);
+            if !open {
+                tx.focus(chosen.clone(), tx.by_keys());
+            }
+        }));
     let mut trigger = pressable(t, rounded(t, trigger, t.radius_button), t.address_bg, true)
         .hover(t.control_pressed)
         .child(
@@ -418,7 +424,7 @@ pub(crate) fn select(
         )
         .child(glyph(&icons::CHEVRON_DOWN, 14.0, t.text_muted));
     if open {
-        let mut items = Menu::new(t, list).width(200.0);
+        let mut items = Menu::new(t, list).width(sp(t, 232.0));
         for (value, title) in options {
             let chosen = value == current;
             let pick = pick.clone();
@@ -436,7 +442,8 @@ pub(crate) fn select(
             super::ROOT,
             items
                 .build()
-                .anchored_fit(id, Side::Bottom, rune::Align::End, 4.0),
+                .anchored_fit(id, Side::Bottom, rune::Align::End, 4.0)
+                .modal_tx(true, on(|s: &mut State, tx: &mut Tx| s.close_popover(tx))),
         );
     }
     trigger

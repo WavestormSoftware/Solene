@@ -70,9 +70,6 @@ fn install(s: &State, t: &ThemeTokens) -> Option<El> {
             .key("ext-install-version"),
         );
     }
-    if !prompt.intro.trim().is_empty() {
-        body = body.child(text(t, &prompt.intro));
-    }
     if !prompt.is_signed {
         body = body.child(warning(
             t,
@@ -80,7 +77,9 @@ fn install(s: &State, t: &ThemeTokens) -> Option<El> {
             "Nobody signed this extension. Only add it if you trust where it came from.",
         ));
     }
-    if !prompt.notice.trim().is_empty() {
+    // The engine says the same about an unsigned one, in its own words.
+    let said = !prompt.is_signed && prompt.notice.contains("unsigned");
+    if !prompt.notice.trim().is_empty() && !said {
         body = body.child(warning(t, "ext-install-notice", &prompt.notice));
     }
     if prompt.is_reapproval {
@@ -91,6 +90,9 @@ fn install(s: &State, t: &ThemeTokens) -> Option<El> {
             t,
             "This replaces the unpacked copy of this extension.",
         ));
+    }
+    if !prompt.intro.trim().is_empty() {
+        body = body.child(text(t, &prompt.intro));
     }
     if !prompt.groups.is_empty() {
         body = body.child(permissions(t, "ext-install-permissions", &prompt.groups));

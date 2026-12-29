@@ -12,7 +12,7 @@ use crate::ui::{self, IconButton, MEDIUM, REGULAR, STRONG, Tone, size, sp};
 /// What extensions cannot do yet, in the words of somebody who tried one.
 const LIMITS: &str = "Extensions are new in Solene, and some misbehave. Those with only a \
 background service worker (Manifest V3, as in many Chrome builds) are refused; try the Firefox \
-build. Extensions need a signature, unless you allow others below.";
+build. Extensions need a signature, unless you allow others.";
 
 pub(super) fn choose_file(_: &mut State, tx: &mut Tx) {
     let options = rune::FileDialogOptions {
@@ -93,14 +93,13 @@ fn picture(s: &State, t: &ThemeTokens, extension: &ExtensionInfo) -> El {
             .radius(ui::radius(t, 6.0))
             .pixels(icon)
             .a11y_hidden(),
-        None => ui::rounded(
+        None => ui::favicon(
             t,
-            row()
-                .size(size, size)
-                .center()
-                .fill(t.address_bg)
-                .child(ui::glyph(&icons::PUZZLE, ui::ICON, t.text_secondary)),
-            7.0,
+            ui::Mark::Letter {
+                title: &extension.name,
+                host: &extension.id,
+            },
+            size,
         ),
     }
 }

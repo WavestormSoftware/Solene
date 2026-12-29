@@ -201,11 +201,12 @@ pub(crate) fn retry(s: &mut State, tab: TabId) -> bool {
     true
 }
 
-/// Whether another try without encryption can help.
+/// Whether another try without encryption can help. A proxy that refuses a
+/// tunnel to a site without HTTPS looks like one that is down, so it counts.
 fn can_fall_back(url: &str, message: &str) -> bool {
     !matches!(
         classify(url, message),
-        Problem::NameNotFound | Problem::NoInternet | Problem::Proxy | Problem::Blocked
+        Problem::NameNotFound | Problem::NoInternet | Problem::Blocked
     )
 }
 

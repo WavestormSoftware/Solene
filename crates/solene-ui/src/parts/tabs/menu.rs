@@ -209,8 +209,7 @@ fn tab_menu<'t>(s: &State, t: &'t ThemeTokens, id: TabId) -> Option<Menu<'t>> {
                 format!("menu-tab-to-{key}"),
                 format!("Move to the window with \u{201c}{title}\u{201d}"),
             )
-            .icon(&icons::EXTERNAL_LINK)
-            .enabled(count < all),
+            .icon(&icons::EXTERNAL_LINK),
             pick(move |s, _| {
                 s.ask(Ask::MoveTabs {
                     tabs: tabs.clone(),

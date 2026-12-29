@@ -261,7 +261,14 @@ fn extension(s: &State, t: &ThemeTokens, index: usize) -> Option<El> {
     };
     let picture = match s.extensions.icon_pixels(&item.extension_id) {
         Some(pixels) => ui::favicon(t, ui::Mark::Picture(pixels), 16.0),
-        None => ui::glyph(&icons::PUZZLE, ui::ICON, t.tab_text_muted),
+        None => ui::favicon(
+            t,
+            ui::Mark::Letter {
+                title: &title,
+                host: &item.extension_id,
+            },
+            16.0,
+        ),
     };
     let base = el()
         .key(extension_key(index))

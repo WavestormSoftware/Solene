@@ -213,6 +213,11 @@ impl<'t> Menu<'t> {
             !item.off,
         )
         .on_press(on(press));
+        if !item.off {
+            // Rune draws no focus ring in a menu: the row under the pointer or
+            // the arrow keys lights up instead, one at a time.
+            base = base.focus_highlight(t.control_hover);
+        }
         if let Some(ticked) = item.ticked {
             base = base.checked(ticked);
         }

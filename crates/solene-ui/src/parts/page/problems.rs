@@ -173,6 +173,7 @@ fn words(problem: Problem, host: &str) -> Words {
             &[
                 "Check the proxy address under Settings, Network",
                 "Check that the proxy or VPN is running",
+                "Fill in your user name and password there, if it asks for them",
             ],
         ),
         Problem::Certificate => (

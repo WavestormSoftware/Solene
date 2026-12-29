@@ -189,7 +189,9 @@ pub(super) fn sync(s: &mut State) {
         proxy.changed = None;
         proxy.sent = Some(wanted.clone());
     }
-    if own_proxy_is_used(s) && address(&s.config.text("network.proxy_url")).is_err() {
+    // Nothing filled in yet is no mistake.
+    let typed = s.config.text("network.proxy_url");
+    if own_proxy_is_used(s) && !typed.is_empty() && address(&typed).is_err() {
         s.notify(Notice::new("Pages can't load: check your proxy address."));
     }
     let mode = wanted.mode;
