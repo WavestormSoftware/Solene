@@ -1,13 +1,13 @@
 # Solene status
 
-Last updated: 29 December 2026, branch `main`. Older detail: `docs/history.md`.
+Last updated: 30 December 2026, branch `main`. Older detail: `docs/history.md`.
 
 ## Pins
 
 | Component | Version |
 |---|---|
-| Ladybird | `2026.52.0`, `839165a3e293f736395ac4268ce3c5ea1f489e99`, five patches |
-| Engine key | `a05515ad67ea0dc34a353339f5225d694843b85bc263fb3919fa4461c812d9ce`, built by CI |
+| Ladybird | `2026.52.0`, `839165a3e293f736395ac4268ce3c5ea1f489e99`, seven patches |
+| Engine key | `756751f77831e5035860f8cffaa184d16b43666cabdf4697a6f11cba9dc9199b`, built by CI |
 | Rune | `dev`, `46d482a99c575cacd11a435662526dd2b35d618f` |
 
 ## Where we are
@@ -19,6 +19,11 @@ it without being asked.
 - Design: `docs/design.md` (Horizon). Work list with outcomes: `docs/ui-audit.md`.
 - All features, how each was tested, and all shortcuts: `docs/features.md`.
 - Engine limits: `docs/engine-capabilities.md`.
+- uBlock Origin and Bitwarden (the Firefox versions) come with Solene. Code:
+  `parts/extras/extensions/defaults.rs` and `solene-services/src/addons.rs`.
+  Solene's own ad blocker rests while uBlock Origin runs, unless its settings
+  were changed. Solene's own passwords stay on until the user makes Bitwarden
+  the password manager.
 
 ## Known weak points
 
@@ -29,6 +34,12 @@ it without being asked.
   minute on this machine.
 - **Picture in picture on Wayland.** An app can't keep its own window on top or
   choose its place there. Right-click the title in the taskbar and choose "Keep above".
+- **uBlock Origin and Bitwarden** are downloaded from Mozilla, so a first start
+  without a network has neither until there is one. Bitwarden was tested against
+  a self-hosted server, never with an account on bitwarden.com.
+- **Extension scripts** get only plain values from `wrappedJSObject`, no objects
+  or functions. An extension that needs those doesn't work fully.
+- **Windows of extensions** show as tabs.
 - **Extensions** with only a background service worker are refused.
 - **Printing** has no preview and ignores `@page`. PDF headers leave out titles
   in non-Latin letters.

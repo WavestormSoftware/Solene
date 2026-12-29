@@ -431,6 +431,7 @@ int main(int argc, char** argv)
         { "/links", Response { .body = "<!doctype html><title>Links</title><style>a{position:fixed;left:0;width:200px;height:40px}</style>"
                                       "<a style='top:0' href='mailto:someone@example.com'>mail</a><a style='top:50px' href='solene-test:hello'>app</a>" } },
         { "/store", Response { .body = "<!doctype html><script>localStorage.setItem('k', 'v'.repeat(1000)); document.title = 'stored'</script>" } },
+        { "/policy", { .headers = "Content-Security-Policy: script-src 'nonce-n'\r\n", .body = "<!doctype html><title>Policy</title><script nonce=n>window.fromPage = 'page'; window.pageFunction = () => {}</script>" } },
         { "/broken", { .status = "500 Broken" } },
         { "/file", { .headers = "Content-Type: text/plain\r\n", .body = "0123456789" } },
         { "/redirect", { .status = "302 Found", .headers = "Location: /file\r\n" } },
@@ -445,6 +446,7 @@ int main(int argc, char** argv)
     };
     if (!profile.empty()) {
         run("a normal profile", [&] { check_with_a_profile(host, server); });
+        run("extensions", [&] { check_extensions(host, server, directory.string()); });
     } else {
         run("failures", [&] { check_failures(host, server); });
         run("page features", [&] { check_page_features(host, server); });

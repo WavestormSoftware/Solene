@@ -144,5 +144,5 @@ if (SOLENE_BRIDGE_BUILD_TESTS)
     endfunction()
 
     solene_bridge_test(bridge-smoke test/bridge_smoke.cpp)
-    solene_bridge_test(bridge-features test/feature_smoke.cpp test/feature_patched.cpp)
+    solene_bridge_test(bridge-features test/feature_smoke.cpp test/feature_patched.cpp test/feature_extensions.cpp)
 endif()

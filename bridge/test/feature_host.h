@@ -364,5 +364,6 @@ std::string read_file(std::string const& path);
 
 // Everything that only a patched engine can do.
 void check_patched_engine(Host&, Server&, std::string const& directory);
+void check_extensions(Host&, Server&, std::string const& directory);
 
 }
