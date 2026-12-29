@@ -56,7 +56,8 @@ impl State {
             .map(|tab| (tab.url.clone(), tab.private))
             .unwrap_or((String::new(), self.private_window));
         let request_id = self.next_request();
-        if !is_popup_url_allowed(&url, &opener_url) {
+        let unasked = trusted && crate::parts::extras::is_quiet(self);
+        if unasked || !is_popup_url_allowed(&url, &opener_url) {
             self.answer_popup(request_id, popup_id, false);
             return false;
         }

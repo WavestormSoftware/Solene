@@ -17,6 +17,7 @@ use crate::state::{ExtensionActionInfo, State};
 use crate::theme::ThemeTokens;
 
 pub(super) use defaults::{at_start, poll};
+pub(crate) use defaults::{end_quiet, is_quiet};
 pub(super) use manager::page;
 pub(crate) use panels::{sidebar_on_left, sidebar_panel};
 

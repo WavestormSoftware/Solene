@@ -32,6 +32,8 @@ const RETRIES: [Duration; 3] = [
     Duration::from_secs(15 * 60),
 ];
 const RARELY: Duration = Duration::from_secs(3 * 60 * 60);
+/// An extension that Solene added opens no welcome page for so long.
+const QUIET: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
 pub(super) struct Defaults {
@@ -48,6 +50,7 @@ pub(super) struct Defaults {
     refused: BTreeSet<&'static str>,
     next: Option<Instant>,
     added: Vec<&'static str>,
+    quiet_until: Option<Instant>,
     problem: Option<String>,
 }
 
@@ -322,6 +325,9 @@ fn install(s: &mut State, addon: &'static Addon, path: PathBuf) {
     let Some(text) = path.to_str().map(str::to_string) else {
         return failed(s, addon, "its folder has a name that can't be used");
     };
+    if is_new {
+        with(s, |d| d.quiet_until = Some(Instant::now() + QUIET));
+    }
     s.request(
         |request_id| EngineCommand::ExtensionInstall {
             request_id,
@@ -372,6 +378,20 @@ fn add_again(s: &mut State, addon: &'static Addon) {
         defaults.problem = None;
         defaults.next = None;
     });
+}
+
+/// Whether a tab that an extension opens now is one nobody asked for.
+pub(crate) fn is_quiet(s: &State) -> bool {
+    with(s, |defaults| {
+        defaults
+            .quiet_until
+            .is_some_and(|until| Instant::now() < until)
+    })
+}
+
+/// The user turned to an extension: what it opens is asked for.
+pub(crate) fn end_quiet(s: &State) {
+    with(s, |defaults| defaults.quiet_until = None);
 }
 
 fn remember_password_manager(s: &State) {
@@ -549,6 +569,20 @@ mod tests {
         }
         tick(&mut s);
         assert_eq!(fetched(&log), None);
+        // The welcome page of one stays away until the user turns to it.
+        let answers = |s: &mut State| {
+            let popup = RequestId::new(900);
+            s.on_popup_requested(popup, None, "about:blank".into(), true, false, true);
+            take_commands(&log)
+                .iter()
+                .find_map(|command| match command {
+                    EngineCommand::AnswerPopup { accept, .. } => Some(*accept),
+                    _ => None,
+                })
+        };
+        assert_eq!(answers(&mut s), Some(false));
+        s.extension_click_action(BITWARDEN);
+        assert_eq!(answers(&mut s), Some(true));
         let notice = "uBlock Origin and Bitwarden are ready to use";
         assert!(s.notices.iter().any(|one| one.text == notice));
 

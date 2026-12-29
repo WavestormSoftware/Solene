@@ -747,6 +747,7 @@ impl State {
                     return false;
                 };
                 self.session.snapshots_due.insert(view_id);
+                self.run_waiting_for_view(tab_id, view_id);
                 self.record_visit(tab_id, &url);
                 self.on_page_moved(tab_id, view_id, Some(url), Some(LoadState::Loaded))
             }

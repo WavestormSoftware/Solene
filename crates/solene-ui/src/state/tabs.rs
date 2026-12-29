@@ -550,7 +550,7 @@ impl State {
         if self.browser.tab(tab_id).is_some_and(|tab| tab.muted) {
             self.set_tab_muted(tab_id, true);
         }
-        self.run_waiting_for_view(tab_id, view_id);
+        let _ = view_id;
     }
 
     /// An empty page behind one of Solene's own, unless one is on its way.

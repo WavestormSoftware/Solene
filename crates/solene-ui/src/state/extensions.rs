@@ -914,6 +914,7 @@ impl State {
     /// Extensions work on a page. One of Solene's own, such as the start page,
     /// gets an empty one behind it first.
     fn with_extension_view(&mut self, run: impl FnOnce(&mut Self, ViewId) + 'static) {
+        crate::parts::extras::end_quiet(self);
         if let Some(view_id) = self.active_tab_view() {
             run(self, view_id);
         } else if let Some(tab) = self.browser.active_tab_id() {
@@ -930,6 +931,8 @@ impl State {
             && tab.is_some_and(|tab| !tab.trail.has_web())
     }
 
+    /// Once the empty page is there: a page that starts to load closes the
+    /// popup in front of it.
     pub(super) fn run_waiting_for_view(&mut self, tab: TabId, view_id: ViewId) {
         let waiting = &mut self.extensions.waiting_for_view;
         if let Some((_, run)) = waiting.take_if(|(wanted, _)| *wanted == tab) {
@@ -2686,14 +2689,17 @@ mod tests {
             request_id: *request_id,
             reply: Ok(EngineReply::ViewCreated { view_id }),
         });
-        for url in ["about:blank", "about:blank"] {
-            let url = url.to_string();
-            state.handle_engine_event(EngineEvent::LoadStarted { view_id, url });
-        }
+        let url = "about:blank".to_string();
+        state.handle_engine_event(EngineEvent::LoadStarted {
+            view_id,
+            url: url.clone(),
+        });
         let clicked = |command: &EngineCommand| {
             matches!(command, EngineCommand::ExtensionClickAction { view_id, .. }
                 if *view_id == ViewId::new(8))
         };
+        assert!(!take_commands(&commands).iter().any(clicked), "too early");
+        state.handle_engine_event(EngineEvent::LoadFinished { view_id, url });
         assert!(take_commands(&commands).iter().any(clicked));
         let tab = state.browser.active_tab().unwrap();
         assert!(tab.is_new_tab(), "{tab:?}");

@@ -69,6 +69,11 @@ pub(crate) fn run_action(
     ev: Option<&KeyEvent>,
     tx: &mut Tx,
 ) -> bool {
+    // The popup of an extension keeps the keyboard, and every action but this
+    // one is about the window behind it.
+    if !matches!(action, "ui.dismiss" | "dismiss") {
+        state.close_extension_popup();
+    }
     if crate::parts::action(state, action, tx) {
         return true;
     }
