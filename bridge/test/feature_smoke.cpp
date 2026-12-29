@@ -334,8 +334,9 @@ void check_downloads_and_processes(Host& host, Server& server)
     auto processes = host.expect<events::Processes>("the processes", [&](auto const& event) { return event.request_id == request; }).processes;
     u32 page_process = 0;
     for (auto const& process : processes) {
-        if (process.views.contains_slow(view))
+        if (process.views.contains_slow(view) && process.kind == "WebContent"sv)
             page_process = process.pid;
+        check((process.kind == "Browser"sv) == (process.pid == static_cast<u32>(::getpid())), "the browser itself has the wrong kind");
     }
     check(processes.size() >= 3 && page_process != 0, "the process of the page is not listed");
     host.run_invalid("ending the browser", commands::EndProcess { .pid = static_cast<u32>(::getpid()) });

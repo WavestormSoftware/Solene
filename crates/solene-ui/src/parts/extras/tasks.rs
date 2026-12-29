@@ -59,11 +59,15 @@ fn job(kind: &str) -> &str {
     match kind {
         "Browser" => "Solene",
         "WebContent" => "Page",
-        "WebWorker" => "Background work of a page",
         "RequestServer" => "Network",
         "ImageDecoder" => "Images",
         "Compositor" => "Drawing",
-        other => other,
+        "MediaServer" => "Sound and video",
+        "AudioServer" => "Sound",
+        "CameraServer" => "Camera",
+        "VideoDecoderServer" => "Video",
+        "WebRTCClient" => "Calls",
+        _ => "Helper",
     }
 }
 

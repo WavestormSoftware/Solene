@@ -8,6 +8,41 @@
 
 namespace solene {
 
+namespace {
+
+// The engine names a process after its executable, which says little and may change.
+StringView kind_of(WebView::ProcessType type)
+{
+    using enum WebView::ProcessType;
+    switch (type) {
+    case Browser:
+    case UI:
+    case Hub:
+        return "Browser"sv;
+    case Compositor:
+        return "Compositor"sv;
+    case WebContent:
+        return "WebContent"sv;
+    case RequestServer:
+        return "RequestServer"sv;
+    case ImageDecoder:
+        return "ImageDecoder"sv;
+    case MediaServer:
+        return "MediaServer"sv;
+    case AudioServer:
+        return "AudioServer"sv;
+    case CameraServer:
+        return "CameraServer"sv;
+    case VideoDecoderServer:
+        return "VideoDecoderServer"sv;
+    case WebRTCClient:
+        return "WebRTCClient"sv;
+    }
+    return "Other"sv;
+}
+
+}
+
 void BridgeEngine::handle(commands::GetProcesses const& command)
 {
     events::Processes result { .request_id = command.request_id };
@@ -16,7 +51,7 @@ void BridgeEngine::handle(commands::GetProcesses const& command)
     manager.for_each_process_statistics([&](WebView::Process& process, Core::Platform::ProcessInfo const& info) {
         protocol::ProcessInfo entry {
             .pid = static_cast<u32>(info.pid),
-            .kind = to_text(WebView::process_name_from_type(process.type())),
+            .kind = to_text(kind_of(process.type())),
             .title = process.title().has_value() ? process.title()->to_well_formed_utf8() : String {},
             .memory_bytes = info.memory_usage_bytes,
             .cpu_percent = info.cpu_percent,
