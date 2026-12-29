@@ -1,0 +1,352 @@
+//! One history per tab that holds web pages and Solene's own pages together.
+//!
+//! The engine keeps its own list for a web view. Solene's pages sit between
+//! stretches of that list: a trail is a row of stops, where a web stop covers
+//! the engine entries `first..=last`. Opening Settings leaves the web view
+//! alive, so going back shows the page exactly as it was.
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Stop {
+    Web {
+        /// Unknown until the engine reports where the navigation landed.
+        first: Option<u32>,
+        /// Set once another stop follows.
+        last: Option<u32>,
+        url: String,
+        title: String,
+    },
+    Internal {
+        url: String,
+        title: String,
+    },
+}
+
+/// What the browser has to do after a step through the trail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// Show this Solene page; the web view stays as it is, out of sight.
+    Internal { url: String, title: String },
+    /// Show the web view, after moving its own history by `delta`.
+    Web {
+        delta: i32,
+        url: String,
+        title: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trail {
+    stops: Vec<Stop>,
+    at: usize,
+    position: u32,
+    length: u32,
+    /// The next position report answers a step we asked for.
+    stepping: bool,
+}
+
+impl Trail {
+    pub fn internal(url: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            stops: vec![Stop::Internal {
+                url: url.into(),
+                title: title.into(),
+            }],
+            at: 0,
+            position: 0,
+            length: 0,
+            stepping: false,
+        }
+    }
+
+    pub fn web(url: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            stops: vec![Stop::Web {
+                first: None,
+                last: None,
+                url: url.into(),
+                title: title.into(),
+            }],
+            at: 0,
+            position: 0,
+            length: 0,
+            stepping: false,
+        }
+    }
+
+    pub fn shows_web(&self) -> bool {
+        matches!(self.stops[self.at], Stop::Web { .. })
+    }
+
+    /// Whether any stop needs the web view.
+    pub fn has_web(&self) -> bool {
+        self.stops
+            .iter()
+            .any(|stop| matches!(stop, Stop::Web { .. }))
+    }
+
+    pub fn open_internal(&mut self, new_url: &str, new_title: &str) {
+        if let Stop::Internal { url, title } = &mut self.stops[self.at]
+            && url == new_url
+        {
+            *title = new_title.to_string();
+            return;
+        }
+        let position = self.position;
+        if let Stop::Web { last, .. } = &mut self.stops[self.at] {
+            *last = Some(position);
+        }
+        self.push(Stop::Internal {
+            url: new_url.to_string(),
+            title: new_title.to_string(),
+        });
+    }
+
+    /// The user goes to a web address in this tab.
+    pub fn open_web(&mut self, new_url: &str, new_title: &str) {
+        self.stepping = false;
+        if self.shows_web() {
+            self.set_page(new_url, new_title);
+            return;
+        }
+        self.push(Stop::Web {
+            first: None,
+            last: None,
+            url: new_url.to_string(),
+            title: new_title.to_string(),
+        });
+    }
+
+    fn push(&mut self, stop: Stop) {
+        self.stops.truncate(self.at + 1);
+        self.stops.push(stop);
+        self.at += 1;
+    }
+
+    /// Remember what the web view shows, also while it is out of sight.
+    pub fn set_page(&mut self, new_url: &str, new_title: &str) {
+        let at = self.web_stop();
+        if let Some(Stop::Web { url, title, .. }) = at.map(|at| &mut self.stops[at]) {
+            if !new_url.is_empty() {
+                *url = new_url.to_string();
+            }
+            if !new_title.is_empty() {
+                *title = new_title.to_string();
+            }
+        }
+    }
+
+    /// The stop the web view is at: this one, or the nearest before it.
+    fn web_stop(&self) -> Option<usize> {
+        (0..=self.at)
+            .rev()
+            .find(|at| matches!(self.stops[*at], Stop::Web { .. }))
+    }
+
+    /// The engine reports where it is in its own list.
+    pub fn moved(&mut self, position: u32, length: u32) {
+        let before = self.position;
+        let stepped = std::mem::take(&mut self.stepping);
+        self.position = position;
+        self.length = length.max(position + 1);
+        let at = self.at;
+        let Stop::Web { first, last, .. } = &mut self.stops[at] else {
+            return;
+        };
+        let Some(start) = *first else {
+            *first = Some(position);
+            return;
+        };
+        if position < start {
+            // A page called history.back() past our stop.
+            let earlier = (0..at).rev().find(|at| {
+                matches!(self.stops[*at], Stop::Web { first: Some(first), .. } if first <= position)
+            });
+            match earlier {
+                Some(earlier) => self.at = earlier,
+                None => {
+                    if let Stop::Web { first, .. } = &mut self.stops[at] {
+                        *first = Some(position);
+                    }
+                }
+            }
+        } else if !stepped && position != before {
+            // A new page replaces everything ahead of it.
+            *last = None;
+            self.stops.truncate(at + 1);
+        }
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        match &self.stops[self.at] {
+            Stop::Web { first, .. } if self.position > first.unwrap_or(self.position) => true,
+            _ => self.at > 0,
+        }
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        self.web_ahead() || self.at + 1 < self.stops.len()
+    }
+
+    /// Whether the next step forward stays inside this web stop.
+    fn web_ahead(&self) -> bool {
+        match &self.stops[self.at] {
+            Stop::Web { last, .. } => self.position < last.unwrap_or(self.length.saturating_sub(1)),
+            Stop::Internal { .. } => false,
+        }
+    }
+
+    pub fn back(&mut self) -> Option<Step> {
+        if let Stop::Web { first, .. } = &self.stops[self.at]
+            && self.position > first.unwrap_or(self.position)
+        {
+            return Some(self.step(-1));
+        }
+        self.at = self.at.checked_sub(1)?;
+        let delta = match &self.stops[self.at] {
+            Stop::Web { last, .. } => offset(self.position, last.unwrap_or(self.position)),
+            Stop::Internal { .. } => 0,
+        };
+        Some(self.step(delta))
+    }
+
+    pub fn forward(&mut self) -> Option<Step> {
+        if self.web_ahead() {
+            return Some(self.step(1));
+        }
+        if self.at + 1 >= self.stops.len() {
+            return None;
+        }
+        self.at += 1;
+        let delta = match &self.stops[self.at] {
+            Stop::Web { first, .. } => offset(self.position, first.unwrap_or(self.position)),
+            Stop::Internal { .. } => 0,
+        };
+        Some(self.step(delta))
+    }
+
+    fn step(&mut self, delta: i32) -> Step {
+        match &self.stops[self.at] {
+            Stop::Internal { url, title } => Step::Internal {
+                url: url.clone(),
+                title: title.clone(),
+            },
+            Stop::Web { url, title, .. } => {
+                self.stepping = delta != 0;
+                Step::Web {
+                    delta,
+                    url: url.clone(),
+                    title: title.clone(),
+                }
+            }
+        }
+    }
+
+    /// The web view is gone (closed, or put to sleep). Its entries go with it
+    /// unless a snapshot brings them back.
+    pub fn forget_engine_entries(&mut self) {
+        self.position = 0;
+        self.length = 0;
+        self.stepping = false;
+        let at = self.at;
+        for (index, stop) in self.stops.iter_mut().enumerate() {
+            if let Stop::Web { first, last, .. } = stop {
+                *first = None;
+                *last = (index != at).then_some(0);
+            }
+        }
+    }
+}
+
+fn offset(from: u32, to: u32) -> i32 {
+    (i64::from(to) - i64::from(from)).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn start() -> Trail {
+        Trail::internal("solene://newtab", "New Tab")
+    }
+
+    fn url(step: Option<Step>) -> (String, i32) {
+        match step.expect("a step") {
+            Step::Internal { url, .. } => (url, 0),
+            Step::Web { url, delta, .. } => (url, delta),
+        }
+    }
+
+    #[test]
+    fn settings_between_two_pages_goes_back_and_forward() {
+        let mut t = start();
+        t.open_web("a", "A");
+        t.moved(0, 1);
+        t.set_page("b", "B");
+        t.moved(1, 2);
+        t.open_internal("solene://settings", "Settings");
+        assert!(!t.shows_web() && t.can_go_back() && !t.can_go_forward());
+        // The page was never closed, so nothing has to load.
+        assert_eq!(url(t.back()), ("b".into(), 0));
+        assert!(t.can_go_forward());
+        assert_eq!(url(t.back()), ("b".into(), -1));
+        t.moved(0, 2);
+        t.set_page("a", "A");
+        assert_eq!(url(t.back()).0, "solene://newtab");
+        assert!(!t.can_go_back());
+        assert_eq!(url(t.forward()), ("a".into(), 0));
+        assert_eq!(url(t.forward()), ("a".into(), 1));
+        t.moved(1, 2);
+        assert_eq!(url(t.forward()).0, "solene://settings");
+        assert!(!t.can_go_forward() && t.forward().is_none());
+    }
+
+    #[test]
+    fn a_page_opened_from_settings_steps_over_it() {
+        let mut t = start();
+        t.open_web("a", "A");
+        t.moved(0, 1);
+        t.open_internal("solene://history", "History");
+        t.open_web("b", "B");
+        t.moved(1, 2);
+        assert_eq!(url(t.back()).0, "solene://history");
+        assert_eq!(url(t.back()), ("a".into(), -1));
+        t.moved(0, 2);
+        // Forward from a reaches History, not the engine's next entry.
+        assert_eq!(url(t.forward()).0, "solene://history");
+        assert_eq!(url(t.forward()), ("b".into(), 1));
+    }
+
+    #[test]
+    fn following_a_link_after_going_back_drops_what_was_ahead() {
+        let mut t = start();
+        t.open_web("a", "A");
+        t.moved(0, 1);
+        t.open_internal("solene://settings", "Settings");
+        t.back();
+        assert!(t.can_go_forward());
+        t.moved(1, 2);
+        assert!(!t.can_go_forward());
+        assert_eq!(url(t.back()).1, -1);
+    }
+
+    #[test]
+    fn a_page_that_walks_its_own_history_keeps_the_trail_right() {
+        let mut t = start();
+        t.open_web("a", "A");
+        t.moved(0, 1);
+        t.open_internal("solene://history", "History");
+        t.open_web("b", "B");
+        t.moved(1, 2);
+        t.moved(0, 2);
+        assert_eq!(url(t.forward()).0, "solene://history");
+    }
+
+    #[test]
+    fn opening_the_same_internal_page_twice_adds_nothing() {
+        let mut t = start();
+        t.open_internal("solene://settings", "Settings");
+        t.open_internal("solene://settings", "Settings");
+        assert_eq!(url(t.back()).0, "solene://newtab");
+        assert!(!t.can_go_back());
+    }
+}

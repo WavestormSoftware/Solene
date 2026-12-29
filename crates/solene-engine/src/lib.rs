@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 #[cfg(feature = "mock")]
 pub mod mock;
+mod route;
 
 #[cfg(feature = "real")]
 pub mod real;
@@ -523,6 +524,11 @@ pub enum EngineCommand {
         request_id: RequestId,
         view_id: ViewId,
     },
+    Traverse {
+        request_id: RequestId,
+        view_id: ViewId,
+        delta: i32,
+    },
     Resize {
         request_id: RequestId,
         view_id: ViewId,
@@ -811,6 +817,9 @@ pub enum EngineEvent {
         view_id: ViewId,
         can_go_back: bool,
         can_go_forward: bool,
+        /// Index of the current entry, and how many there are.
+        position: u32,
+        length: u32,
     },
     LoadFinished {
         view_id: ViewId,

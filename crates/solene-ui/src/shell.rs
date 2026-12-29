@@ -1,0 +1,296 @@
+//! Several windows, one engine.
+//!
+//! Every window is a full [`State`]. They share the engine through [`Hub`],
+//! which hands each window the events of its own pages. Rune sees one app state,
+//! [`Shell`], and [`on`], [`on1`] and [`edit`] take a handler to the window it
+//! ran in.
+
+use std::collections::{HashMap, VecDeque};
+use std::ops::{Deref, DerefMut};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use rune::{Cx, El, KeyEvent, TextEdit, Tx};
+use solene_core::ViewId;
+use solene_engine::{
+    BufferRecycler, Engine, EngineCapabilities, EngineCommand, EngineError, EngineEvent,
+    WakeCallback,
+};
+
+use crate::state::State;
+
+pub(crate) const MAIN: &str = "main";
+
+/// Request ids carry their window in the top bits, so a reply finds its way
+/// back without a table.
+pub(crate) const WINDOW_SHIFT: u32 = 40;
+
+pub struct Shell {
+    windows: Vec<(String, State)>,
+    focused: usize,
+}
+
+impl From<State> for Shell {
+    fn from(state: State) -> Self {
+        Self {
+            windows: vec![(MAIN.to_string(), state)],
+            focused: 0,
+        }
+    }
+}
+
+/// The window that has the keyboard.
+impl Deref for Shell {
+    type Target = State;
+    fn deref(&self) -> &State {
+        &self.windows[self.focused].1
+    }
+}
+
+impl DerefMut for Shell {
+    fn deref_mut(&mut self) -> &mut State {
+        &mut self.windows[self.focused].1
+    }
+}
+
+impl Shell {
+    fn index(&self, key: Option<&str>) -> usize {
+        key.and_then(|key| self.windows.iter().position(|(name, _)| name == key))
+            .unwrap_or(self.focused)
+    }
+
+    pub(crate) fn window(&self, key: Option<&str>) -> &State {
+        &self.windows[self.index(key)].1
+    }
+
+    pub(crate) fn window_mut(&mut self, key: Option<&str>) -> &mut State {
+        let index = self.index(key);
+        &mut self.windows[index].1
+    }
+
+    pub(crate) fn states(&mut self) -> impl Iterator<Item = (&str, &mut State)> {
+        self.windows
+            .iter_mut()
+            .map(|(key, state)| (key.as_str(), state))
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.windows.len()
+    }
+
+    pub(crate) fn add(&mut self, key: String, state: State) {
+        self.windows.push((key, state));
+        self.focused = self.windows.len() - 1;
+    }
+
+    pub(crate) fn remove(&mut self, key: &str) -> Option<State> {
+        if self.windows.len() == 1 {
+            return None;
+        }
+        let at = self.windows.iter().position(|(name, _)| name == key)?;
+        let (_, state) = self.windows.remove(at);
+        if self.focused >= at && self.focused > 0 {
+            self.focused -= 1;
+        }
+        Some(state)
+    }
+
+    pub(crate) fn focus(&mut self, key: Option<&str>) {
+        self.focused = self.index(key);
+    }
+
+    pub(crate) fn move_tab(&mut self, from: &str, to: &str, tab: solene_core::TabId) -> bool {
+        let find = |key: &str| self.windows.iter().position(|(name, _)| name == key);
+        let (Some(from), Some(to)) = (find(from), find(to)) else {
+            return false;
+        };
+        if from == to {
+            return false;
+        }
+        let Some(moved) = self.windows[from].1.detach_tab(tab) else {
+            return false;
+        };
+        self.windows[to].1.attach_tab(moved);
+        true
+    }
+}
+
+/// A handler for the window it ran in.
+pub(crate) fn on<R: 'static>(
+    f: impl Fn(&mut State, &mut Tx) -> R + 'static,
+) -> impl Fn(&mut Shell, &mut Tx) -> R + 'static {
+    move |shell, tx| {
+        let index = shell.index(tx.window_key());
+        f(&mut shell.windows[index].1, tx)
+    }
+}
+
+/// [`on`] for handlers that also get a value by copy.
+pub(crate) fn on1<A: 'static, R: 'static>(
+    f: impl Fn(&mut State, A, &mut Tx) -> R + 'static,
+) -> impl Fn(&mut Shell, A, &mut Tx) -> R + 'static {
+    move |shell, value, tx| {
+        let index = shell.index(tx.window_key());
+        f(&mut shell.windows[index].1, value, tx)
+    }
+}
+
+/// [`on`] for key handlers.
+pub(crate) fn on_key<R: 'static>(
+    f: impl Fn(&mut State, &KeyEvent, &mut Tx) -> R + 'static,
+) -> impl Fn(&mut Shell, &KeyEvent, &mut Tx) -> R + 'static {
+    move |shell, event, tx| {
+        let index = shell.index(tx.window_key());
+        f(&mut shell.windows[index].1, event, tx)
+    }
+}
+
+/// The text a field edits. Typing always happens in the focused window.
+pub(crate) fn edit(
+    f: impl Fn(&mut State) -> &mut TextEdit + 'static,
+) -> impl Fn(&mut Shell) -> &mut TextEdit + 'static {
+    move |shell| f(shell)
+}
+
+pub(crate) fn view(shell: &Shell, cx: &mut Cx<Shell>) -> El {
+    let key = cx.window_key().map(str::to_string);
+    crate::view::view(shell.window(key.as_deref()), cx)
+}
+
+// ---------------------------------------------------------------- engine
+
+#[derive(Default)]
+struct Routes {
+    /// Which window shows a view.
+    views: HashMap<ViewId, u32>,
+    queues: HashMap<u32, VecDeque<EngineEvent>>,
+}
+
+/// One engine, shared by every window.
+pub(crate) struct Hub {
+    engine: Box<dyn Engine>,
+    routes: Mutex<Routes>,
+}
+
+impl Hub {
+    pub(crate) fn new(engine: Box<dyn Engine>) -> Arc<Self> {
+        Arc::new(Self {
+            engine,
+            routes: Mutex::default(),
+        })
+    }
+
+    pub(crate) fn port(self: &Arc<Self>, window: u32) -> Box<dyn Engine> {
+        self.routes().queues.entry(window).or_default();
+        Box::new(Port {
+            hub: Arc::clone(self),
+            window,
+        })
+    }
+
+    pub(crate) fn close(&self, window: u32) {
+        let mut routes = self.routes();
+        routes.queues.remove(&window);
+        routes.views.retain(|_, owner| *owner != window);
+    }
+
+    pub(crate) fn move_view(&self, view: ViewId, window: u32) {
+        self.routes().views.insert(view, window);
+    }
+
+    fn routes(&self) -> MutexGuard<'_, Routes> {
+        self.routes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Take everything the engine has and sort it by window.
+    fn sort(&self, max: usize) {
+        let events = self.engine.drain_events(max);
+        if events.is_empty() {
+            return;
+        }
+        let mut routes = self.routes();
+        for event in events {
+            routes.deliver(event);
+        }
+    }
+}
+
+impl Routes {
+    fn deliver(&mut self, event: EngineEvent) {
+        use solene_engine::EngineReply;
+        let owner = event
+            .request_id()
+            .map(|id| (id.get() >> WINDOW_SHIFT) as u32)
+            .or_else(|| event.view_id().and_then(|view| self.views.get(&view).copied()));
+        if let EngineEvent::Reply {
+            result: Ok(EngineReply::ViewCreated { view_id }),
+            ..
+        } = &event
+            && let Some(owner) = owner
+        {
+            self.views.insert(*view_id, owner);
+        }
+        if let EngineEvent::ViewClosed { view_id } = &event {
+            self.views.remove(view_id);
+        }
+        if let Some(queue) = owner.and_then(|owner| self.queues.get_mut(&owner)) {
+            queue.push_back(event);
+            return;
+        }
+        // Nobody's page: downloads, extensions and history concern every window.
+        let mut others: Vec<_> = self.queues.values_mut().collect();
+        let Some(last) = others.pop() else { return };
+        for queue in others {
+            if let Some(copy) = event.try_clone() {
+                queue.push_back(copy);
+            }
+        }
+        last.push_back(event);
+    }
+}
+
+struct Port {
+    hub: Arc<Hub>,
+    window: u32,
+}
+
+impl Engine for Port {
+    fn capabilities(&self) -> EngineCapabilities {
+        self.hub.engine.capabilities()
+    }
+
+    fn send(&self, command: EngineCommand) -> Result<(), EngineError> {
+        self.hub.engine.send(command)
+    }
+
+    fn poll_event(&self) -> Option<EngineEvent> {
+        self.drain_events(1).pop()
+    }
+
+    fn drain_events(&self, max: usize) -> Vec<EngineEvent> {
+        self.hub.sort(max);
+        let mut routes = self.hub.routes();
+        let Some(queue) = routes.queues.get_mut(&self.window) else {
+            return Vec::new();
+        };
+        let take = queue.len().min(max);
+        queue.drain(..take).collect()
+    }
+
+    fn set_wake_callback(&self, callback: Option<WakeCallback>) {
+        self.hub.engine.set_wake_callback(callback);
+    }
+
+    fn cpu_buffer_recycler(&self) -> Option<BufferRecycler> {
+        self.hub.engine.cpu_buffer_recycler()
+    }
+
+    /// Closing one window leaves the engine to the others; the app shuts it
+    /// down when it ends.
+    fn shutdown(&self) -> Result<(), EngineError> {
+        let mut routes = self.hub.routes();
+        routes.queues.remove(&self.window);
+        let last = routes.queues.is_empty();
+        drop(routes);
+        if last { self.hub.engine.shutdown() } else { Ok(()) }
+    }
+}

@@ -6,6 +6,7 @@ pub mod settings;
 pub mod settings_edit;
 pub mod state;
 pub mod storage;
+pub mod trail;
 
 pub use actions::{ACTIONS, ActionSpec, action, action_label, default_chords};
 pub use config::{
@@ -25,3 +26,4 @@ pub use storage::{
     Bookmark, BookmarkStore, SessionStore, SessionTab, SessionWindow, default_data_dir,
     parse_bookmark_html, write_atomic,
 };
+pub use trail::{Step, Trail};

@@ -638,16 +638,8 @@ fn dispatch(state: &mut MockState, command: EngineCommand) {
             if let Some(url) = moved {
                 start_load(state, view_id, url, false);
             } else {
-                let (can_go_back, can_go_forward) = state
-                    .views
-                    .get(&view_id)
-                    .map(|view| {
-                        (
-                            view.history_index > 0,
-                            view.history_index + 1 < view.history.len(),
-                        )
-                    })
-                    .unwrap_or((false, false));
+                let (position, length) = history_place(state, view_id);
+                let (can_go_back, can_go_forward) = (position > 0, position + 1 < length);
                 enqueue(
                     state,
                     Instant::now(),
@@ -656,6 +648,8 @@ fn dispatch(state: &mut MockState, command: EngineCommand) {
                         view_id,
                         can_go_back,
                         can_go_forward,
+                        position,
+                        length,
                     },
                 );
             }
@@ -679,16 +673,8 @@ fn dispatch(state: &mut MockState, command: EngineCommand) {
             if let Some(url) = moved {
                 start_load(state, view_id, url, false);
             } else {
-                let (can_go_back, can_go_forward) = state
-                    .views
-                    .get(&view_id)
-                    .map(|view| {
-                        (
-                            view.history_index > 0,
-                            view.history_index + 1 < view.history.len(),
-                        )
-                    })
-                    .unwrap_or((false, false));
+                let (position, length) = history_place(state, view_id);
+                let (can_go_back, can_go_forward) = (position > 0, position + 1 < length);
                 enqueue(
                     state,
                     Instant::now(),
@@ -697,8 +683,31 @@ fn dispatch(state: &mut MockState, command: EngineCommand) {
                         view_id,
                         can_go_back,
                         can_go_forward,
+                        position,
+                        length,
                     },
                 );
+            }
+        }
+        EngineCommand::Traverse {
+            request_id,
+            view_id,
+            delta,
+        } => {
+            let Some(view) = state.views.get_mut(&view_id) else {
+                enqueue_reply(state, request_id, Err(EngineError::InvalidView(view_id)));
+                return;
+            };
+            let target = view.history_index as i64 + i64::from(delta);
+            let url = usize::try_from(target)
+                .ok()
+                .and_then(|index| Some((index, view.history.get(index)?.clone())));
+            enqueue_reply(state, request_id, Ok(EngineReply::Empty));
+            if let Some((index, url)) = url {
+                if let Some(view) = state.views.get_mut(&view_id) {
+                    view.history_index = index;
+                }
+                start_load(state, view_id, url, false);
             }
         }
         EngineCommand::Resize {
@@ -1104,6 +1113,12 @@ fn dispatch(state: &mut MockState, command: EngineCommand) {
     }
 }
 
+fn history_place(state: &MockState, view_id: ViewId) -> (u32, u32) {
+    state.views.get(&view_id).map_or((0, 0), |view| {
+        (view.history_index as u32, view.history.len() as u32)
+    })
+}
+
 fn start_load(state: &mut MockState, view_id: ViewId, url: String, push_history: bool) {
     let timing = state.timing;
     let Some(view) = state.views.get_mut(&view_id) else {
@@ -1117,8 +1132,8 @@ fn start_load(state: &mut MockState, view_id: ViewId, url: String, push_history:
     view.url = url.clone();
     let viewport = view.viewport;
     let private = view.private;
-    let can_go_back = view.history_index > 0;
-    let can_go_forward = view.history_index + 1 < view.history.len();
+    let (position, length) = (view.history_index as u32, view.history.len() as u32);
+    let (can_go_back, can_go_forward) = (position > 0, position + 1 < length);
     if !private && !url.starts_with("solene://") {
         let title = title_for_url(&url);
         if let Some(entry) = state.history.iter_mut().find(|entry| entry.url == url) {
@@ -1165,6 +1180,8 @@ fn start_load(state: &mut MockState, view_id: ViewId, url: String, push_history:
                 view_id,
                 can_go_back,
                 can_go_forward,
+                position,
+                length,
             },
         );
         enqueue(
@@ -1217,6 +1234,8 @@ fn start_load(state: &mut MockState, view_id: ViewId, url: String, push_history:
             view_id,
             can_go_back,
             can_go_forward,
+            position,
+            length,
         },
     );
     for (slots, progress) in [(1, 0.3_f32), (2, 0.6_f32), (3, 0.85_f32)] {

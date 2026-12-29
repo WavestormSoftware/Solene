@@ -202,7 +202,6 @@ pub struct Config {
     pub extra: Extra,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigError {
     pub line: Option<usize>,

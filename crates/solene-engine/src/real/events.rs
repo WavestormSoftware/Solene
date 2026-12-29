@@ -148,6 +148,8 @@ pub(super) unsafe fn convert_event(
                     view_id: ViewId::new(payload.view_id),
                     can_go_back: payload.can_go_back != 0,
                     can_go_forward: payload.can_go_forward != 0,
+                    position: 0,
+                    length: 0,
                 })
             }
             SOLENE_EVENT_LOAD_PROGRESS => {
