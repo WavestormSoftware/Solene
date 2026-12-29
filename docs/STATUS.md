@@ -1,6 +1,6 @@
 # Solene status
 
-Last updated: 29 December 2026, branch `phase-5-polish`. Older detail: `docs/history.md`.
+Last updated: 29 December 2026, branch `main`. Older detail: `docs/history.md`.
 
 ## Pins
 
@@ -12,8 +12,8 @@ Last updated: 29 December 2026, branch `phase-5-polish`. Older detail: `docs/his
 
 ## Where we are
 
-Phases 0 to 5 are merged into `main`. The second pass on phase 5 is finished on
-this branch and waits for review in a pull request. Next is phase 6; don't start
+Phases 0 to 5 are merged, with the second pass on phase 5, into
+`main`. Next is phase 6; don't start
 it without being asked.
 
 - Design: `docs/design.md` (Horizon). Work list with outcomes: `docs/ui-audit.md`.
