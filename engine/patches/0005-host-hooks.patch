@@ -158,7 +158,7 @@ index 6b3c1ef0..59b2683b 100644
      void did_pick_color(Optional<Color> picked_color, ColorPickerUpdateState state);
      void did_dismiss_color_picker(Optional<Utf16String> value_before_picker);
 diff --git a/Libraries/LibWeb/HTML/LocalNavigable.cpp b/Libraries/LibWeb/HTML/LocalNavigable.cpp
-index e6519bad..b8d6a472 100644
+index a9536fcc..ecb347db 100644
 --- a/Libraries/LibWeb/HTML/LocalNavigable.cpp
 +++ b/Libraries/LibWeb/HTML/LocalNavigable.cpp
 @@ -64,6 +64,7 @@
@@ -169,7 +169,7 @@ index e6519bad..b8d6a472 100644
  #include <LibWeb/HTML/NavigableContainer.h>
  #include <LibWeb/HTML/Navigation.h>
  #include <LibWeb/HTML/NavigationObserver.h>
-@@ -2314,6 +2315,10 @@ void LocalNavigable::begin_navigation(PreparedNavigation navigation)
+@@ -2316,6 +2317,10 @@ void LocalNavigable::begin_navigation(PreparedNavigation navigation)
      };
      park_navigation_for_population(navigation_id, checked_if_unloading_is_canceled ? Optional<CrossProcessId> { active_document.id() } : OptionalNone {});
  
@@ -180,7 +180,7 @@ index e6519bad..b8d6a472 100644
      active_browsing_context()->page().client().request_navigation_start(*this, url, navigation_id, move(start_request));
      return;
  }
-@@ -2946,6 +2951,9 @@ void perform_url_and_history_update_steps(DOM::Document& document, URL::URL new_
+@@ -2948,6 +2953,9 @@ void perform_url_and_history_update_steps(DOM::Document& document, URL::URL new_
  
      // 7. If historyHandling is "push", then:
      if (history_handling == HistoryHandlingBehavior::Push) {
