@@ -290,7 +290,7 @@ struct Wire<protocol::InputMethodState> {
 };
 
 template<>
-struct Wire<protocol::DialogKind> : EnumWire<protocol::DialogKind, 3> { };
+struct Wire<protocol::DialogKind> : EnumWire<protocol::DialogKind, 4> { };
 
 template<>
 struct Wire<protocol::ContextMenuKind> : EnumWire<protocol::ContextMenuKind, 4> { };
@@ -424,7 +424,7 @@ struct Wire<protocol::DownloadAction> : EnumWire<protocol::DownloadAction, 5> { 
 
 template<>
 struct Wire<protocol::DownloadEntry> {
-    static constexpr size_t min_size = Wire<u64>::min_size + Wire<String>::min_size + Wire<String>::min_size + Wire<protocol::DownloadStatus>::min_size + Wire<bool>::min_size + Wire<u64>::min_size + Wire<Optional<u64>>::min_size + Wire<bool>::min_size + Wire<bool>::min_size + Wire<bool>::min_size + Wire<Optional<String>>::min_size;
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<String>::min_size + Wire<String>::min_size + Wire<protocol::DownloadStatus>::min_size + Wire<bool>::min_size + Wire<u64>::min_size + Wire<Optional<u64>>::min_size + Wire<bool>::min_size + Wire<bool>::min_size + Wire<bool>::min_size + Wire<u64>::min_size + Wire<Optional<String>>::min_size;
     static void write(Writer& writer, protocol::DownloadEntry const& value)
     {
         writer.write(value.id);
@@ -437,6 +437,7 @@ struct Wire<protocol::DownloadEntry> {
         writer.write(value.can_resume);
         writer.write(value.can_retry);
         writer.write(value.waiting_to_retry);
+        writer.write(value.bytes_per_second);
         writer.write(value.error);
     }
     static protocol::DownloadEntry read(Reader& reader)
@@ -452,6 +453,7 @@ struct Wire<protocol::DownloadEntry> {
         value.can_resume = reader.read<bool>();
         value.can_retry = reader.read<bool>();
         value.waiting_to_retry = reader.read<bool>();
+        value.bytes_per_second = reader.read<u64>();
         value.error = reader.read<Optional<String>>();
         return value;
     }
@@ -504,13 +506,14 @@ struct Wire<protocol::AutocompleteEntry> {
 
 template<>
 struct Wire<protocol::CreateViewOptions> {
-    static constexpr size_t min_size = Wire<String>::min_size + Wire<protocol::ViewportSize>::min_size + Wire<bool>::min_size + Wire<Optional<u64>>::min_size;
+    static constexpr size_t min_size = Wire<String>::min_size + Wire<protocol::ViewportSize>::min_size + Wire<bool>::min_size + Wire<Optional<u64>>::min_size + Wire<Optional<Vector<u8>>>::min_size;
     static void write(Writer& writer, protocol::CreateViewOptions const& value)
     {
         writer.write(value.url);
         writer.write(value.viewport);
         writer.write(value.private_);
         writer.write(value.opener);
+        writer.write(value.state);
     }
     static protocol::CreateViewOptions read(Reader& reader)
     {
@@ -519,6 +522,529 @@ struct Wire<protocol::CreateViewOptions> {
         value.viewport = reader.read<protocol::ViewportSize>();
         value.private_ = reader.read<bool>();
         value.opener = reader.read<Optional<u64>>();
+        value.state = reader.read<Optional<Vector<u8>>>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::ScreenshotArea> : EnumWire<protocol::ScreenshotArea, 2> { };
+
+template<>
+struct Wire<protocol::PrintOptions> {
+    static constexpr size_t min_size = Wire<String>::min_size + Wire<f32>::min_size + Wire<f32>::min_size + Wire<f32>::min_size + Wire<f32>::min_size + Wire<f32>::min_size + Wire<f32>::min_size + Wire<bool>::min_size + Wire<f32>::min_size + Wire<bool>::min_size + Wire<bool>::min_size + Wire<String>::min_size;
+    static void write(Writer& writer, protocol::PrintOptions const& value)
+    {
+        writer.write(value.path);
+        writer.write(value.paper_width);
+        writer.write(value.paper_height);
+        writer.write(value.margin_top);
+        writer.write(value.margin_right);
+        writer.write(value.margin_bottom);
+        writer.write(value.margin_left);
+        writer.write(value.landscape);
+        writer.write(value.scale);
+        writer.write(value.backgrounds);
+        writer.write(value.headers);
+        writer.write(value.pages);
+    }
+    static protocol::PrintOptions read(Reader& reader)
+    {
+        protocol::PrintOptions value;
+        value.path = reader.read<String>();
+        value.paper_width = reader.read<f32>();
+        value.paper_height = reader.read<f32>();
+        value.margin_top = reader.read<f32>();
+        value.margin_right = reader.read<f32>();
+        value.margin_bottom = reader.read<f32>();
+        value.margin_left = reader.read<f32>();
+        value.landscape = reader.read<bool>();
+        value.scale = reader.read<f32>();
+        value.backgrounds = reader.read<bool>();
+        value.headers = reader.read<bool>();
+        value.pages = reader.read<String>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::SelectItem> {
+    static constexpr size_t min_size = Wire<u32>::min_size + Wire<String>::min_size + Wire<String>::min_size + Wire<bool>::min_size + Wire<bool>::min_size;
+    static void write(Writer& writer, protocol::SelectItem const& value)
+    {
+        writer.write(value.id);
+        writer.write(value.label);
+        writer.write(value.group);
+        writer.write(value.selected);
+        writer.write(value.disabled);
+    }
+    static protocol::SelectItem read(Reader& reader)
+    {
+        protocol::SelectItem value;
+        value.id = reader.read<u32>();
+        value.label = reader.read<String>();
+        value.group = reader.read<String>();
+        value.selected = reader.read<bool>();
+        value.disabled = reader.read<bool>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::SelectRequest> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<f32>::min_size + Wire<f32>::min_size + Wire<f32>::min_size + Wire<Vector<protocol::SelectItem>>::min_size;
+    static void write(Writer& writer, protocol::SelectRequest const& value)
+    {
+        writer.write(value.view_id);
+        writer.write(value.x);
+        writer.write(value.y);
+        writer.write(value.min_width);
+        writer.write(value.items);
+    }
+    static protocol::SelectRequest read(Reader& reader)
+    {
+        protocol::SelectRequest value;
+        value.view_id = reader.read<u64>();
+        value.x = reader.read<f32>();
+        value.y = reader.read<f32>();
+        value.min_width = reader.read<f32>();
+        value.items = reader.read<Vector<protocol::SelectItem>>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::DateInputKind> : EnumWire<protocol::DateInputKind, 5> { };
+
+template<>
+struct Wire<protocol::DateRequest> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<protocol::DateInputKind>::min_size + Wire<String>::min_size + Wire<String>::min_size + Wire<String>::min_size;
+    static void write(Writer& writer, protocol::DateRequest const& value)
+    {
+        writer.write(value.view_id);
+        writer.write(value.kind);
+        writer.write(value.value);
+        writer.write(value.min);
+        writer.write(value.max);
+    }
+    static protocol::DateRequest read(Reader& reader)
+    {
+        protocol::DateRequest value;
+        value.view_id = reader.read<u64>();
+        value.kind = reader.read<protocol::DateInputKind>();
+        value.value = reader.read<String>();
+        value.min = reader.read<String>();
+        value.max = reader.read<String>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::MediaCommand> : EnumWire<protocol::MediaCommand, 4> { };
+
+template<>
+struct Wire<protocol::MediaInfo> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<String>::min_size + Wire<String>::min_size + Wire<bool>::min_size + Wire<bool>::min_size + Wire<bool>::min_size;
+    static void write(Writer& writer, protocol::MediaInfo const& value)
+    {
+        writer.write(value.view_id);
+        writer.write(value.title);
+        writer.write(value.artist);
+        writer.write(value.playing);
+        writer.write(value.can_previous);
+        writer.write(value.can_next);
+    }
+    static protocol::MediaInfo read(Reader& reader)
+    {
+        protocol::MediaInfo value;
+        value.view_id = reader.read<u64>();
+        value.title = reader.read<String>();
+        value.artist = reader.read<String>();
+        value.playing = reader.read<bool>();
+        value.can_previous = reader.read<bool>();
+        value.can_next = reader.read<bool>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::Indicators> {
+    static constexpr size_t min_size = Wire<bool>::min_size + Wire<bool>::min_size + Wire<bool>::min_size + Wire<bool>::min_size + Wire<bool>::min_size;
+    static void write(Writer& writer, protocol::Indicators const& value)
+    {
+        writer.write(value.playing_audio);
+        writer.write(value.muted);
+        writer.write(value.camera);
+        writer.write(value.microphone);
+        writer.write(value.location);
+    }
+    static protocol::Indicators read(Reader& reader)
+    {
+        protocol::Indicators value;
+        value.playing_audio = reader.read<bool>();
+        value.muted = reader.read<bool>();
+        value.camera = reader.read<bool>();
+        value.microphone = reader.read<bool>();
+        value.location = reader.read<bool>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::HistoryStep> {
+    static constexpr size_t min_size = Wire<String>::min_size + Wire<String>::min_size;
+    static void write(Writer& writer, protocol::HistoryStep const& value)
+    {
+        writer.write(value.url);
+        writer.write(value.title);
+    }
+    static protocol::HistoryStep read(Reader& reader)
+    {
+        protocol::HistoryStep value;
+        value.url = reader.read<String>();
+        value.title = reader.read<String>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::PageNotification> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<Optional<u64>>::min_size + Wire<String>::min_size + Wire<String>::min_size + Wire<String>::min_size;
+    static void write(Writer& writer, protocol::PageNotification const& value)
+    {
+        writer.write(value.notification_id);
+        writer.write(value.view_id);
+        writer.write(value.origin);
+        writer.write(value.title);
+        writer.write(value.body);
+    }
+    static protocol::PageNotification read(Reader& reader)
+    {
+        protocol::PageNotification value;
+        value.notification_id = reader.read<u64>();
+        value.view_id = reader.read<Optional<u64>>();
+        value.origin = reader.read<String>();
+        value.title = reader.read<String>();
+        value.body = reader.read<String>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::ConnectionState> : EnumWire<protocol::ConnectionState, 5> { };
+
+template<>
+struct Wire<protocol::ConnectionInfo> {
+    static constexpr size_t min_size = Wire<protocol::ConnectionState>::min_size + Wire<String>::min_size + Wire<String>::min_size + Wire<String>::min_size + Wire<String>::min_size + Wire<String>::min_size + Wire<i64>::min_size + Wire<i64>::min_size + Wire<String>::min_size + Wire<String>::min_size + Wire<bool>::min_size;
+    static void write(Writer& writer, protocol::ConnectionInfo const& value)
+    {
+        writer.write(value.state);
+        writer.write(value.protocol);
+        writer.write(value.cipher);
+        writer.write(value.http_version);
+        writer.write(value.subject);
+        writer.write(value.issuer);
+        writer.write(value.valid_from_unix);
+        writer.write(value.valid_until_unix);
+        writer.write(value.fingerprint);
+        writer.write(value.problem);
+        writer.write(value.proxied);
+    }
+    static protocol::ConnectionInfo read(Reader& reader)
+    {
+        protocol::ConnectionInfo value;
+        value.state = reader.read<protocol::ConnectionState>();
+        value.protocol = reader.read<String>();
+        value.cipher = reader.read<String>();
+        value.http_version = reader.read<String>();
+        value.subject = reader.read<String>();
+        value.issuer = reader.read<String>();
+        value.valid_from_unix = reader.read<i64>();
+        value.valid_until_unix = reader.read<i64>();
+        value.fingerprint = reader.read<String>();
+        value.problem = reader.read<String>();
+        value.proxied = reader.read<bool>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::PermissionSetting> : EnumWire<protocol::PermissionSetting, 3> { };
+
+template<>
+struct Wire<protocol::SitePermission> {
+    static constexpr size_t min_size = Wire<protocol::PermissionKind>::min_size + Wire<protocol::PermissionSetting>::min_size;
+    static void write(Writer& writer, protocol::SitePermission const& value)
+    {
+        writer.write(value.permission);
+        writer.write(value.setting);
+    }
+    static protocol::SitePermission read(Reader& reader)
+    {
+        protocol::SitePermission value;
+        value.permission = reader.read<protocol::PermissionKind>();
+        value.setting = reader.read<protocol::PermissionSetting>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::SiteInfo> {
+    static constexpr size_t min_size = Wire<protocol::ConnectionInfo>::min_size + Wire<Vector<protocol::SitePermission>>::min_size + Wire<u32>::min_size + Wire<u64>::min_size;
+    static void write(Writer& writer, protocol::SiteInfo const& value)
+    {
+        writer.write(value.connection);
+        writer.write(value.permissions);
+        writer.write(value.cookies);
+        writer.write(value.stored_bytes);
+    }
+    static protocol::SiteInfo read(Reader& reader)
+    {
+        protocol::SiteInfo value;
+        value.connection = reader.read<protocol::ConnectionInfo>();
+        value.permissions = reader.read<Vector<protocol::SitePermission>>();
+        value.cookies = reader.read<u32>();
+        value.stored_bytes = reader.read<u64>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::SiteData> {
+    static constexpr size_t min_size = Wire<String>::min_size + Wire<u32>::min_size + Wire<u64>::min_size;
+    static void write(Writer& writer, protocol::SiteData const& value)
+    {
+        writer.write(value.site);
+        writer.write(value.cookies);
+        writer.write(value.stored_bytes);
+    }
+    static protocol::SiteData read(Reader& reader)
+    {
+        protocol::SiteData value;
+        value.site = reader.read<String>();
+        value.cookies = reader.read<u32>();
+        value.stored_bytes = reader.read<u64>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::BlockedHost> {
+    static constexpr size_t min_size = Wire<String>::min_size + Wire<String>::min_size + Wire<u32>::min_size;
+    static void write(Writer& writer, protocol::BlockedHost const& value)
+    {
+        writer.write(value.host);
+        writer.write(value.kind);
+        writer.write(value.count);
+    }
+    static protocol::BlockedHost read(Reader& reader)
+    {
+        protocol::BlockedHost value;
+        value.host = reader.read<String>();
+        value.kind = reader.read<String>();
+        value.count = reader.read<u32>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::BlockList> {
+    static constexpr size_t min_size = Wire<String>::min_size + Wire<String>::min_size + Wire<bool>::min_size + Wire<Vector<u8>>::min_size;
+    static void write(Writer& writer, protocol::BlockList const& value)
+    {
+        writer.write(value.id);
+        writer.write(value.name);
+        writer.write(value.enabled);
+        writer.write(value.bytes);
+    }
+    static protocol::BlockList read(Reader& reader)
+    {
+        protocol::BlockList value;
+        value.id = reader.read<String>();
+        value.name = reader.read<String>();
+        value.enabled = reader.read<bool>();
+        value.bytes = reader.read<Vector<u8>>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::ProxyMode> : EnumWire<protocol::ProxyMode, 4> { };
+
+template<>
+struct Wire<protocol::ProxyOptions> {
+    static constexpr size_t min_size = Wire<protocol::ProxyMode>::min_size + Wire<String>::min_size + Wire<String>::min_size + Wire<String>::min_size + Wire<Vector<String>>::min_size;
+    static void write(Writer& writer, protocol::ProxyOptions const& value)
+    {
+        writer.write(value.mode);
+        writer.write(value.url);
+        writer.write(value.username);
+        writer.write(value.password);
+        writer.write(value.bypass);
+    }
+    static protocol::ProxyOptions read(Reader& reader)
+    {
+        protocol::ProxyOptions value;
+        value.mode = reader.read<protocol::ProxyMode>();
+        value.url = reader.read<String>();
+        value.username = reader.read<String>();
+        value.password = reader.read<String>();
+        value.bypass = reader.read<Vector<String>>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::DnsMode> : EnumWire<protocol::DnsMode, 3> { };
+
+template<>
+struct Wire<protocol::AutoplayMode> : EnumWire<protocol::AutoplayMode, 3> { };
+
+template<>
+struct Wire<protocol::PageScheme> : EnumWire<protocol::PageScheme, 3> { };
+
+template<>
+struct Wire<protocol::Preferences> {
+    static constexpr size_t min_size = Wire<Vector<String>>::min_size + Wire<protocol::PageScheme>::min_size + Wire<bool>::min_size + Wire<protocol::AutoplayMode>::min_size + Wire<bool>::min_size + Wire<bool>::min_size + Wire<protocol::DnsMode>::min_size + Wire<String>::min_size + Wire<bool>::min_size + Wire<bool>::min_size + Wire<f64>::min_size + Wire<bool>::min_size + Wire<bool>::min_size;
+    static void write(Writer& writer, protocol::Preferences const& value)
+    {
+        writer.write(value.languages);
+        writer.write(value.page_scheme);
+        writer.write(value.reduced_motion);
+        writer.write(value.autoplay);
+        writer.write(value.block_popups);
+        writer.write(value.global_privacy_control);
+        writer.write(value.dns_mode);
+        writer.write(value.dns_server);
+        writer.write(value.autoscroll);
+        writer.write(value.javascript);
+        writer.write(value.default_zoom);
+        writer.write(value.report_logins);
+        writer.write(value.content_blocking);
+    }
+    static protocol::Preferences read(Reader& reader)
+    {
+        protocol::Preferences value;
+        value.languages = reader.read<Vector<String>>();
+        value.page_scheme = reader.read<protocol::PageScheme>();
+        value.reduced_motion = reader.read<bool>();
+        value.autoplay = reader.read<protocol::AutoplayMode>();
+        value.block_popups = reader.read<bool>();
+        value.global_privacy_control = reader.read<bool>();
+        value.dns_mode = reader.read<protocol::DnsMode>();
+        value.dns_server = reader.read<String>();
+        value.autoscroll = reader.read<bool>();
+        value.javascript = reader.read<bool>();
+        value.default_zoom = reader.read<f64>();
+        value.report_logins = reader.read<bool>();
+        value.content_blocking = reader.read<bool>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::ClearDataOptions> {
+    static constexpr size_t min_size = Wire<i64>::min_size + Wire<bool>::min_size + Wire<bool>::min_size + Wire<bool>::min_size + Wire<bool>::min_size;
+    static void write(Writer& writer, protocol::ClearDataOptions const& value)
+    {
+        writer.write(value.since_unix);
+        writer.write(value.cookies_and_storage);
+        writer.write(value.cache);
+        writer.write(value.history);
+        writer.write(value.downloads);
+    }
+    static protocol::ClearDataOptions read(Reader& reader)
+    {
+        protocol::ClearDataOptions value;
+        value.since_unix = reader.read<i64>();
+        value.cookies_and_storage = reader.read<bool>();
+        value.cache = reader.read<bool>();
+        value.history = reader.read<bool>();
+        value.downloads = reader.read<bool>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::LoginKind> : EnumWire<protocol::LoginKind, 3> { };
+
+template<>
+struct Wire<protocol::LoginField> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<String>::min_size + Wire<String>::min_size + Wire<f32>::min_size + Wire<f32>::min_size + Wire<f32>::min_size + Wire<f32>::min_size + Wire<bool>::min_size + Wire<bool>::min_size + Wire<bool>::min_size;
+    static void write(Writer& writer, protocol::LoginField const& value)
+    {
+        writer.write(value.view_id);
+        writer.write(value.document);
+        writer.write(value.origin);
+        writer.write(value.x);
+        writer.write(value.y);
+        writer.write(value.width);
+        writer.write(value.height);
+        writer.write(value.is_password);
+        writer.write(value.is_new_password);
+        writer.write(value.by_user);
+    }
+    static protocol::LoginField read(Reader& reader)
+    {
+        protocol::LoginField value;
+        value.view_id = reader.read<u64>();
+        value.document = reader.read<String>();
+        value.origin = reader.read<String>();
+        value.x = reader.read<f32>();
+        value.y = reader.read<f32>();
+        value.width = reader.read<f32>();
+        value.height = reader.read<f32>();
+        value.is_password = reader.read<bool>();
+        value.is_new_password = reader.read<bool>();
+        value.by_user = reader.read<bool>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::SubmittedLogin> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<String>::min_size + Wire<protocol::LoginKind>::min_size + Wire<String>::min_size + Wire<String>::min_size;
+    static void write(Writer& writer, protocol::SubmittedLogin const& value)
+    {
+        writer.write(value.view_id);
+        writer.write(value.origin);
+        writer.write(value.kind);
+        writer.write(value.username);
+        writer.write(value.password);
+    }
+    static protocol::SubmittedLogin read(Reader& reader)
+    {
+        protocol::SubmittedLogin value;
+        value.view_id = reader.read<u64>();
+        value.origin = reader.read<String>();
+        value.kind = reader.read<protocol::LoginKind>();
+        value.username = reader.read<String>();
+        value.password = reader.read<String>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::ProcessInfo> {
+    static constexpr size_t min_size = Wire<u32>::min_size + Wire<String>::min_size + Wire<String>::min_size + Wire<u64>::min_size + Wire<f32>::min_size + Wire<Vector<u64>>::min_size;
+    static void write(Writer& writer, protocol::ProcessInfo const& value)
+    {
+        writer.write(value.pid);
+        writer.write(value.kind);
+        writer.write(value.title);
+        writer.write(value.memory_bytes);
+        writer.write(value.cpu_percent);
+        writer.write(value.views);
+    }
+    static protocol::ProcessInfo read(Reader& reader)
+    {
+        protocol::ProcessInfo value;
+        value.pid = reader.read<u32>();
+        value.kind = reader.read<String>();
+        value.title = reader.read<String>();
+        value.memory_bytes = reader.read<u64>();
+        value.cpu_percent = reader.read<f32>();
+        value.views = reader.read<Vector<u64>>();
         return value;
     }
 };
@@ -1724,6 +2250,621 @@ struct Wire<protocol::commands::ExtensionWindowRequestDone> {
 };
 
 template<>
+struct Wire<protocol::commands::HardReload> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size;
+    static void write(Writer& writer, protocol::commands::HardReload const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.view_id);
+    }
+    static protocol::commands::HardReload read(Reader& reader)
+    {
+        protocol::commands::HardReload value;
+        value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::SetZoom> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size + Wire<f64>::min_size;
+    static void write(Writer& writer, protocol::commands::SetZoom const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.view_id);
+        writer.write(value.zoom);
+    }
+    static protocol::commands::SetZoom read(Reader& reader)
+    {
+        protocol::commands::SetZoom value;
+        value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
+        value.zoom = reader.read<f64>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::SetMuted> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size + Wire<bool>::min_size;
+    static void write(Writer& writer, protocol::commands::SetMuted const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.view_id);
+        writer.write(value.muted);
+    }
+    static protocol::commands::SetMuted read(Reader& reader)
+    {
+        protocol::commands::SetMuted value;
+        value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
+        value.muted = reader.read<bool>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::SetVolume> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size + Wire<f64>::min_size;
+    static void write(Writer& writer, protocol::commands::SetVolume const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.view_id);
+        writer.write(value.volume);
+    }
+    static protocol::commands::SetVolume read(Reader& reader)
+    {
+        protocol::commands::SetVolume value;
+        value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
+        value.volume = reader.read<f64>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::MediaCommand> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size + Wire<protocol::MediaCommand>::min_size;
+    static void write(Writer& writer, protocol::commands::MediaCommand const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.view_id);
+        writer.write(value.action);
+    }
+    static protocol::commands::MediaCommand read(Reader& reader)
+    {
+        protocol::commands::MediaCommand value;
+        value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
+        value.action = reader.read<protocol::MediaCommand>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::ExitFullscreen> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size;
+    static void write(Writer& writer, protocol::commands::ExitFullscreen const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.view_id);
+    }
+    static protocol::commands::ExitFullscreen read(Reader& reader)
+    {
+        protocol::commands::ExitFullscreen value;
+        value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::Screenshot> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size + Wire<protocol::ScreenshotArea>::min_size + Wire<Optional<Array<f32, 4>>>::min_size;
+    static void write(Writer& writer, protocol::commands::Screenshot const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.view_id);
+        writer.write(value.area);
+        writer.write(value.rect);
+    }
+    static protocol::commands::Screenshot read(Reader& reader)
+    {
+        protocol::commands::Screenshot value;
+        value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
+        value.area = reader.read<protocol::ScreenshotArea>();
+        value.rect = reader.read<Optional<Array<f32, 4>>>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::PrintToPdf> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size + Wire<protocol::PrintOptions>::min_size;
+    static void write(Writer& writer, protocol::commands::PrintToPdf const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.view_id);
+        writer.write(value.options);
+    }
+    static protocol::commands::PrintToPdf read(Reader& reader)
+    {
+        protocol::commands::PrintToPdf value;
+        value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
+        value.options = reader.read<protocol::PrintOptions>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::GetPageSource> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size;
+    static void write(Writer& writer, protocol::commands::GetPageSource const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.view_id);
+    }
+    static protocol::commands::GetPageSource read(Reader& reader)
+    {
+        protocol::commands::GetPageSource value;
+        value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::RunScript> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size + Wire<String>::min_size;
+    static void write(Writer& writer, protocol::commands::RunScript const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.view_id);
+        writer.write(value.source);
+    }
+    static protocol::commands::RunScript read(Reader& reader)
+    {
+        protocol::commands::RunScript value;
+        value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
+        value.source = reader.read<String>();
+        reader.require(has_no_nul(value.source));
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::GetViewHistory> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size;
+    static void write(Writer& writer, protocol::commands::GetViewHistory const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.view_id);
+    }
+    static protocol::commands::GetViewHistory read(Reader& reader)
+    {
+        protocol::commands::GetViewHistory value;
+        value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::SnapshotView> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size;
+    static void write(Writer& writer, protocol::commands::SnapshotView const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.view_id);
+    }
+    static protocol::commands::SnapshotView read(Reader& reader)
+    {
+        protocol::commands::SnapshotView value;
+        value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::AnswerSelect> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size + Wire<Optional<u32>>::min_size;
+    static void write(Writer& writer, protocol::commands::AnswerSelect const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.view_id);
+        writer.write(value.id);
+    }
+    static protocol::commands::AnswerSelect read(Reader& reader)
+    {
+        protocol::commands::AnswerSelect value;
+        value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
+        value.id = reader.read<Optional<u32>>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::AnswerColor> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size + Wire<Optional<u32>>::min_size + Wire<bool>::min_size;
+    static void write(Writer& writer, protocol::commands::AnswerColor const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.view_id);
+        writer.write(value.color);
+        writer.write(value.done);
+    }
+    static protocol::commands::AnswerColor read(Reader& reader)
+    {
+        protocol::commands::AnswerColor value;
+        value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
+        value.color = reader.read<Optional<u32>>();
+        value.done = reader.read<bool>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::AnswerDate> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size + Wire<Optional<String>>::min_size;
+    static void write(Writer& writer, protocol::commands::AnswerDate const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.view_id);
+        writer.write(value.value);
+    }
+    static protocol::commands::AnswerDate read(Reader& reader)
+    {
+        protocol::commands::AnswerDate value;
+        value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
+        value.value = reader.read<Optional<String>>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::ClickNotification> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size;
+    static void write(Writer& writer, protocol::commands::ClickNotification const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.notification_id);
+    }
+    static protocol::commands::ClickNotification read(Reader& reader)
+    {
+        protocol::commands::ClickNotification value;
+        value.request_id = reader.read<u64>();
+        value.notification_id = reader.read<u64>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::CloseNotification> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size;
+    static void write(Writer& writer, protocol::commands::CloseNotification const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.notification_id);
+    }
+    static protocol::commands::CloseNotification read(Reader& reader)
+    {
+        protocol::commands::CloseNotification value;
+        value.request_id = reader.read<u64>();
+        value.notification_id = reader.read<u64>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::SetPreferences> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<protocol::Preferences>::min_size;
+    static void write(Writer& writer, protocol::commands::SetPreferences const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.preferences);
+    }
+    static protocol::commands::SetPreferences read(Reader& reader)
+    {
+        protocol::commands::SetPreferences value;
+        value.request_id = reader.read<u64>();
+        value.preferences = reader.read<protocol::Preferences>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::SetProxy> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<protocol::ProxyOptions>::min_size;
+    static void write(Writer& writer, protocol::commands::SetProxy const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.proxy);
+    }
+    static protocol::commands::SetProxy read(Reader& reader)
+    {
+        protocol::commands::SetProxy value;
+        value.request_id = reader.read<u64>();
+        value.proxy = reader.read<protocol::ProxyOptions>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::GetSiteInfo> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size;
+    static void write(Writer& writer, protocol::commands::GetSiteInfo const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.view_id);
+    }
+    static protocol::commands::GetSiteInfo read(Reader& reader)
+    {
+        protocol::commands::GetSiteInfo value;
+        value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::SetSitePermission> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<String>::min_size + Wire<protocol::PermissionKind>::min_size + Wire<protocol::PermissionSetting>::min_size;
+    static void write(Writer& writer, protocol::commands::SetSitePermission const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.origin);
+        writer.write(value.permission);
+        writer.write(value.setting);
+    }
+    static protocol::commands::SetSitePermission read(Reader& reader)
+    {
+        protocol::commands::SetSitePermission value;
+        value.request_id = reader.read<u64>();
+        value.origin = reader.read<String>();
+        reader.require(is_nonempty(value.origin));
+        reader.require(has_no_nul(value.origin));
+        value.permission = reader.read<protocol::PermissionKind>();
+        value.setting = reader.read<protocol::PermissionSetting>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::ListSiteData> {
+    static constexpr size_t min_size = Wire<u64>::min_size;
+    static void write(Writer& writer, protocol::commands::ListSiteData const& value)
+    {
+        writer.write(value.request_id);
+    }
+    static protocol::commands::ListSiteData read(Reader& reader)
+    {
+        protocol::commands::ListSiteData value;
+        value.request_id = reader.read<u64>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::ClearSite> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<String>::min_size;
+    static void write(Writer& writer, protocol::commands::ClearSite const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.site);
+    }
+    static protocol::commands::ClearSite read(Reader& reader)
+    {
+        protocol::commands::ClearSite value;
+        value.request_id = reader.read<u64>();
+        value.site = reader.read<String>();
+        reader.require(is_nonempty(value.site));
+        reader.require(has_no_nul(value.site));
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::ClearData> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<protocol::ClearDataOptions>::min_size;
+    static void write(Writer& writer, protocol::commands::ClearData const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.options);
+    }
+    static protocol::commands::ClearData read(Reader& reader)
+    {
+        protocol::commands::ClearData value;
+        value.request_id = reader.read<u64>();
+        value.options = reader.read<protocol::ClearDataOptions>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::SetBlockList> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<protocol::BlockList>::min_size;
+    static void write(Writer& writer, protocol::commands::SetBlockList const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.list);
+    }
+    static protocol::commands::SetBlockList read(Reader& reader)
+    {
+        protocol::commands::SetBlockList value;
+        value.request_id = reader.read<u64>();
+        value.list = reader.read<protocol::BlockList>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::RemoveBlockList> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<String>::min_size;
+    static void write(Writer& writer, protocol::commands::RemoveBlockList const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.id);
+    }
+    static protocol::commands::RemoveBlockList read(Reader& reader)
+    {
+        protocol::commands::RemoveBlockList value;
+        value.request_id = reader.read<u64>();
+        value.id = reader.read<String>();
+        reader.require(is_nonempty(value.id));
+        reader.require(has_no_nul(value.id));
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::SetBlockRules> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<String>::min_size;
+    static void write(Writer& writer, protocol::commands::SetBlockRules const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.rules);
+    }
+    static protocol::commands::SetBlockRules read(Reader& reader)
+    {
+        protocol::commands::SetBlockRules value;
+        value.request_id = reader.read<u64>();
+        value.rules = reader.read<String>();
+        reader.require(has_no_nul(value.rules));
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::SetBlockingForSite> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<String>::min_size + Wire<bool>::min_size;
+    static void write(Writer& writer, protocol::commands::SetBlockingForSite const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.site);
+        writer.write(value.enabled);
+    }
+    static protocol::commands::SetBlockingForSite read(Reader& reader)
+    {
+        protocol::commands::SetBlockingForSite value;
+        value.request_id = reader.read<u64>();
+        value.site = reader.read<String>();
+        reader.require(is_nonempty(value.site));
+        reader.require(has_no_nul(value.site));
+        value.enabled = reader.read<bool>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::Fetch> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<String>::min_size + Wire<u32>::min_size;
+    static void write(Writer& writer, protocol::commands::Fetch const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.url);
+        writer.write(value.max_bytes);
+    }
+    static protocol::commands::Fetch read(Reader& reader)
+    {
+        protocol::commands::Fetch value;
+        value.request_id = reader.read<u64>();
+        value.url = reader.read<String>();
+        reader.require(is_nonempty(value.url));
+        reader.require(has_no_nul(value.url));
+        value.max_bytes = reader.read<u32>();
+        reader.require(value.max_bytes != 0);
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::FillLogin> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size + Wire<String>::min_size + Wire<String>::min_size + Wire<String>::min_size + Wire<String>::min_size;
+    static void write(Writer& writer, protocol::commands::FillLogin const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.view_id);
+        writer.write(value.document);
+        writer.write(value.origin);
+        writer.write(value.username);
+        writer.write(value.password);
+    }
+    static protocol::commands::FillLogin read(Reader& reader)
+    {
+        protocol::commands::FillLogin value;
+        value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
+        value.document = reader.read<String>();
+        reader.require(is_nonempty(value.document));
+        reader.require(has_no_nul(value.document));
+        value.origin = reader.read<String>();
+        reader.require(is_nonempty(value.origin));
+        reader.require(has_no_nul(value.origin));
+        value.username = reader.read<String>();
+        value.password = reader.read<String>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::GetProcesses> {
+    static constexpr size_t min_size = Wire<u64>::min_size;
+    static void write(Writer& writer, protocol::commands::GetProcesses const& value)
+    {
+        writer.write(value.request_id);
+    }
+    static protocol::commands::GetProcesses read(Reader& reader)
+    {
+        protocol::commands::GetProcesses value;
+        value.request_id = reader.read<u64>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::EndProcess> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u32>::min_size;
+    static void write(Writer& writer, protocol::commands::EndProcess const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.pid);
+    }
+    static protocol::commands::EndProcess read(Reader& reader)
+    {
+        protocol::commands::EndProcess value;
+        value.request_id = reader.read<u64>();
+        value.pid = reader.read<u32>();
+        reader.require(value.pid != 0);
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::commands::SetDevTools> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<bool>::min_size;
+    static void write(Writer& writer, protocol::commands::SetDevTools const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.enabled);
+    }
+    static protocol::commands::SetDevTools read(Reader& reader)
+    {
+        protocol::commands::SetDevTools value;
+        value.request_id = reader.read<u64>();
+        value.enabled = reader.read<bool>();
+        return value;
+    }
+};
+
+template<>
 struct Wire<protocol::events::Reply> {
     static constexpr size_t min_size = Wire<u64>::min_size + Wire<Optional<u64>>::min_size + Wire<String>::min_size + Wire<Variant<protocol::EngineReply, protocol::EngineError>>::min_size;
     static void write(Writer& writer, protocol::events::Reply const& value)
@@ -2302,6 +3443,439 @@ struct Wire<protocol::events::ExtensionWindowRequest> {
 };
 
 template<>
+struct Wire<protocol::events::FaviconChanged> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<Vector<u8>>::min_size;
+    static void write(Writer& writer, protocol::events::FaviconChanged const& value)
+    {
+        writer.write(value.view_id);
+        writer.write(value.png);
+    }
+    static protocol::events::FaviconChanged read(Reader& reader)
+    {
+        protocol::events::FaviconChanged value;
+        value.view_id = reader.read<u64>();
+        value.png = reader.read<Vector<u8>>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::IndicatorsChanged> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<protocol::Indicators>::min_size;
+    static void write(Writer& writer, protocol::events::IndicatorsChanged const& value)
+    {
+        writer.write(value.view_id);
+        writer.write(value.indicators);
+    }
+    static protocol::events::IndicatorsChanged read(Reader& reader)
+    {
+        protocol::events::IndicatorsChanged value;
+        value.view_id = reader.read<u64>();
+        value.indicators = reader.read<protocol::Indicators>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::MediaChanged> : WrapperWire<protocol::events::MediaChanged, protocol::MediaInfo> { };
+
+template<>
+struct Wire<protocol::events::LinkHovered> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<Optional<String>>::min_size;
+    static void write(Writer& writer, protocol::events::LinkHovered const& value)
+    {
+        writer.write(value.view_id);
+        writer.write(value.url);
+    }
+    static protocol::events::LinkHovered read(Reader& reader)
+    {
+        protocol::events::LinkHovered value;
+        value.view_id = reader.read<u64>();
+        value.url = reader.read<Optional<String>>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::TooltipChanged> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<Optional<String>>::min_size;
+    static void write(Writer& writer, protocol::events::TooltipChanged const& value)
+    {
+        writer.write(value.view_id);
+        writer.write(value.text);
+    }
+    static protocol::events::TooltipChanged read(Reader& reader)
+    {
+        protocol::events::TooltipChanged value;
+        value.view_id = reader.read<u64>();
+        value.text = reader.read<Optional<String>>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::ThemeColorChanged> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<Optional<u32>>::min_size;
+    static void write(Writer& writer, protocol::events::ThemeColorChanged const& value)
+    {
+        writer.write(value.view_id);
+        writer.write(value.color);
+    }
+    static protocol::events::ThemeColorChanged read(Reader& reader)
+    {
+        protocol::events::ThemeColorChanged value;
+        value.view_id = reader.read<u64>();
+        value.color = reader.read<Optional<u32>>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::FullscreenChanged> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<bool>::min_size;
+    static void write(Writer& writer, protocol::events::FullscreenChanged const& value)
+    {
+        writer.write(value.view_id);
+        writer.write(value.fullscreen);
+    }
+    static protocol::events::FullscreenChanged read(Reader& reader)
+    {
+        protocol::events::FullscreenChanged value;
+        value.view_id = reader.read<u64>();
+        value.fullscreen = reader.read<bool>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::SelectRequested> : WrapperWire<protocol::events::SelectRequested, protocol::SelectRequest> { };
+
+template<>
+struct Wire<protocol::events::ColorRequested> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u32>::min_size;
+    static void write(Writer& writer, protocol::events::ColorRequested const& value)
+    {
+        writer.write(value.view_id);
+        writer.write(value.color);
+    }
+    static protocol::events::ColorRequested read(Reader& reader)
+    {
+        protocol::events::ColorRequested value;
+        value.view_id = reader.read<u64>();
+        value.color = reader.read<u32>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::DateRequested> : WrapperWire<protocol::events::DateRequested, protocol::DateRequest> { };
+
+template<>
+struct Wire<protocol::events::PickerClosed> {
+    static constexpr size_t min_size = Wire<u64>::min_size;
+    static void write(Writer& writer, protocol::events::PickerClosed const& value)
+    {
+        writer.write(value.view_id);
+    }
+    static protocol::events::PickerClosed read(Reader& reader)
+    {
+        protocol::events::PickerClosed value;
+        value.view_id = reader.read<u64>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::NotificationShown> : WrapperWire<protocol::events::NotificationShown, protocol::PageNotification> { };
+
+template<>
+struct Wire<protocol::events::NotificationClosed> {
+    static constexpr size_t min_size = Wire<u64>::min_size;
+    static void write(Writer& writer, protocol::events::NotificationClosed const& value)
+    {
+        writer.write(value.notification_id);
+    }
+    static protocol::events::NotificationClosed read(Reader& reader)
+    {
+        protocol::events::NotificationClosed value;
+        value.notification_id = reader.read<u64>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::ExternalLinkRequested> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<String>::min_size;
+    static void write(Writer& writer, protocol::events::ExternalLinkRequested const& value)
+    {
+        writer.write(value.view_id);
+        writer.write(value.url);
+    }
+    static protocol::events::ExternalLinkRequested read(Reader& reader)
+    {
+        protocol::events::ExternalLinkRequested value;
+        value.view_id = reader.read<u64>();
+        value.url = reader.read<String>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::LoginFieldFocused> : WrapperWire<protocol::events::LoginFieldFocused, protocol::LoginField> { };
+
+template<>
+struct Wire<protocol::events::LoginFieldBlurred> {
+    static constexpr size_t min_size = Wire<u64>::min_size;
+    static void write(Writer& writer, protocol::events::LoginFieldBlurred const& value)
+    {
+        writer.write(value.view_id);
+    }
+    static protocol::events::LoginFieldBlurred read(Reader& reader)
+    {
+        protocol::events::LoginFieldBlurred value;
+        value.view_id = reader.read<u64>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::LoginSubmitted> : WrapperWire<protocol::events::LoginSubmitted, protocol::SubmittedLogin> { };
+
+template<>
+struct Wire<protocol::events::PageBlockedChanged> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size + Wire<Vector<protocol::BlockedHost>>::min_size;
+    static void write(Writer& writer, protocol::events::PageBlockedChanged const& value)
+    {
+        writer.write(value.view_id);
+        writer.write(value.total);
+        writer.write(value.hosts);
+    }
+    static protocol::events::PageBlockedChanged read(Reader& reader)
+    {
+        protocol::events::PageBlockedChanged value;
+        value.view_id = reader.read<u64>();
+        value.total = reader.read<u64>();
+        value.hosts = reader.read<Vector<protocol::BlockedHost>>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::RequestsBlocked> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<bool>::min_size;
+    static void write(Writer& writer, protocol::events::RequestsBlocked const& value)
+    {
+        writer.write(value.count);
+        writer.write(value.private_);
+    }
+    static protocol::events::RequestsBlocked read(Reader& reader)
+    {
+        protocol::events::RequestsBlocked value;
+        value.count = reader.read<u64>();
+        value.private_ = reader.read<bool>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::ScreenshotReady> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size + Wire<u32>::min_size + Wire<u32>::min_size + Wire<Vector<u8>>::min_size;
+    static void write(Writer& writer, protocol::events::ScreenshotReady const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.view_id);
+        writer.write(value.width);
+        writer.write(value.height);
+        writer.write(value.png);
+    }
+    static protocol::events::ScreenshotReady read(Reader& reader)
+    {
+        protocol::events::ScreenshotReady value;
+        value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
+        value.width = reader.read<u32>();
+        value.height = reader.read<u32>();
+        value.png = reader.read<Vector<u8>>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::PageSource> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size + Wire<String>::min_size + Wire<String>::min_size;
+    static void write(Writer& writer, protocol::events::PageSource const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.view_id);
+        writer.write(value.url);
+        writer.write(value.source);
+    }
+    static protocol::events::PageSource read(Reader& reader)
+    {
+        protocol::events::PageSource value;
+        value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
+        value.url = reader.read<String>();
+        value.source = reader.read<String>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::ScriptResult> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size + Wire<Optional<String>>::min_size + Wire<String>::min_size;
+    static void write(Writer& writer, protocol::events::ScriptResult const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.view_id);
+        writer.write(value.json);
+        writer.write(value.error);
+    }
+    static protocol::events::ScriptResult read(Reader& reader)
+    {
+        protocol::events::ScriptResult value;
+        value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
+        value.json = reader.read<Optional<String>>();
+        value.error = reader.read<String>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::ViewHistory> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size + Wire<Vector<protocol::HistoryStep>>::min_size + Wire<u32>::min_size;
+    static void write(Writer& writer, protocol::events::ViewHistory const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.view_id);
+        writer.write(value.entries);
+        writer.write(value.position);
+    }
+    static protocol::events::ViewHistory read(Reader& reader)
+    {
+        protocol::events::ViewHistory value;
+        value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
+        value.entries = reader.read<Vector<protocol::HistoryStep>>();
+        value.position = reader.read<u32>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::ViewSnapshot> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size + Wire<Vector<u8>>::min_size;
+    static void write(Writer& writer, protocol::events::ViewSnapshot const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.view_id);
+        writer.write(value.state);
+    }
+    static protocol::events::ViewSnapshot read(Reader& reader)
+    {
+        protocol::events::ViewSnapshot value;
+        value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
+        value.state = reader.read<Vector<u8>>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::SiteInfoResult> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size + Wire<protocol::SiteInfo>::min_size;
+    static void write(Writer& writer, protocol::events::SiteInfoResult const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.view_id);
+        writer.write(value.info);
+    }
+    static protocol::events::SiteInfoResult read(Reader& reader)
+    {
+        protocol::events::SiteInfoResult value;
+        value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
+        value.info = reader.read<protocol::SiteInfo>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::SiteDataResult> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<Vector<protocol::SiteData>>::min_size;
+    static void write(Writer& writer, protocol::events::SiteDataResult const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.sites);
+    }
+    static protocol::events::SiteDataResult read(Reader& reader)
+    {
+        protocol::events::SiteDataResult value;
+        value.request_id = reader.read<u64>();
+        value.sites = reader.read<Vector<protocol::SiteData>>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::Fetched> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u32>::min_size + Wire<Vector<u8>>::min_size + Wire<String>::min_size;
+    static void write(Writer& writer, protocol::events::Fetched const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.status);
+        writer.write(value.bytes);
+        writer.write(value.error);
+    }
+    static protocol::events::Fetched read(Reader& reader)
+    {
+        protocol::events::Fetched value;
+        value.request_id = reader.read<u64>();
+        value.status = reader.read<u32>();
+        value.bytes = reader.read<Vector<u8>>();
+        value.error = reader.read<String>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::Processes> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<Vector<protocol::ProcessInfo>>::min_size;
+    static void write(Writer& writer, protocol::events::Processes const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.processes);
+    }
+    static protocol::events::Processes read(Reader& reader)
+    {
+        protocol::events::Processes value;
+        value.request_id = reader.read<u64>();
+        value.processes = reader.read<Vector<protocol::ProcessInfo>>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::DevTools> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<bool>::min_size + Wire<u32>::min_size;
+    static void write(Writer& writer, protocol::events::DevTools const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.enabled);
+        writer.write(value.port);
+    }
+    static protocol::events::DevTools read(Reader& reader)
+    {
+        protocol::events::DevTools value;
+        value.request_id = reader.read<u64>();
+        value.enabled = reader.read<bool>();
+        value.port = reader.read<u32>();
+        return value;
+    }
+};
+
+template<>
 struct Wire<protocol::events::ShutdownRequested> : EmptyWire<protocol::events::ShutdownRequested> { };
 
 }
@@ -2685,6 +4259,204 @@ void encode(Vector<u8>& out, commands::ExtensionWindowRequestDone const& message
 }
 
 template<>
+void encode(Vector<u8>& out, commands::HardReload const& message)
+{
+    wire::encode_message(out, 61, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::SetZoom const& message)
+{
+    wire::encode_message(out, 62, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::SetMuted const& message)
+{
+    wire::encode_message(out, 63, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::SetVolume const& message)
+{
+    wire::encode_message(out, 64, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::MediaCommand const& message)
+{
+    wire::encode_message(out, 65, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::ExitFullscreen const& message)
+{
+    wire::encode_message(out, 66, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::Screenshot const& message)
+{
+    wire::encode_message(out, 67, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::PrintToPdf const& message)
+{
+    wire::encode_message(out, 68, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::GetPageSource const& message)
+{
+    wire::encode_message(out, 69, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::RunScript const& message)
+{
+    wire::encode_message(out, 70, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::GetViewHistory const& message)
+{
+    wire::encode_message(out, 71, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::SnapshotView const& message)
+{
+    wire::encode_message(out, 72, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::AnswerSelect const& message)
+{
+    wire::encode_message(out, 73, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::AnswerColor const& message)
+{
+    wire::encode_message(out, 74, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::AnswerDate const& message)
+{
+    wire::encode_message(out, 75, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::ClickNotification const& message)
+{
+    wire::encode_message(out, 76, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::CloseNotification const& message)
+{
+    wire::encode_message(out, 77, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::SetPreferences const& message)
+{
+    wire::encode_message(out, 78, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::SetProxy const& message)
+{
+    wire::encode_message(out, 79, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::GetSiteInfo const& message)
+{
+    wire::encode_message(out, 80, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::SetSitePermission const& message)
+{
+    wire::encode_message(out, 81, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::ListSiteData const& message)
+{
+    wire::encode_message(out, 82, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::ClearSite const& message)
+{
+    wire::encode_message(out, 83, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::ClearData const& message)
+{
+    wire::encode_message(out, 84, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::SetBlockList const& message)
+{
+    wire::encode_message(out, 85, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::RemoveBlockList const& message)
+{
+    wire::encode_message(out, 86, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::SetBlockRules const& message)
+{
+    wire::encode_message(out, 87, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::SetBlockingForSite const& message)
+{
+    wire::encode_message(out, 88, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::Fetch const& message)
+{
+    wire::encode_message(out, 89, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::FillLogin const& message)
+{
+    wire::encode_message(out, 90, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::GetProcesses const& message)
+{
+    wire::encode_message(out, 91, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::EndProcess const& message)
+{
+    wire::encode_message(out, 92, message);
+}
+
+template<>
+void encode(Vector<u8>& out, commands::SetDevTools const& message)
+{
+    wire::encode_message(out, 93, message);
+}
+
+template<>
 void encode(Vector<u8>& out, events::Reply const& message)
 {
     wire::encode_message(out, 0, message);
@@ -2901,9 +4673,183 @@ void encode(Vector<u8>& out, events::ExtensionWindowRequest const& message)
 }
 
 template<>
-void encode(Vector<u8>& out, events::ShutdownRequested const& message)
+void encode(Vector<u8>& out, events::FaviconChanged const& message)
 {
     wire::encode_message(out, 36, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::IndicatorsChanged const& message)
+{
+    wire::encode_message(out, 37, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::MediaChanged const& message)
+{
+    wire::encode_message(out, 38, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::LinkHovered const& message)
+{
+    wire::encode_message(out, 39, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::TooltipChanged const& message)
+{
+    wire::encode_message(out, 40, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::ThemeColorChanged const& message)
+{
+    wire::encode_message(out, 41, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::FullscreenChanged const& message)
+{
+    wire::encode_message(out, 42, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::SelectRequested const& message)
+{
+    wire::encode_message(out, 43, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::ColorRequested const& message)
+{
+    wire::encode_message(out, 44, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::DateRequested const& message)
+{
+    wire::encode_message(out, 45, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::PickerClosed const& message)
+{
+    wire::encode_message(out, 46, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::NotificationShown const& message)
+{
+    wire::encode_message(out, 47, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::NotificationClosed const& message)
+{
+    wire::encode_message(out, 48, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::ExternalLinkRequested const& message)
+{
+    wire::encode_message(out, 49, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::LoginFieldFocused const& message)
+{
+    wire::encode_message(out, 50, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::LoginFieldBlurred const& message)
+{
+    wire::encode_message(out, 51, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::LoginSubmitted const& message)
+{
+    wire::encode_message(out, 52, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::PageBlockedChanged const& message)
+{
+    wire::encode_message(out, 53, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::RequestsBlocked const& message)
+{
+    wire::encode_message(out, 54, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::ScreenshotReady const& message)
+{
+    wire::encode_message(out, 55, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::PageSource const& message)
+{
+    wire::encode_message(out, 56, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::ScriptResult const& message)
+{
+    wire::encode_message(out, 57, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::ViewHistory const& message)
+{
+    wire::encode_message(out, 58, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::ViewSnapshot const& message)
+{
+    wire::encode_message(out, 59, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::SiteInfoResult const& message)
+{
+    wire::encode_message(out, 60, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::SiteDataResult const& message)
+{
+    wire::encode_message(out, 61, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::Fetched const& message)
+{
+    wire::encode_message(out, 62, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::Processes const& message)
+{
+    wire::encode_message(out, 63, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::DevTools const& message)
+{
+    wire::encode_message(out, 64, message);
+}
+
+template<>
+void encode(Vector<u8>& out, events::ShutdownRequested const& message)
+{
+    wire::encode_message(out, 65, message);
 }
 
 }

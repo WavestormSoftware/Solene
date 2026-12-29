@@ -38,6 +38,8 @@
 //! for it; stopping or starting a new navigation drops the old load's queued
 //! events for that view.
 
+mod features;
+
 use crate::{
     AutocompleteEntry, AutocompleteSource, CpuFrame, DownloadChange, DownloadEntry, DownloadStatus,
     Engine, EngineCapabilities, EngineCommand, EngineError, EngineEvent, EngineReply, FrameData,
@@ -128,6 +130,7 @@ struct MockView {
     history: Vec<String>,
     history_index: usize,
     zoom: f64,
+    muted: bool,
     find_query: String,
     find_match: u32,
     find_total: u32,
@@ -559,6 +562,7 @@ fn dispatch(state: &mut MockState, command: EngineCommand) {
                 history: vec![url.clone()],
                 history_index: 0,
                 zoom: 1.0,
+                muted: false,
                 find_query: String::new(),
                 find_match: 0,
                 find_total: 0,
@@ -826,6 +830,7 @@ fn dispatch(state: &mut MockState, command: EngineCommand) {
                     can_resume: false,
                     can_retry: false,
                     waiting_to_retry: false,
+                    bytes_per_second: 0,
                     error: None,
                 };
                 state.downloads.push(entry.clone());
@@ -1032,6 +1037,7 @@ fn dispatch(state: &mut MockState, command: EngineCommand) {
                 },
             );
         }
+        other => features::run(state, other),
     }
 }
 
@@ -1267,6 +1273,7 @@ mod tests {
                 viewport: VIEWPORT,
                 private: false,
                 opener: None,
+                state: None,
             },
         }
     }
@@ -1401,6 +1408,7 @@ mod tests {
                     viewport: VIEWPORT,
                     private: true,
                     opener: None,
+                    state: None,
                 },
             })
             .unwrap();
@@ -1885,6 +1893,7 @@ mod tests {
                     viewport: ViewportSize::new(320, 240, 1.0),
                     private: false,
                     opener: None,
+                    state: None,
                 },
             })
             .unwrap();

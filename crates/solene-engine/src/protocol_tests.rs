@@ -49,6 +49,7 @@ fn samples() -> Vec<EngineCommand> {
                 viewport: ViewportSize::new(800, 600, 1.5),
                 private: true,
                 opener: Some(VIEW),
+                state: None,
             },
         },
         EngineCommand::TextInput {

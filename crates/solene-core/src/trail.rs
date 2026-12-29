@@ -5,7 +5,9 @@
 //! the engine entries `first..=last`. Opening Settings leaves the web view
 //! alive, so going back shows the page exactly as it was.
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum Stop {
     Web {
         /// Unknown until the engine reports where the navigation landed.
@@ -34,7 +36,7 @@ pub enum Step {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Trail {
     stops: Vec<Stop>,
     at: usize,
@@ -71,6 +73,20 @@ impl Trail {
             length: 0,
             stepping: false,
         }
+    }
+
+    /// A page that comes back from a snapshot, with its earlier entries.
+    pub fn restored(url: impl Into<String>, title: impl Into<String>) -> Self {
+        let mut trail = Self::web(url, title);
+        if let Stop::Web { first, .. } = &mut trail.stops[0] {
+            *first = Some(0);
+        }
+        trail
+    }
+
+    /// Whether a trail read from disk can be used.
+    pub fn is_valid(&self) -> bool {
+        self.at < self.stops.len()
     }
 
     pub fn shows_web(&self) -> bool {
@@ -124,7 +140,7 @@ impl Trail {
 
     /// Remember what the web view shows, also while it is out of sight.
     pub fn set_page(&mut self, new_url: &str, new_title: &str) {
-        let at = self.web_stop();
+        let at = self.view_stop();
         if let Some(Stop::Web { url, title, .. }) = at.map(|at| &mut self.stops[at]) {
             if !new_url.is_empty() {
                 *url = new_url.to_string();
@@ -135,11 +151,29 @@ impl Trail {
         }
     }
 
-    /// The stop the web view is at: this one, or the nearest before it.
-    fn web_stop(&self) -> Option<usize> {
-        (0..=self.at)
-            .rev()
-            .find(|at| matches!(self.stops[*at], Stop::Web { .. }))
+    /// The address and title of the page in the web view.
+    pub fn page(&self) -> Option<(&str, &str)> {
+        match &self.stops[self.view_stop()?] {
+            Stop::Web { url, title, .. } => Some((url, title)),
+            Stop::Internal { .. } => None,
+        }
+    }
+
+    /// The stop the web view is at. That is this one when it is a page, else
+    /// the one that holds the engine's position.
+    fn view_stop(&self) -> Option<usize> {
+        if self.shows_web() {
+            return Some(self.at);
+        }
+        let holds = |stop: &Stop| {
+            matches!(stop, Stop::Web { first: Some(first), last, .. }
+                if *first <= self.position && last.is_none_or(|last| self.position <= last))
+        };
+        self.stops.iter().rposition(holds).or_else(|| {
+            (0..self.at)
+                .rev()
+                .find(|at| matches!(self.stops[*at], Stop::Web { .. }))
+        })
     }
 
     /// The engine reports where it is in its own list.
@@ -149,6 +183,18 @@ impl Trail {
         self.position = position;
         self.length = length.max(position + 1);
         let at = self.at;
+        if !self.shows_web() {
+            // The page moved on while one of ours was in front of it.
+            if position != before {
+                self.position = before;
+                let stop = self.view_stop();
+                self.position = position;
+                if let Some(Stop::Web { last, .. }) = stop.map(|at| &mut self.stops[at]) {
+                    *last = Some(position);
+                }
+            }
+            return;
+        }
         let Stop::Web { first, last, .. } = &mut self.stops[at] else {
             return;
         };
@@ -339,6 +385,18 @@ mod tests {
         t.moved(1, 2);
         t.moved(0, 2);
         assert_eq!(url(t.forward()).0, "solene://history");
+    }
+
+    #[test]
+    fn a_hidden_page_that_moves_is_still_where_back_leads() {
+        let mut t = start();
+        t.open_web("a", "A");
+        t.moved(0, 1);
+        t.open_internal("solene://settings", "Settings");
+        t.moved(1, 2);
+        t.set_page("a2", "A2");
+        assert_eq!(url(t.back()), ("a2".into(), 0));
+        assert_eq!(url(t.back()).1, -1);
     }
 
     #[test]

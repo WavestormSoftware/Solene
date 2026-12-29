@@ -21,7 +21,7 @@ pub use ids::{
 };
 pub use settings::{Kind, SETTINGS, Section, Setting, Value, setting};
 pub use settings_edit::update_config_text;
-pub use state::{BrowserState, LoadState, NavigationState, TabState, WindowSet, WindowState};
+pub use state::{BrowserState, LoadState, NavigationState, TabState};
 pub use storage::{
     Bookmark, BookmarkStore, SessionStore, SessionTab, SessionWindow, attr_value, decode_entities,
     default_data_dir, parse_bookmark_html, write_atomic,
