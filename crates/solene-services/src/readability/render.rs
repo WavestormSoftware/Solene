@@ -88,7 +88,7 @@ pub fn render_reader_html(article: &Article, style: ReaderStyle) -> String {
     ]
     .into_iter()
     .flatten()
-    .map(|detail| format!("<span>{detail}</span>"))
+    .map(|detail| format!("<bdi>{detail}</bdi>"))
     .collect();
     format!(
         "<!DOCTYPE html>\n\
@@ -163,9 +163,9 @@ mod tests {
         assert!(!page.contains("<script") && !page.contains("url("));
         assert!(page.contains("default-src 'none'"));
         assert!(page.contains("<h1>Sun &amp; &lt;sea&gt;</h1>"));
-        assert!(page.contains(
-            "<span>A. Writer</span><span>29 December 2026</span><span>5 min read</span>"
-        ));
+        assert!(
+            page.contains("<bdi>A. Writer</bdi><bdi>29 December 2026</bdi><bdi>5 min read</bdi>")
+        );
         assert!(page.contains("href=\"https://www.example.com/a?b=1&amp;c=2\" rel=\"noreferrer noopener\">example.com</a>"));
         assert!(page.contains("<html lang=\"en\" dir=\"ltr\" class=\"light serif\">"));
     }

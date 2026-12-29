@@ -16,7 +16,7 @@ h1 { margin: 0; font-size: 2.05em; font-weight: 650; line-height: 1.16; letter-s
 .site a { color: var(--link); text-decoration: none; }
 .site a:hover { text-decoration: underline; }
 .details { margin: 1.3em 0 0; font-size: 0.72em; color: var(--soft); }
-.details span + span::before { content: "·"; margin: 0 0.55em; }
+.details bdi + bdi::before { content: "·"; margin: 0 0.55em; }
 
 article p, article ul, article ol, article dl { margin: 0 0 1.15em; }
 article h2, article h3, article h4, article h5, article h6 { margin: 1.9em 0 0.55em; line-height: 1.26; font-weight: 650; hyphens: manual; text-wrap: balance; }

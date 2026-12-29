@@ -11,7 +11,7 @@
   const DROPPED = words("SCRIPT STYLE NOSCRIPT TEMPLATE LINK META HEAD TITLE BUTTON INPUT SELECT TEXTAREA IFRAME OBJECT EMBED CANVAS SVG svg AUDIO VIDEO MAP PROGRESS METER DATALIST PORTAL");
   const SUSPECT = words("NAV ASIDE FOOTER FORM DIALOG MENU");
   const SUSPECT_ROLES = words("navigation complementary banner contentinfo dialog alertdialog search menu menubar toolbar tablist");
-  const SUSPECT_NAMES = /(^|[\s_-])(ads?|advert\w*|banner|breadcrumbs?|byline|comments?|cookies?|consent|disqus|footer|footnav|gdpr|masthead|menu|modal|nav|navbar|navigation|newsletter|outbrain|overlay|pagination|pager|popup|promo\w*|recirc\w*|recommend\w*|related|share|sharing|sidebar|signup|skip|social|sponsor\w*|subscribe|subscription|taboola|tags|toc|toolbar|widget|editsection)([\s_-]|$)/i;
+  const SUSPECT_NAMES = /(^|[\s_-])(ads?|advert\w*|banner|breadcrumbs?|byline|comments?|cookies?|consent|disqus|footer|footnav|gdpr|hatnote|infobox|masthead|menu|modal|nav|navbar|navbox|navigation|newsletter|noprint|outbrain|overlay|pagination|pager|popup|promo\w*|recirc\w*|recommend\w*|related|share|sharing|sidebar|signup|skip|social|sponsor\w*|subscribe|subscription|taboola|tags|toc|toolbar|widget|editsection)([\s_-]|$)/i;
   const CONTAINERS = words("BODY DIV SECTION ARTICLE MAIN CENTER FORM TABLE TBODY TR TD SPAN HEADER");
   const INLINE = words("A ABBR B BDI BDO BIG CITE CODE DATA DEL DFN EM FONT I IMG INS KBD LABEL MARK MATH math NOBR PICTURE Q RUBY RB RP RT S SAMP SMALL SPAN STRIKE STRONG SUB SUP TIME TT U VAR WBR BR");
   const RENAMED = { B: "strong", STRONG: "strong", I: "em", EM: "em", CITE: "cite", CODE: "code", TT: "code", SAMP: "samp", KBD: "kbd", VAR: "var", SUB: "sub", SUP: "sup", MARK: "mark", DEL: "del", S: "del", STRIKE: "del", INS: "ins", Q: "q", ABBR: "abbr", DFN: "dfn", RUBY: "ruby", RT: "rt", RP: "rp" };
@@ -121,7 +121,7 @@
       const last = parts[parts.length - 1];
       const isSite = siteName && last.toLowerCase() === siteName.toLowerCase();
       const rest = title.slice(0, title.length - last.length).replace(/\s*[|–—·»:-]\s*$/, "");
-      if (isSite || (!shared && rest.split(" ").length >= 3 && last.split(" ").length <= 4)) title = rest;
+      if (isSite || ((!shared || shared === full) && rest.split(" ").length >= 3 && last.split(" ").length <= 4)) title = rest;
     }
     return title || headings[0] || "";
   };
@@ -138,7 +138,9 @@
         }
       }
     }
-    return squeeze(text).replace(/^(written\s+)?by[:\s]+/i, "").slice(0, 200);
+    // `28 November 2024 · A. Writer` and the other way round.
+    const people = text.split(/\s+[·•|]\s+/).filter((part) => !/\b(19|20)\d\d\b|\bmin(utes)?\b/.test(part));
+    return squeeze(people.join(", ")).replace(/^(written\s+)?by[:\s]+/i, "").slice(0, 200);
   };
   const findDate = () => {
     const time = all("time").map((t) => attribute(t, "datetime")).find((value) => /^\d{4}-\d\d/.test(value));
