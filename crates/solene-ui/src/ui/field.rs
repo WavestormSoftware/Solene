@@ -4,7 +4,7 @@ use rune::{El, KeyEvent, TextEdit, Tx, row, text_input};
 
 use super::*;
 use crate::icons;
-use crate::shell::{edit, on, on_key};
+use crate::shell::{edit, on, on_field_key};
 use crate::state::State;
 
 pub(crate) struct Field<'a> {
@@ -67,7 +67,7 @@ impl<'a> Field<'a> {
             .label(self.name.to_string())
             .on_edit(edit(slot))
             .on_input_change(on(changed))
-            .on_input_key(on_key(key))
+            .on_input_key(on_field_key(key))
             .placeholder(label(t, self.hint), t.address_placeholder)
             .single_line()
             .color(t.text)
@@ -86,13 +86,16 @@ impl<'a> Field<'a> {
             .child(input)
             .children(trail);
         let base = rounded(t, base, t.radius_button);
-        match self.error {
-            Some(error) => rune::col()
-                .gap(6.0)
-                .child(base.border(1.0, t.danger))
-                .child(words(t, error, size::SMALL, REGULAR, t.danger).wrap()),
+        // One shape with and without an error, so that the text keeps the
+        // keyboard when the error comes and goes.
+        let base = match self.error {
+            Some(_) => base.border(1.0, t.danger),
             None => base,
-        }
+        };
+        rune::col().w_full().gap(6.0).child(base).children(
+            self.error
+                .map(|error| words(t, error, size::SMALL, REGULAR, t.danger).wrap()),
+        )
     }
 }
 

@@ -58,6 +58,11 @@ impl Item {
         self.icon = Some(icon);
         self
     }
+    /// A key that isn't bound to a named action.
+    pub(crate) fn keys(mut self, keys: impl Into<String>) -> Self {
+        self.keys = Some(keys.into());
+        self
+    }
     pub(crate) fn note(mut self, note: impl Into<String>) -> Self {
         self.note = Some(note.into());
         self

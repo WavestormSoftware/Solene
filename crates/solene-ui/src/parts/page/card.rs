@@ -79,7 +79,8 @@ fn pages(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, scale: f32, window: (f3
         .grow(1.0)
         .min_w(0.0)
         .h_full()
-        .focusable(true)
+        // The start page has its own field for the keyboard.
+        .focusable(!s.shows_start_page())
         .no_focus_ring()
         .on_layout_tx(on1(move |s: &mut State, rect: [f32; 4], tx: &mut Tx| {
             s.pages_measured(rect, scale, window, tx);
@@ -262,7 +263,7 @@ fn content(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, tab: &TabState) -> El
         _ => {}
     }
     match &tab.navigation.load {
-        LoadState::NewTab => new_tab(t),
+        LoadState::NewTab => crate::parts::start::view(s, t, cx),
         LoadState::Loading { .. } | LoadState::Loaded => blank(tab),
         LoadState::Failed { message } => problems::failed(s, t, tab, message),
         LoadState::Crashed { message } => problems::crashed(s, t, tab, message),
@@ -278,15 +279,6 @@ fn blank(tab: &TabState) -> El {
     } else {
         page
     }
-}
-
-/// Until the start page draws itself.
-fn new_tab(t: &ThemeTokens) -> El {
-    col().key("new-tab-page").w_full().h_full().center().child(
-        rune::icon(&crate::icons::SOLENE_LOGO, 96.0)
-            .role("img")
-            .label(if t.uppercase_mono { "SOLENE" } else { "Solene" }),
-    )
 }
 
 fn grid(t: &ThemeTokens, (width, height): (f32, f32)) -> El {

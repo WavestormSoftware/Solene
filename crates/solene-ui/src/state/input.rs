@@ -463,7 +463,10 @@ impl State {
     }
 
     pub(crate) fn on_page_key_down(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.stop_autoscroll() || self.fullscreen_key(ev, tx) {
+        if crate::parts::tabs::switch_key(self, ev, tx)
+            || self.stop_autoscroll()
+            || self.fullscreen_key(ev, tx)
+        {
             return true;
         }
         if let Some(action) = action_for_key(self, ev) {

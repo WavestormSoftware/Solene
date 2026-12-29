@@ -125,15 +125,6 @@ impl MenuKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PageKind {
-    NewTab,
-    Loading,
-    Loaded,
-    Failed,
-    Crashed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PendingKind {
     CreateView,
     Navigate,
@@ -547,14 +538,10 @@ impl State {
         self.sync_extension_aux_focus();
     }
 
-    pub(crate) fn page_kind(&self) -> PageKind {
-        match self.browser.active_tab().map(|tab| &tab.navigation.load) {
-            Some(LoadState::Loading { .. }) => PageKind::Loading,
-            Some(LoadState::Loaded) => PageKind::Loaded,
-            Some(LoadState::Failed { .. }) => PageKind::Failed,
-            Some(LoadState::Crashed { .. }) => PageKind::Crashed,
-            _ => PageKind::NewTab,
-        }
+    /// The start page is in front, with its own search field.
+    pub(crate) fn shows_start_page(&self) -> bool {
+        let tab = self.browser.active_tab();
+        tab.is_none_or(|tab| tab.navigation.load == LoadState::NewTab)
     }
 
     pub(crate) fn history(&self) -> (bool, bool) {

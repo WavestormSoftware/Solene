@@ -164,6 +164,11 @@ impl State {
         }
     }
 
+    /// Draws the window again when work on another thread is done.
+    pub(crate) fn waker(&self) -> Option<Waker> {
+        self.render_waker.clone()
+    }
+
     pub(crate) fn surface_for_view(&mut self, view_id: ViewId) -> &NativeSurface {
         let surface = self.surfaces.entry(view_id).or_default();
         if let Some(waker) = &self.render_waker {
