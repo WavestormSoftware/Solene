@@ -33,14 +33,15 @@ use crate::shell::Shell;
 use crate::state::{SceneEntry, State};
 use crate::theme::ThemeTokens;
 
-#[allow(unused)]
 pub(crate) use blocking::{
-    Status, blocking_for_site, lists_with, my_rules, scripts_for_site, set_blocking_for_site,
-    set_my_rules, set_scripts_for_site, status, update_now,
+    blocking_for_site, scripts_for_site, set_blocking_for_site, set_my_rules, set_scripts_for_site,
+    status, update_now,
 };
 #[allow(unused)]
 pub(crate) use clear::{Forget, clear_data, on_exit};
 pub(crate) use https::{before_load, continue_to_site, is_held, retry, typed, typed_address};
+#[cfg(test)]
+pub(crate) use jobs::finish as finish_jobs;
 pub(crate) use preferences::default_zoom;
 #[allow(unused)]
 pub(crate) use proxy::{proxy_password, set_proxy_password};

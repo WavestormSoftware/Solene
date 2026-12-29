@@ -57,7 +57,7 @@ impl State {
 }
 
 /// Hand over the answers that are there.
-pub(super) fn finish(s: &mut State) -> bool {
+pub(crate) fn finish(s: &mut State) -> bool {
     let mut done = Vec::new();
     s.parts.privacy.jobs.0.retain_mut(|look| match look() {
         Look::Waiting => true,

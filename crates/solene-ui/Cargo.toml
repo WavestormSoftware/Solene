@@ -17,3 +17,5 @@ solene-store = { path = "../solene-store" }
 solene-engine = { path = "../solene-engine", default-features = false }
 # Passwords go to the desktop keyring. Only `src/keyring.rs` uses it.
 secret-service = { version = "6", default-features = false, features = ["rt-default", "crypto-rust"] }
+# Notifications of pages, `parts/site/notify.rs`. The keyring brings it along anyway.
+zbus = { version = "6", default-features = false, features = ["default-rt"] }

@@ -1710,6 +1710,7 @@ dependencies = [
  "solene-engine",
  "solene-services",
  "solene-store",
+ "zbus",
 ]
 
 [[package]]

@@ -296,6 +296,8 @@ pub(crate) enum Ask {
         tabs: Vec<TabId>,
         window: String,
     },
+    /// Come to the front.
+    Raise,
 }
 
 /// What a new window starts with.
@@ -348,6 +350,7 @@ impl Shell {
                 let geometry = self.windows[self.focused].1.geometry;
                 tx.open_shared_window(crate::app::window_spec(key, geometry));
             }
+            Ask::Raise => tx.focus_window(self.windows[from].0.clone()),
             Ask::MoveTabs { tabs, window } => {
                 let from = self.windows[from].0.clone();
                 let moved = tabs

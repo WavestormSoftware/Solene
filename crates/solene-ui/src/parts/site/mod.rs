@@ -2,6 +2,7 @@
 
 mod facts;
 mod names;
+mod notify;
 mod panel;
 mod popups;
 #[cfg(test)]
@@ -26,6 +27,7 @@ use crate::theme::ThemeTokens;
 pub(crate) struct Ui {
     facts: HashMap<ViewId, facts::Facts>,
     popups: HashMap<TabId, Vec<popups::Blocked>>,
+    shown: notify::Shown,
     /// The panel shows the certificate.
     certificate: bool,
     /// The panel shows every permission, not only the ones in use.
@@ -75,6 +77,8 @@ pub(crate) fn event(s: &mut State, event: &EngineEvent) -> bool {
                 facts.asked.push(request.permission);
             }
         }
+        EngineEvent::NotificationShown(note) => notify::show(s, note),
+        EngineEvent::NotificationClosed { notification_id } => notify::close(s, *notification_id),
         EngineEvent::ViewClosed { view_id } => {
             s.parts.site.facts.remove(view_id);
         }

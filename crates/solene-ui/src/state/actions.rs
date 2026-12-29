@@ -188,7 +188,17 @@ pub(crate) fn on_app_key(state: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool 
         }
     }
     if let Some(action) = action_for_key(state, ev) {
-        return run_action(state, &action, Some(ev), tx);
+        // An open panel keeps the keyboard to itself, so a shortcut closes it
+        // first. The shortcut of the panel itself does no more than that.
+        let panel = state.popover.clone();
+        if panel.is_some() {
+            state.close_popover(tx);
+        }
+        let done = run_action(state, &action, Some(ev), tx);
+        if panel.is_some() && state.popover == panel {
+            state.close_popover(tx);
+        }
+        return done;
     }
     state.dispatch_extension_shortcut(ev, tx)
 }

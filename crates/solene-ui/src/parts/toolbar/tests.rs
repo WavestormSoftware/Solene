@@ -679,3 +679,14 @@ fn a_broken_settings_file_says_so_and_can_be_opened() {
     );
     assert!(bar.shows("config-banner-open"));
 }
+
+#[test]
+fn a_shortcut_closes_an_open_panel_and_acts() {
+    let mut bar = Bar::new(|_| {});
+    bar.click("site-controls");
+    assert!(bar.rt.state.popover.is_some());
+    bar.key(Key::Text("l".into()), CTRL);
+    assert!(bar.rt.state.popover.is_none());
+    bar.type_text("sun");
+    assert_eq!(bar.rt.state.address_edit.text, "sun");
+}
