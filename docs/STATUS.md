@@ -85,4 +85,3 @@ target/solene-bridge/bridge-features                engine commands on local pag
 - Inspector events skip the compositor. Test window dragging with real pointer input.
 - `solene_store::now()` is in milliseconds, `solene-services` and the engine use seconds.
 - Tests must never start other programs or use the desktop's bus, see `launch.rs`.
-- After an engine change, delete `target/solene-bridge`: it keeps the old headers.

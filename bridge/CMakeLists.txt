@@ -40,6 +40,8 @@ if (NOT TARGET Vulkan::Headers)
 endif()
 find_package(OpenSSL REQUIRED)
 
+# The cache would keep the headers of the previous engine after an update.
+unset(Lagom_DIR CACHE)
 find_package(Lagom CONFIG REQUIRED PATHS "${SOLENE_ENGINE_SDK}/share/Lagom" NO_DEFAULT_PATH)
 
 add_library(solene_bridge SHARED
