@@ -1,5 +1,5 @@
 diff --git a/Libraries/LibWeb/CMakeLists.txt b/Libraries/LibWeb/CMakeLists.txt
-index e536ba4c..b5e084ac 100644
+index e3e879dc..c8ce21d3 100644
 --- a/Libraries/LibWeb/CMakeLists.txt
 +++ b/Libraries/LibWeb/CMakeLists.txt
 @@ -263,6 +263,7 @@ set(SOURCES
@@ -11,7 +11,7 @@ index e536ba4c..b5e084ac 100644
      HTML/MediaStreamPlayback.cpp
      HTML/MediaTrackBase.cpp
 diff --git a/Libraries/LibWeb/DOM/Document.cpp b/Libraries/LibWeb/DOM/Document.cpp
-index 1751cc08..c90db2c4 100644
+index 13d9daa0..180a80c9 100644
 --- a/Libraries/LibWeb/DOM/Document.cpp
 +++ b/Libraries/LibWeb/DOM/Document.cpp
 @@ -150,6 +150,7 @@
@@ -22,7 +22,7 @@ index 1751cc08..c90db2c4 100644
  #include <LibWeb/HTML/MessageEvent.h>
  #include <LibWeb/HTML/MessagePort.h>
  #include <LibWeb/HTML/NavigableContainer.h>
-@@ -5677,6 +5678,7 @@ void Document::destroy()
+@@ -5684,6 +5685,7 @@ void Document::destroy()
      // AD-HOC: The WebExtension API of the document stops working when it goes away.
      WebExtensions::document_is_going_away(*this);
      WebExtensions::document_stopped_being_active(*this);
@@ -30,7 +30,7 @@ index 1751cc08..c90db2c4 100644
  
      page().active_media_session_tracker().document_became_inactive(*this);
      page().cancel_web_authentication_requests_of_document(id());
-@@ -6309,6 +6311,7 @@ void Document::did_stop_being_active_document_in_navigable()
+@@ -6316,6 +6318,7 @@ void Document::did_stop_being_active_document_in_navigable()
      stop_compositor_animation_timers();
      tear_down_layout_tree();
      WebExtensions::document_stopped_being_active(*this);
@@ -85,7 +85,7 @@ index b4c7d887..0a6941b6 100644
      // AD-HOC: Editing the value may change which validity pseudo-classes match.
      CSS::Invalidation::invalidate_style_after_validity_change(html_element);
 diff --git a/Libraries/LibWeb/HTML/HTMLInputElement.cpp b/Libraries/LibWeb/HTML/HTMLInputElement.cpp
-index edcead16..392c42a9 100644
+index 4edff730..edfe9282 100644
 --- a/Libraries/LibWeb/HTML/HTMLInputElement.cpp
 +++ b/Libraries/LibWeb/HTML/HTMLInputElement.cpp
 @@ -42,6 +42,7 @@
@@ -145,10 +145,10 @@ index edcead16..392c42a9 100644
      reveal_cursor_in_control_if_pending();
  
 diff --git a/Libraries/LibWeb/HTML/HTMLInputElement.h b/Libraries/LibWeb/HTML/HTMLInputElement.h
-index 2bf36cd9..ba21eba3 100644
+index 6b3c1ef0..59b2683b 100644
 --- a/Libraries/LibWeb/HTML/HTMLInputElement.h
 +++ b/Libraries/LibWeb/HTML/HTMLInputElement.h
-@@ -105,6 +105,8 @@ public:
+@@ -111,6 +111,8 @@ public:
      bool accepts_multiple_email_addresses() const { return type_state() == TypeAttributeState::Email && has_attribute(AttributeNames::multiple); }
      bool show_data_list_suggestions();
      void did_choose_data_list_suggestion(Utf16String const&);
@@ -158,7 +158,7 @@ index 2bf36cd9..ba21eba3 100644
      void did_pick_color(Optional<Color> picked_color, ColorPickerUpdateState state);
      void did_dismiss_color_picker(Optional<Utf16String> value_before_picker);
 diff --git a/Libraries/LibWeb/HTML/LocalNavigable.cpp b/Libraries/LibWeb/HTML/LocalNavigable.cpp
-index c5e1004a..5e9fb0d1 100644
+index d2ee8b69..650d7b35 100644
 --- a/Libraries/LibWeb/HTML/LocalNavigable.cpp
 +++ b/Libraries/LibWeb/HTML/LocalNavigable.cpp
 @@ -64,6 +64,7 @@
@@ -169,7 +169,7 @@ index c5e1004a..5e9fb0d1 100644
  #include <LibWeb/HTML/NavigableContainer.h>
  #include <LibWeb/HTML/Navigation.h>
  #include <LibWeb/HTML/NavigationObserver.h>
-@@ -2249,6 +2250,10 @@ void LocalNavigable::begin_navigation(PreparedNavigation navigation)
+@@ -2314,6 +2315,10 @@ void LocalNavigable::begin_navigation(PreparedNavigation navigation)
      };
      park_navigation_for_population(navigation_id, checked_if_unloading_is_canceled ? Optional<CrossProcessId> { active_document.id() } : OptionalNone {});
  
@@ -180,7 +180,7 @@ index c5e1004a..5e9fb0d1 100644
      active_browsing_context()->page().client().request_navigation_start(*this, url, navigation_id, move(start_request));
      return;
  }
-@@ -2881,6 +2886,9 @@ void perform_url_and_history_update_steps(DOM::Document& document, URL::URL new_
+@@ -2946,6 +2951,9 @@ void perform_url_and_history_update_steps(DOM::Document& document, URL::URL new_
  
      // 7. If historyHandling is "push", then:
      if (history_handling == HistoryHandlingBehavior::Push) {
@@ -766,7 +766,7 @@ index 00000000..9e3045fc
 +
 +}
 diff --git a/Libraries/LibWebView/CMakeLists.txt b/Libraries/LibWebView/CMakeLists.txt
-index 05a21790..4d93ce53 100644
+index cb744ff3..05a11820 100644
 --- a/Libraries/LibWebView/CMakeLists.txt
 +++ b/Libraries/LibWebView/CMakeLists.txt
 @@ -66,6 +66,7 @@ set(SOURCES
@@ -1342,7 +1342,7 @@ index 61f23ace..0de8fa83 100644
      static NowPlayingState now_playing_state_for(SourceState const&);
      void send_action(SourceState const&, Web::Bindings::MediaSessionAction, Optional<double> seek_offset, Optional<double> seek_time, Optional<bool> fast_seek);
 diff --git a/Libraries/LibWebView/ViewImplementation.cpp b/Libraries/LibWebView/ViewImplementation.cpp
-index e7ce5b39..98a6be61 100644
+index 5888bc3e..179c617c 100644
 --- a/Libraries/LibWebView/ViewImplementation.cpp
 +++ b/Libraries/LibWebView/ViewImplementation.cpp
 @@ -172,6 +172,7 @@ ViewImplementation::~ViewImplementation()
@@ -1353,7 +1353,7 @@ index e7ce5b39..98a6be61 100644
      Application::the().media_session_coordinator().remove_view(view_id());
      // The frontend may be torn down already, so clearing the ongoing navigation must not report a URL change to it, nor
      // cancelling the view's location requests or closing the view's page (which revokes its audio playback and capture)
-@@ -4841,7 +4842,10 @@ void ViewImplementation::prepare_page_for_navigable(WebContentPage& page)
+@@ -4878,7 +4879,10 @@ void ViewImplementation::prepare_page_for_navigable(WebContentPage& page)
          page.async_attach_debugger();
      // The page's sound plays while it hosts the tab's documents, unless the tab is muted.
      page.client().set_audio_playback_mute_state(page.id(), m_mute_state);
@@ -1364,7 +1364,7 @@ index e7ce5b39..98a6be61 100644
      if (Application::browser_options().webdriver_browser_endpoint.has_value())
          Application::the().push_webdriver_session_config(page);
      Application::the().apply_view_options({}, *this, page);
-@@ -4898,6 +4902,7 @@ void ViewImplementation::display_page_changed(RefPtr<WebContentPage> previous_pa
+@@ -4935,6 +4939,7 @@ void ViewImplementation::display_page_changed(RefPtr<WebContentPage> previous_pa
          Application::the().cancel_screenshot(*request_id);
      if (auto pending_screenshot = move(m_pending_screenshot))
          pending_screenshot->reject(Error::from_string_literal("The displayed page changed before taking the screenshot"));
@@ -1372,7 +1372,7 @@ index e7ce5b39..98a6be61 100644
      if (auto pending_info_request = move(m_pending_info_request))
          pending_info_request->reject(Error::from_string_literal("The displayed page changed before sending its info"));
  
-@@ -5710,6 +5715,7 @@ void ViewImplementation::handle_web_content_process_crash(WebContentCrashReason
+@@ -5747,6 +5752,7 @@ void ViewImplementation::handle_web_content_process_crash(WebContentCrashReason
              Application::the().cancel_screenshot(*request_id);
          if (auto pending_screenshot = move(m_pending_screenshot))
              pending_screenshot->reject(Error::from_string_literal("The tab closed before taking the screenshot"));
@@ -1381,7 +1381,7 @@ index e7ce5b39..98a6be61 100644
              pending_info_request->reject(Error::from_string_literal("The tab closed before sending its page info"));
          answer_pending_console_input_completions();
 diff --git a/Libraries/LibWebView/ViewImplementation.h b/Libraries/LibWebView/ViewImplementation.h
-index 001df362..e4bda1a3 100644
+index da8a4642..e5c17789 100644
 --- a/Libraries/LibWebView/ViewImplementation.h
 +++ b/Libraries/LibWebView/ViewImplementation.h
 @@ -85,6 +85,7 @@
@@ -1392,7 +1392,7 @@ index 001df362..e4bda1a3 100644
  #include <LibWebView/PageBackingStores.h>
  #include <LibWebView/PageCoverHold.h>
  #include <LibWebView/PasskeyPrompts.h>
-@@ -523,6 +524,7 @@ public:
+@@ -529,6 +530,7 @@ public:
  
      void get_source();
      bool can_view_source() const;
@@ -1400,7 +1400,7 @@ index 001df362..e4bda1a3 100644
      void did_start_showing_page_source();
  
      bool can_report_website_issue() const;
-@@ -601,6 +603,9 @@ public:
+@@ -607,6 +609,9 @@ public:
      void debug_request(ByteString const& request, ByteString const& argument = {});
  
      void run_javascript(String const&);
@@ -1410,7 +1410,7 @@ index 001df362..e4bda1a3 100644
      void js_console_input(String const&);
      void exit_fullscreen();
      void deny_fullscreen_window();
-@@ -670,6 +675,10 @@ public:
+@@ -676,6 +681,10 @@ public:
      void toggle_page_mute_state();
      void set_page_mute_state(Web::HTML::MuteState);
  
@@ -1421,7 +1421,7 @@ index 001df362..e4bda1a3 100644
      // The tab plays audio while the AudioServer has recently heard any page of it.
      void update_audibility(Badge<WebContentPage>) { update_audibility(); }
      void did_release_page(Badge<CanonicalTraversable>);
-@@ -735,6 +744,13 @@ public:
+@@ -741,6 +750,13 @@ public:
      NonnullRefPtr<Core::Promise<LexicalPath>> take_screenshot(ScreenshotType);
      void take_and_save_screenshot(ScreenshotType);
      void save_screenshot(Gfx::Bitmap const&);
@@ -1435,7 +1435,7 @@ index 001df362..e4bda1a3 100644
      NonnullRefPtr<Core::Promise<LexicalPath>> take_dom_node_screenshot(Web::UniqueNodeID);
      virtual void did_receive_screenshot(Badge<ViewImplementation>, Gfx::ShareableBitmap const&);
  
-@@ -875,6 +891,11 @@ public:
+@@ -881,6 +897,11 @@ public:
      Function<void(Gfx::IntPoint position, Utf16String const& message)> on_show_validation_message;
      Function<void(u64 request_id, Gfx::IntRect select_rect, float item_font_size, Vector<Web::HTML::SelectItem> items)> on_request_select_dropdown;
      Function<void()> on_close_select_dropdown;
@@ -1447,7 +1447,7 @@ index 001df362..e4bda1a3 100644
      Function<void(Web::KeyEvent const&)> on_finish_handling_key_event;
      Function<void(Web::MouseEvent const&, Web::EventResult)> on_finish_handling_mouse_event;
      Function<void(Compositing::PictureInPictureControl)> on_picture_in_picture_control_activated;
-@@ -914,6 +935,11 @@ public:
+@@ -920,6 +941,11 @@ public:
      void did_close_select_dropdown(Badge<WebContentPage>, WebContentPage&);
      void did_request_select_dropdown(Badge<WebContentPage>, WebContentPage& requesting_page, u64 page_request_id, Gfx::IntRect select_rect, float item_font_size, Vector<Web::HTML::SelectItem> items);
  
@@ -1459,7 +1459,7 @@ index 001df362..e4bda1a3 100644
      // Something the UI shows about this view may have changed, like whether it can undo or show its source.
      virtual void did_change_state() { }
  
-@@ -1357,6 +1383,14 @@ protected:
+@@ -1365,6 +1391,14 @@ protected:
  
      RefPtr<Core::Promise<LexicalPath>> m_pending_screenshot;
      Optional<Compositing::ScreenshotRequestId> m_pending_screenshot_request_id;
@@ -1474,7 +1474,7 @@ index 001df362..e4bda1a3 100644
      RefPtr<Core::Promise<String>> m_pending_info_request;
  
      u64 m_next_webdriver_user_prompt_request_id { 0 };
-@@ -1421,6 +1455,8 @@ protected:
+@@ -1429,6 +1463,8 @@ protected:
      Web::ScreenWakeLockState m_screen_wake_lock_state { Web::ScreenWakeLockState::Released };
  
      Web::HTML::MuteState m_mute_state { Web::HTML::MuteState::Unmuted };
@@ -1544,7 +1544,7 @@ index 9cb65665..66ad8629 100644
          [this](Audio::PlaybackGroupId group, Audio::Audibility audibility) { did_change_audio_playback_audibility(group, audibility); },
          [this] { update_audio_capture_indicators(); },
 diff --git a/Libraries/LibWebView/WebContentPage.cpp b/Libraries/LibWebView/WebContentPage.cpp
-index 177c3bbd..e2f14fad 100644
+index bb189196..6c645970 100644
 --- a/Libraries/LibWebView/WebContentPage.cpp
 +++ b/Libraries/LibWebView/WebContentPage.cpp
 @@ -55,6 +55,7 @@
@@ -1742,7 +1742,7 @@ index 2687849d..7b44c084 100644
      int m_next_client_id { 1 };
      Audio::AudioOutput m_audio_output { Audio::AudioOutput::Platform };
 diff --git a/Services/WebContent/ConnectionFromClient.cpp b/Services/WebContent/ConnectionFromClient.cpp
-index f364f020..b5207356 100644
+index d69e37a0..63653d0e 100644
 --- a/Services/WebContent/ConnectionFromClient.cpp
 +++ b/Services/WebContent/ConnectionFromClient.cpp
 @@ -70,6 +70,7 @@
@@ -1753,7 +1753,7 @@ index f364f020..b5207356 100644
  #include <LibWeb/HTML/NavigableContainer.h>
  #include <LibWeb/HTML/RemoteNavigable.h>
  #include <LibWeb/HTML/Scripting/DevToolsConsole.h>
-@@ -1711,6 +1712,33 @@ void ConnectionFromClient::get_source(Web::PageId page_id)
+@@ -1716,6 +1717,33 @@ void ConnectionFromClient::get_source(Web::PageId page_id)
      }
  }
  
@@ -1787,7 +1787,7 @@ index f364f020..b5207356 100644
  void ConnectionFromClient::inspect_dom_tree(Web::PageId page_id)
  {
      if (auto page = this->page(page_id); page.has_value()) {
-@@ -3002,6 +3030,12 @@ void ConnectionFromClient::take_document_screenshot(Web::PageId page_id, Composi
+@@ -3012,6 +3040,12 @@ void ConnectionFromClient::take_document_screenshot(Web::PageId page_id, Composi
      page->queue_screenshot_task(request_id, {}, from_the_viewport ? Web::ScreenshotOrigin::Viewport : Web::ScreenshotOrigin::Document);
  }
  
@@ -1801,10 +1801,10 @@ index f364f020..b5207356 100644
  {
      auto page = this->page(page_id);
 diff --git a/Services/WebContent/ConnectionFromClient.h b/Services/WebContent/ConnectionFromClient.h
-index 7cc9cb96..176f4658 100644
+index dbd5e839..2a292867 100644
 --- a/Services/WebContent/ConnectionFromClient.h
 +++ b/Services/WebContent/ConnectionFromClient.h
-@@ -193,6 +193,9 @@ private:
+@@ -194,6 +194,9 @@ private:
      virtual void pinch_event(Web::PageId page_id, Optional<Web::HTML::CrossProcessId> navigable_id, Web::PinchEvent, u64 after_keyboard_dispatch_id) override;
      virtual void debug_request(Web::PageId page_id, ByteString, ByteString) override;
      virtual void get_source(Web::PageId page_id) override;
@@ -1814,7 +1814,7 @@ index 7cc9cb96..176f4658 100644
      virtual void inspect_dom_tree(Web::PageId page_id) override;
      virtual void inspect_storage(Web::PageId page_id, Web::StorageAPI::StorageEndpointType storage_endpoint, u64 request_id) override;
      // Web::StorageAPI::StorageAreaMirrorClient: the mirrors' link to the browser process, which owns the storage.
-@@ -366,6 +369,7 @@ private:
+@@ -367,6 +370,7 @@ private:
      virtual void toggle_media_controls_state(Web::PageId page_id) override;
  
      virtual void take_document_screenshot(Web::PageId page_id, Compositing::ScreenshotRequestId, bool from_the_viewport) override;
