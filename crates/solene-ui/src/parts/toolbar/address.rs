@@ -11,6 +11,7 @@ use solene_services::omnibox::{UrlWarning, display_url};
 use super::omnibox::{Panel, omnibox_panel};
 use super::{SITE, menus};
 use crate::icons;
+use crate::parts::site::{self, Connection};
 use crate::shell::{Shell, edit, on, on_field_key, on1};
 use crate::state::{State, internal_page_title, is_solene_scheme, run_action};
 use crate::theme::ThemeTokens;
@@ -74,6 +75,10 @@ pub(super) fn field(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, width: f32) 
     {
         ends += 96.0;
         trail = trail.child(zoom_chip(t, percent));
+    }
+    if let Some(mark) = crate::parts::site::mark(s, t) {
+        ends += crate::parts::site::MARK_WIDTH * 2.0;
+        trail = trail.child(mark);
     }
     if s.can_bookmark() && !s.private_window && width >= 140.0 {
         trail = trail.child(star(s, t));
@@ -166,16 +171,15 @@ fn resting(s: &State, t: &ThemeTokens, url: &str, new_tab: bool, room: f32) -> E
                 .max_w(room)
                 .truncate_head()
                 .shrink_by(0.0);
-            let rest = (full && shown.rest != "/").then(|| {
-                ui::plain(
-                    t,
-                    shown.rest.clone(),
-                    ui::size::BODY,
-                    ui::REGULAR,
-                    t.text_muted,
-                )
-                .truncate()
-            });
+            // Another port is another server, so it always shows.
+            let port = shown.rest.find('/').unwrap_or(shown.rest.len());
+            let rest = if full {
+                &shown.rest
+            } else {
+                &shown.rest[..port]
+            };
+            let rest = (!rest.is_empty() && rest != "/")
+                .then(|| ui::plain(t, rest, ui::size::BODY, ui::REGULAR, t.text_muted).truncate());
             row().max_w(room).child(name).children(rest)
         }
     };
@@ -251,8 +255,8 @@ fn input(s: &State, t: &ThemeTokens, editing: bool) -> El {
 }
 
 fn site_button(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, warning: Option<UrlWarning>) -> El {
-    // An address says nothing about the connection. Until the engine tells us
-    // more, only what is certainly wrong gets a mark.
+    // Only the engine can say that a page is safe. Until it does, only what is
+    // certainly wrong gets a mark.
     let (icon, note, color) = match warning {
         Some(UrlWarning::NotSecure) => (
             &icons::LOCK_OPEN,
@@ -269,7 +273,15 @@ fn site_button(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, warning: Option<U
             "This address carries a user name",
             Some(t.danger),
         ),
-        None => (&icons::SLIDERS_HORIZONTAL, "", None),
+        None => match site::connection(s) {
+            Connection::Secure => (&icons::LOCK, "The connection is secure", None),
+            Connection::NotSecure => (
+                &icons::LOCK_OPEN,
+                "The connection is not secure",
+                Some(t.danger),
+            ),
+            Connection::Internal | Connection::Unknown => (&icons::SLIDERS_HORIZONTAL, "", None),
+        },
     };
     let open = s.popover.as_deref() == Some(SITE);
     let mut button = IconButton::new(SITE, action_label("menu.site"), icon)

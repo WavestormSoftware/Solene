@@ -110,7 +110,6 @@ fn overlays(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
         extension_popup::popup_panel(s, t),
         extensions::notice(s, t, win_w),
         palette::overlay(s, t, cx),
-        prompts::notices(s, t, cx),
         basics::overlay(s, t, cx),
         // Questions come after page chrome so no page can cover them.
         prompts::overlay(s, t, cx),

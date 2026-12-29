@@ -85,6 +85,7 @@ pub(crate) fn action(s: &mut State, action: &str, tx: &mut Tx) -> bool {
             s.reveal_toolbar();
             if s.shows_web() {
                 s.toggle_popover(SITE, tx);
+                crate::parts::site::opened(s);
             }
         }
         "page.home" => {

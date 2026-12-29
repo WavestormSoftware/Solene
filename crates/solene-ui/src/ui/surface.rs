@@ -77,6 +77,7 @@ pub(crate) fn group(t: &ThemeTokens, rows: impl IntoIterator<Item = El>) -> El {
 }
 
 /// Level four: a question or a form over a dimmed window.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn dialog(
     t: &ThemeTokens,
     key: &str,
@@ -87,12 +88,45 @@ pub(crate) fn dialog(
     dismiss: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
     let title = title.into();
+    let label = title.clone();
+    let sheet = sheet(t, key, title, width, body, actions)
+        .role("dialog")
+        .label(label)
+        // Not `modal_trap` too: that replaces this one and Escape does nothing.
+        .modal_tx(true, on(dismiss));
+    over_window(t, key, sheet)
+}
+
+/// Something a site or the engine waits for. A click beside it is no answer.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn question(
+    t: &ThemeTokens,
+    key: &str,
+    title: impl Into<String>,
+    label: impl Into<String>,
+    body: El,
+    actions: impl IntoIterator<Item = El>,
+    dismiss: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let sheet = sheet(t, key, title.into(), 420.0, body, actions)
+        .role("alertdialog")
+        .label(label.into())
+        .modal_tx(false, on(dismiss));
+    over_window(t, key, sheet)
+}
+
+fn sheet(
+    t: &ThemeTokens,
+    key: &str,
+    title: String,
+    width: f32,
+    body: El,
+    actions: impl IntoIterator<Item = El>,
+) -> El {
     let sheet = col()
         .w(width)
         .padding(sp(t, 24.0))
         .gap(sp(t, 12.0))
-        .role("dialog")
-        .label(title.clone())
         .a11y_modal()
         .child(
             words(t, title, size::TITLE, STRONG, t.text)
@@ -109,14 +143,15 @@ pub(crate) fn dialog(
                 .children(actions),
         );
     let sheet = rounded(t, sheet.fill(t.raised), t.radius_window);
-    let sheet = ring(t, sheet)
+    ring(t, sheet)
         .key(key.to_string())
         .box_shadow(shadow(24.0, 64.0, -12.0, if t.dark { 0.7 } else { 0.34 }))
         .cursor(rune::Cursor::Default)
-        // Not `modal_trap` too: that replaces this one and Escape does nothing.
-        .modal_tx(true, on(dismiss))
         .transition(Transition::scale(0.96).combined(Transition::opacity()))
-        .transition_motion(t.motion.standard(), t.motion.quick());
+        .transition_motion(t.motion.standard(), t.motion.quick())
+}
+
+fn over_window(t: &ThemeTokens, key: &str, sheet: El) -> El {
     el().key(format!("{key}-scrim"))
         .absolute(0.0, 0.0)
         .w_full()

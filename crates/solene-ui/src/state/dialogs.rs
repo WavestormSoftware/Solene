@@ -2,6 +2,7 @@
 //! Hooks are called from the state core.
 
 use super::*;
+use crate::parts::site::{origin_name, server_name, site_name};
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -66,11 +67,6 @@ pub(crate) enum PromptKind {
     ClipboardRead {
         read_id: ClipboardReadId,
     },
-    BlockedPopup {
-        url: String,
-        activate: bool,
-        private: bool,
-    },
     Permission {
         permission_id: PermissionId,
         permission: PermissionKind,
@@ -128,6 +124,13 @@ pub(crate) enum PromptChoice {
     Extra,
     Dismissed,
     Cancelled,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum PromptField {
+    Username,
+    Password,
+    Path,
 }
 
 struct AuthenticationInputs {
@@ -196,12 +199,6 @@ impl DialogsState {
     pub(crate) fn current_prompt(&self) -> Option<&Prompt> {
         self.prompts.iter().find(|prompt| prompt.modal)
     }
-
-    pub(crate) fn notice_for_tab(&self, tab_id: TabId) -> Option<&Prompt> {
-        self.prompts
-            .iter()
-            .find(|prompt| !prompt.modal && prompt.tab_id == tab_id)
-    }
 }
 
 impl State {
@@ -254,132 +251,9 @@ impl State {
         self.browser.crash(tab_id, reason)
     }
 
-    pub(crate) fn on_popup_requested(
-        &mut self,
-        popup_id: RequestId,
-        opener: Option<ViewId>,
-        url: String,
-        activate: bool,
-        is_popup: bool,
-    ) -> bool {
-        let opener_view = opener.or_else(|| self.active_view());
-        let opener_tab = opener_view.and_then(|view| self.tab_for_view(view));
-        let site = opener_tab
-            .and_then(|tab_id| self.browser.tab(tab_id))
-            .map(|tab| prompt_site_for(&tab.url))
-            .unwrap_or_else(|| "Unknown site".to_string());
-        let opener_url = opener_tab
-            .and_then(|tab_id| self.browser.tab(tab_id))
-            .map(|tab| tab.url.clone())
-            .unwrap_or_default();
-        if !crate::state::is_popup_url_allowed(&url, &opener_url) {
-            let request_id = self.next_request();
-            self.send_untracked(EngineCommand::AnswerPopup {
-                request_id,
-                popup_id,
-                accept: false,
-            });
-            return false;
-        }
-        let private = opener_tab
-            .and_then(|tab_id| self.browser.tab(tab_id))
-            .is_some_and(|tab| tab.private);
-        let site_key = popup_allow_key(&origin_key_for_url(&opener_url), private);
-        const POPUP_GESTURE_WINDOW: std::time::Duration = std::time::Duration::from_millis(1500);
-        let recent_action = opener_tab.is_some_and(|tab_id| {
-            self.window_visible
-                && self.window_focused
-                && self.browser.active_tab_id() == Some(tab_id)
-                && self
-                    .user_action_at
-                    .get(&tab_id)
-                    .is_some_and(|at| at.elapsed() < POPUP_GESTURE_WINDOW)
-        });
-        let allowed = recent_action
-            || self.popup_allowlist.contains(&site_key)
-            || crate::parts::privacy::popups_allowed(self, &opener_url);
-        if allowed {
-            if recent_action && let Some(tab_id) = opener_tab {
-                // One user gesture authorizes one popup, not a burst of popups.
-                self.user_action_at.remove(&tab_id);
-            }
-            // The tab is created when the engine answers with the popup view's ID.
-            let request_id = self.next_request();
-            self.dialogs.popups.insert(
-                request_id,
-                PopupRequest {
-                    url,
-                    activate,
-                    is_popup,
-                    private,
-                },
-            );
-            self.send_untracked(EngineCommand::AnswerPopup {
-                request_id,
-                popup_id,
-                accept: true,
-            });
-            return false;
-        }
-
-        // No user action (and the site is not allowed): reject the popup and
-        // show a small notice belonging to the opener tab.
-        let request_id = self.next_request();
-        self.send_untracked(EngineCommand::AnswerPopup {
-            request_id,
-            popup_id,
-            accept: false,
-        });
-        let (Some(view_id), Some(tab_id)) = (opener_view, opener_tab) else {
-            return false;
-        };
-        if let Some(existing) = self
-            .dialogs
-            .prompts
-            .iter_mut()
-            .find(|prompt| !prompt.modal && prompt.tab_id == tab_id)
-        {
-            existing.kind = PromptKind::BlockedPopup {
-                url,
-                activate,
-                private,
-            };
-            existing.site = site.clone();
-            existing.title = "Popup blocked".to_string();
-            existing.message = format!("{site} tried to open a popup. It was blocked.");
-            existing.safe_label = "Keep blocked".to_string();
-            existing.allow_label = "Allow for this site".to_string();
-            existing.extra_label = None;
-            existing.allow_key = popup_allow_key(&origin_key_for_url(&opener_url), private);
-            return true;
-        }
-        let id = self.allocate_prompt_id();
-        self.dialogs.prompts.push(Prompt {
-            id,
-            kind: PromptKind::BlockedPopup {
-                url,
-                activate,
-                private,
-            },
-            view_id,
-            tab_id,
-            site: site.clone(),
-            title: "Popup blocked".to_string(),
-            message: format!("{site} tried to open a popup. It was blocked."),
-            safe_label: "Keep blocked".to_string(),
-            allow_label: "Allow for this site".to_string(),
-            extra_label: None,
-            allow_key: popup_allow_key(&origin_key_for_url(&opener_url), private),
-            modal: false,
-        });
-        true
-    }
-
-    pub(crate) fn mark_user_action(&mut self) {
-        if let Some(tab_id) = self.browser.active_tab_id() {
-            self.user_action_at
-                .insert(tab_id, std::time::Instant::now());
-        }
+    /// The tab opens when the engine answers this request with the new view.
+    pub(crate) fn expect_popup(&mut self, request_id: RequestId, popup: PopupRequest) {
+        self.dialogs.popups.insert(request_id, popup);
     }
 
     fn allocate_prompt_id(&mut self) -> u64 {
@@ -465,7 +339,7 @@ impl State {
         let site = self
             .browser
             .tab(tab_id)
-            .map(|tab| prompt_site_for(&tab.url))
+            .map(|tab| site_name(&tab.url))
             .unwrap_or_else(|| "Unknown site".to_string());
         let prompt = Prompt {
             id: self.allocate_prompt_id(),
@@ -487,11 +361,6 @@ impl State {
 
     pub(crate) fn current_prompt(&self) -> Option<&Prompt> {
         self.dialogs.current_prompt()
-    }
-
-    pub(crate) fn active_popup_notice(&self) -> Option<&Prompt> {
-        let tab_id = self.browser.active_tab_id()?;
-        self.dialogs.notice_for_tab(tab_id)
     }
 
     /// Dismiss the current modal prompt with its safe choice. For permission
@@ -573,54 +442,9 @@ impl State {
                 ..
             } => false,
             PromptKind::ClipboardRead { .. }
-            | PromptKind::BlockedPopup { .. }
             | PromptKind::Permission { .. }
             | PromptKind::Authentication { .. }
             | PromptKind::OpenDownload { .. } => true,
-        }
-    }
-
-    pub(crate) fn dismiss_blocked_popup(&mut self, tab_id: TabId) -> bool {
-        let Some(index) = self
-            .dialogs
-            .prompts
-            .iter()
-            .position(|prompt| !prompt.modal && prompt.tab_id == tab_id)
-        else {
-            return false;
-        };
-        let prompt = self.dialogs.prompts.remove(index);
-        self.apply_prompt_decision(&prompt, PromptChoice::Safe);
-        self.restore_focus_after_popup_notice(&prompt);
-        true
-    }
-
-    pub(crate) fn allow_blocked_popup(&mut self, tab_id: TabId, tx: &mut Tx) -> bool {
-        let Some(index) = self
-            .dialogs
-            .prompts
-            .iter()
-            .position(|prompt| !prompt.modal && prompt.tab_id == tab_id)
-        else {
-            return false;
-        };
-        let prompt = self.dialogs.prompts.remove(index);
-        self.apply_prompt_decision(&prompt, PromptChoice::Allow);
-        self.restore_focus_after_popup_notice(&prompt);
-        let _ = tx;
-        true
-    }
-
-    fn restore_focus_after_popup_notice(&mut self, prompt: &Prompt) {
-        let focus_was_in_notice = self
-            .focused_key
-            .as_deref()
-            .is_some_and(|key| key.starts_with("popup-"));
-        if focus_was_in_notice || self.browser.active_tab_id() == Some(prompt.tab_id) {
-            self.pending_focus = Some(
-                self.modal_focus_key()
-                    .unwrap_or_else(|| "page-surface".to_string()),
-            );
         }
     }
 
@@ -632,36 +456,6 @@ impl State {
             PromptKind::ClipboardRead { read_id } => {
                 let accept = matches!(choice, PromptChoice::Allow | PromptChoice::Extra);
                 self.answer_clipboard_read(*read_id, accept);
-            }
-            PromptKind::BlockedPopup {
-                url,
-                activate,
-                private,
-            } => {
-                if choice != PromptChoice::Allow {
-                    return;
-                }
-                self.popup_allowlist.insert(prompt.allow_key.clone());
-                if url.trim().is_empty()
-                    || !crate::state::is_popup_url_allowed(url, &prompt.allow_key)
-                {
-                    return;
-                }
-                let tab_id = self.browser.new_tab("", "New Tab");
-                if *private && let Some(tab) = self.browser.tab_mut(tab_id) {
-                    tab.private = true;
-                }
-                let title = crate::state::fallback_title(url);
-                if !title.is_empty()
-                    && let Some(tab) = self.browser.tab_mut(tab_id)
-                {
-                    tab.title = title;
-                }
-                self.place_new_tab(tab_id, self.browser.active_tab_id());
-                if *activate {
-                    self.select_tab(tab_id);
-                }
-                self.navigate_tab(tab_id, url.clone());
             }
             PromptKind::Permission {
                 permission_id,
@@ -871,7 +665,7 @@ impl State {
             .tab(tab_id)
             .map(|tab| tab.url.clone())
             .unwrap_or_default();
-        let site = permission_site_for(&request, &tab_url);
+        let site = origin_name(&request.origin, request.is_file, &tab_url);
         let (title, message, safe_label, allow_label, extra_label) =
             if request.kind == PermissionPromptKind::SystemDeniedNotice {
                 (
@@ -973,8 +767,8 @@ impl State {
             .tab(tab_id)
             .map(|tab| tab.url.clone())
             .unwrap_or_default();
-        let host = authentication_host_for(&request.url, &tab_url);
-        let top_host = prompt_site_for(&tab_url);
+        let host = server_name(&request.url, &tab_url);
+        let top_host = site_name(&tab_url);
         let id = self.allocate_prompt_id();
         self.dialogs.auth_inputs.insert(
             id,
@@ -1044,7 +838,7 @@ impl State {
         let site = self
             .browser
             .tab(tab_id)
-            .map(|tab| prompt_site_for(&tab.url))
+            .map(|tab| site_name(&tab.url))
             .unwrap_or_else(|| "Unknown site".to_string());
         let dir = default_picker_dir();
         let (entries, error) = match list_picker_directory(&dir) {
@@ -1249,6 +1043,26 @@ impl State {
             .auth_inputs
             .get_mut(&id)
             .map(|inputs| &mut inputs.password)
+    }
+
+    /// The text behind a field of the current prompt. An edit that arrives after
+    /// the prompt went away lands in a spare one.
+    pub(crate) fn prompt_field(&mut self, field: PromptField) -> &mut TextEdit {
+        let found = match field {
+            PromptField::Username => self.current_auth_username().is_some(),
+            PromptField::Password => self.current_auth_password().is_some(),
+            PromptField::Path => self.current_download_path_input().is_some(),
+        };
+        if !found {
+            self.dialogs.stale_dialog_input.clear();
+            return &mut self.dialogs.stale_dialog_input;
+        }
+        match field {
+            PromptField::Username => self.current_auth_username_mut(),
+            PromptField::Password => self.current_auth_password_mut(),
+            PromptField::Path => self.current_download_path_input_mut(),
+        }
+        .expect("looked up above")
     }
 
     pub(crate) fn submit_authentication_prompt(&mut self, tx: &mut Tx) {
@@ -1603,86 +1417,6 @@ impl State {
     }
 }
 
-pub(crate) fn sanitize_and_format_site(raw: &str) -> String {
-    const MAX_SITE_CHARS: usize = 44;
-    let cleaned: String = raw
-        .chars()
-        .filter(|&ch| {
-            !ch.is_control()
-                && !matches!(
-                    ch,
-                    '\u{061C}'
-                        | '\u{200B}'..='\u{200F}'
-                        | '\u{202A}'..='\u{202E}'
-                        | '\u{2066}'..='\u{2069}'
-                        | '\u{FEFF}'
-                )
-        })
-        .collect();
-    let trimmed = cleaned.trim();
-    if trimmed.is_empty() {
-        return "Unknown site".to_string();
-    }
-    let has_non_ascii = !trimmed.is_ascii();
-    let has_punycode = trimmed
-        .split('.')
-        .any(|label| label.to_ascii_lowercase().starts_with("xn--"));
-    let chars: Vec<char> = trimmed.chars().collect();
-    let shortened = if chars.len() > MAX_SITE_CHARS {
-        // Keep the rightmost characters so the registrable domain is never hidden.
-        let tail: String = chars[chars.len() - (MAX_SITE_CHARS - 1)..].iter().collect();
-        format!("…{tail}")
-    } else {
-        trimmed.to_string()
-    };
-    if has_non_ascii {
-        format!("{shortened} [non-ASCII]")
-    } else if has_punycode {
-        format!("{shortened} [IDN]")
-    } else {
-        shortened
-    }
-}
-
-fn prompt_site_for(url: &str) -> String {
-    let host = host_of_url(url);
-    if !host.is_empty() {
-        return sanitize_and_format_site(&host);
-    }
-    if is_new_tab_url(url) {
-        "New Tab".to_string()
-    } else if url.starts_with("solene://") {
-        "Solene".to_string()
-    } else {
-        "Unknown site".to_string()
-    }
-}
-
-fn origin_key_for_url(url: &str) -> String {
-    if let Some((scheme, rest)) = url.split_once("://") {
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-        let authority = authority.rsplit('@').next().unwrap_or(authority);
-        let scheme = scheme.to_ascii_lowercase();
-        if matches!(scheme.as_str(), "http" | "https") && !authority.is_empty() {
-            return format!("{scheme}://{}", authority.to_ascii_lowercase());
-        }
-    }
-    let host = host_of_url(url);
-    if host.is_empty() {
-        format!("opaque:{}", url.trim().to_ascii_lowercase())
-    } else {
-        host.to_ascii_lowercase()
-    }
-}
-
-fn popup_allow_key(origin: &str, private: bool) -> String {
-    if private {
-        format!("private:{origin}")
-    } else {
-        origin.to_string()
-    }
-}
-
 fn strip_nul(value: String) -> String {
     if value.contains('\0') {
         value.chars().filter(|ch| *ch != '\0').collect()
@@ -1696,44 +1430,6 @@ fn valid_download_path(path: &str) -> bool {
         && path.starts_with('/')
         && !path.contains('\0')
         && path.len() <= MAX_PICKER_PATH_LEN
-}
-
-fn permission_site_for(request: &solene_engine::PermissionRequest, fallback_url: &str) -> String {
-    if request.is_file {
-        return "Local file".to_string();
-    }
-    let origin = request.origin.trim();
-    if origin.is_empty() || origin.eq_ignore_ascii_case("null") {
-        return prompt_site_for(fallback_url);
-    }
-    if origin.eq_ignore_ascii_case("file") {
-        return "Local file".to_string();
-    }
-    let host = host_of_url(origin);
-    if !host.is_empty() {
-        return sanitize_and_format_site(&host);
-    }
-    sanitize_and_format_site(origin)
-}
-
-fn authentication_host_for(url: &str, fallback_url: &str) -> String {
-    let host = host_of_url(url);
-    if !host.is_empty() {
-        return sanitize_and_format_site(&host);
-    }
-    let trimmed = url.trim();
-    if !trimmed.is_empty() {
-        let rest = trimmed
-            .split_once("://")
-            .map(|(_, rest)| rest)
-            .unwrap_or(trimmed);
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-        let authority = authority.rsplit('@').next().unwrap_or(authority);
-        if !authority.is_empty() {
-            return sanitize_and_format_site(authority);
-        }
-    }
-    prompt_site_for(fallback_url)
 }
 
 fn default_picker_dir() -> PathBuf {
@@ -1846,6 +1542,7 @@ fn navigate_picker_to(state: &mut FilePickerState, path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parts::site::clean_site;
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
 
@@ -3029,19 +2726,19 @@ mod tests {
     #[test]
     fn prompt_site_formatting_preserves_tail_strips_bidi_and_flags_idn() {
         let long = "accounts.google.com.verify.session.aaaaaaaaaaaaaaaaaaaa.evil.example";
-        let formatted = sanitize_and_format_site(long);
+        let formatted = clean_site(long);
         assert!(formatted.starts_with('…'));
         assert!(formatted.ends_with(".evil.example"));
 
         let bidi = "bank\u{202E}moc.live\u{202C}.example";
-        let cleaned = sanitize_and_format_site(bidi);
+        let cleaned = clean_site(bidi);
         assert!(!cleaned.contains('\u{202E}'));
         assert!(!cleaned.contains('\u{202C}'));
 
-        let puny = sanitize_and_format_site("xn--pple-43d.com");
+        let puny = clean_site("xn--pple-43d.com");
         assert!(puny.contains("[IDN]"));
 
-        let non_ascii = sanitize_and_format_site("p\u{0430}ypal.com");
+        let non_ascii = clean_site("p\u{0430}ypal.com");
         assert!(non_ascii.contains("[non-ASCII]"));
     }
 
@@ -3093,7 +2790,10 @@ mod tests {
             rune::Env::new(true, 1.0),
         );
         rt.frame(0.0);
-        assert!(rt.find("dialog-site").is_some());
+        let tree = rt.accessibility_tree();
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            [node.label(), node.value()].contains(&Some("shop.example says"))
+        }));
 
         // Special files like /dev/zero must be rejected immediately.
         let err = read_regular_file_limited(Path::new("/dev/zero"), 1024).unwrap_err();
