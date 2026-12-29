@@ -4,7 +4,6 @@ mod basics;
 pub(crate) mod diagnostics;
 pub(crate) mod extension_popup;
 pub(crate) mod extensions;
-pub(crate) mod history;
 mod palette;
 mod prompts;
 mod widgets;

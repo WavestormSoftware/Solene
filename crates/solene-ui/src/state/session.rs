@@ -16,38 +16,12 @@ pub(crate) struct SessionUi {
     snapshots_at: Option<f64>,
     /// The tab whose next page came from the address bar.
     pub(super) typed: Option<(TabId, String)>,
-    pub(crate) history_entries: Vec<HistoryEntry>,
-    pub(crate) history_loaded: bool,
-    pub(crate) history_query: String,
-    pub(crate) history_query_edit: TextEdit,
-    pub(crate) history_pending: Option<RequestId>,
-    pub(crate) history_page_open: bool,
-    pub(crate) bookmarks_page_open: bool,
-    pub(crate) bookmarks_import_open: bool,
-    pub(crate) bookmarks_import_edit: TextEdit,
-    pub(crate) import_error: Option<String>,
-    pub(crate) import_status: Option<String>,
-}
-
-impl SessionUi {
-    pub(crate) fn history_loading(&self) -> bool {
-        self.history_pending.is_some() && !self.history_loaded
-    }
 }
 
 fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-}
-
-/// Default path offered by the bookmark import panel. Uses the home directory
-/// expanded so the field shows the exact file that will be read.
-pub(crate) fn default_bookmark_import_path() -> String {
-    match home_dir() {
-        Some(home) => home.join("bookmarks.html").to_string_lossy().into_owned(),
-        None => "~/bookmarks.html".to_string(),
-    }
 }
 
 /// Read a UTF-8 regular file up to `max_bytes`, rejecting special files (like
@@ -385,197 +359,9 @@ impl State {
     /// Prepare state and kick off engine work when an internal `solene://`
     /// page becomes the active tab, whether via menu action or address bar.
     pub(crate) fn prepare_internal_page(&mut self, url: &str) {
-        if url.starts_with("solene://history") {
-            self.session.history_query.clear();
-            self.session.history_query_edit.text.clear();
-            let len = self.session.history_query_edit.text.len();
-            self.session.history_query_edit.set_caret(len);
-            self.session.history_entries.clear();
-            self.session.history_loaded = false;
-            self.session.history_page_open = true;
-            self.session.bookmarks_page_open = false;
-            self.session.bookmarks_import_open = false;
-            self.request_history_list();
-        } else if url.starts_with("solene://bookmarks") {
-            self.session.bookmarks_page_open = true;
-            self.session.history_page_open = false;
-            self.session.bookmarks_import_open = false;
-            self.session.import_error = None;
-            self.session.import_status = None;
-        } else if url.starts_with("solene://downloads") {
+        if url.starts_with("solene://downloads") {
             crate::parts::downloads::shown(self);
         }
-    }
-
-    pub(crate) fn open_history_page(&mut self) {
-        self.navigate_active("solene://history");
-        if self
-            .browser
-            .active_tab()
-            .is_some_and(|tab| tab.url.starts_with("solene://history"))
-            && self.session.history_pending.is_none()
-        {
-            self.prepare_internal_page("solene://history");
-        }
-    }
-
-    pub(crate) fn request_history_list(&mut self) {
-        let request_id = self.next_request();
-        self.session.history_pending = Some(request_id);
-        self.session.history_loaded = false;
-        let query = self.session.history_query.clone();
-        self.send_untracked(EngineCommand::HistoryList {
-            request_id,
-            query,
-            offset: 0,
-            limit: 500,
-        });
-    }
-
-    pub(crate) fn history_query_changed(&mut self) -> bool {
-        let query = self.session.history_query_edit.text.trim().to_string();
-        if self.session.history_query == query {
-            return false;
-        }
-        self.session.history_query = query;
-        self.request_history_list();
-        true
-    }
-
-    pub(crate) fn submit_history_query(&mut self) -> bool {
-        self.session.history_query = self.session.history_query_edit.text.trim().to_string();
-        self.request_history_list();
-        true
-    }
-
-    pub(crate) fn remove_history_entry(&mut self, url: &str) -> bool {
-        let before = self.session.history_entries.len();
-        self.session
-            .history_entries
-            .retain(|entry| entry.url != url);
-        if self.session.history_entries.len() == before {
-            return false;
-        }
-        let request_id = self.next_request();
-        self.send_untracked(EngineCommand::HistoryRemove {
-            request_id,
-            url: url.to_string(),
-        });
-        true
-    }
-
-    pub(crate) fn on_history_list_result(
-        &mut self,
-        request_id: RequestId,
-        entries: Vec<solene_engine::HistoryEntry>,
-    ) -> bool {
-        if self.session.history_pending != Some(request_id) {
-            return false;
-        }
-        self.session.history_pending = None;
-        let on_history_page = self
-            .browser
-            .active_tab()
-            .is_some_and(|tab| tab.url.starts_with("solene://history"));
-        if !on_history_page {
-            return false;
-        }
-        let changed = !self.session.history_loaded || self.session.history_entries != entries;
-        self.session.history_entries = entries;
-        self.session.history_loaded = true;
-        changed
-    }
-
-    pub(crate) fn open_bookmarks_page(&mut self) {
-        self.navigate_active("solene://bookmarks");
-        self.session.bookmarks_page_open = true;
-        self.session.history_page_open = false;
-        self.session.bookmarks_import_open = false;
-        self.session.import_error = None;
-        self.session.import_status = None;
-    }
-
-    pub(crate) fn open_bookmarks_import_panel(&mut self) {
-        self.session.bookmarks_import_open = true;
-        self.session.import_error = None;
-        self.session.import_status = None;
-        self.session.bookmarks_import_edit.text = default_bookmark_import_path();
-        let len = self.session.bookmarks_import_edit.text.len();
-        self.session.bookmarks_import_edit.set_selection(0, len);
-        self.pending_focus = Some("bookmarks-import-path".to_string());
-    }
-
-    pub(crate) fn import_bookmarks_dialog(&mut self) {
-        self.open_bookmarks_page();
-        self.open_bookmarks_import_panel();
-    }
-
-    pub(crate) fn cancel_bookmarks_import(&mut self) {
-        self.session.bookmarks_import_open = false;
-        self.session.import_error = None;
-    }
-
-    pub(crate) fn import_bookmarks_from_path(&mut self) -> bool {
-        let path = self.session.bookmarks_import_edit.text.clone();
-        self.import_bookmarks_from_file(path)
-    }
-
-    pub(crate) fn import_bookmarks_from_file(&mut self, path: impl AsRef<Path>) -> bool {
-        self.session.import_error = None;
-        self.session.import_status = None;
-        if self.private_window {
-            self.session.import_error =
-                Some("Bookmarks are not saved in private windows".to_string());
-            return false;
-        }
-        const MAX_BOOKMARKS_IMPORT_BYTES: u64 = 16 * 1024 * 1024;
-        let raw = path.as_ref().to_string_lossy();
-        let expanded = expand_user_path(&raw);
-        let contents = match read_regular_file_limited(&expanded, MAX_BOOKMARKS_IMPORT_BYTES) {
-            Ok(contents) => contents,
-            Err(error) => {
-                self.session.import_error = Some(format!(
-                    "Could not read bookmarks file {}: {error}",
-                    expanded.display()
-                ));
-                return false;
-            }
-        };
-        let count = self
-            .store
-            .bookmarks()
-            .import_html(solene_store::ROOT_FOLDER, &contents);
-        self.session.import_status = Some(match count {
-            0 => "No new bookmarks found".to_string(),
-            1 => "Imported 1 bookmark".to_string(),
-            count => format!("Imported {count} bookmarks"),
-        });
-        self.session.bookmarks_import_open = false;
-        count > 0
-    }
-
-    pub(crate) fn find_bookmarks(&self, query: &str, limit: usize) -> Vec<solene_core::Bookmark> {
-        let found = self.store.bookmarks().search(query, limit);
-        found
-            .into_iter()
-            .filter_map(|mark| {
-                Some(solene_core::Bookmark {
-                    url: mark.url?,
-                    title: mark.title,
-                })
-            })
-            .collect()
-    }
-
-    pub(crate) fn remove_bookmark(&mut self, url: &str) -> bool {
-        self.session.import_error = None;
-        self.session.import_status = None;
-        if self.private_window {
-            self.session.import_error =
-                Some("Bookmarks are not saved in private windows".to_string());
-            return false;
-        }
-        self.store.bookmarks().remove_url(url) > 0
     }
 }
 
@@ -768,7 +554,7 @@ mod tests {
                 position: 2,
                 length: 3,
             });
-            state.open_history_page();
+            state.navigate_active("solene://history");
             let other = state.browser.new_tab("https://rust-lang.org/", "Rust");
             state.browser.set_pinned(other, true);
             // The kept state arrives a moment later.
@@ -931,7 +717,7 @@ mod tests {
             r#"<DL><DT><A HREF="https://private.example/">Private</A></DL>"#,
         )
         .unwrap();
-        assert!(!state.import_bookmarks_from_file(&html_path));
+        crate::parts::library::from_file(&mut state, html_path);
         let tab = state.browser.active_tab_id().unwrap();
         state.navigate_tab(tab, "https://private.example/page".into());
         state.browser.set_view(tab, Some(ViewId::new(7)));
@@ -939,7 +725,7 @@ mod tests {
             view_id: ViewId::new(7),
             url: "https://private.example/page".into(),
         });
-        state.toggle_bookmark_active();
+        crate::parts::library::toggle_active(&mut state);
         assert!(state.store.bookmarks().tree().is_empty());
         assert!(state.store.history().is_empty());
         state.save_session_on_exit();
@@ -974,7 +760,7 @@ mod tests {
             url: "https://example.com/".into(),
         });
         take_commands(&commands);
-        state.open_history_page();
+        state.navigate_active("solene://history");
         assert_eq!(state.active_view(), None);
         assert_eq!(state.browser.tab(tab).unwrap().view, Some(view_id));
         // The page behind may still change its title.
@@ -1007,138 +793,5 @@ mod tests {
             state.browser.active_tab().unwrap().url,
             TabState::NEW_TAB_URL
         );
-    }
-
-    #[test]
-    fn history_url_navigation_requests_entries() {
-        let dir = TempDir::new("history-url");
-        let (mut state, commands, _events) = state_in(dir.path());
-        state.navigate_active("solene://history");
-        let tab = state.browser.active_tab().unwrap();
-        assert_eq!(tab.url, "solene://history");
-        assert_eq!(tab.title, "History");
-        let sent = take_commands(&commands);
-        assert!(
-            sent.iter().any(|command| matches!(
-                command,
-                EngineCommand::HistoryList { query, limit: 500, .. } if query.is_empty()
-            )),
-            "direct navigation to solene://history must request history: {sent:?}"
-        );
-        assert!(
-            sent.iter()
-                .all(|command| !matches!(command, EngineCommand::CreateView { .. }))
-        );
-    }
-
-    #[test]
-    fn history_page_lists_filters_and_removes_entries() {
-        let dir = TempDir::new("history");
-        let (mut state, commands, _events) = state_in(dir.path());
-        state.open_history_page();
-        assert_eq!(state.browser.active_tab().unwrap().url, "solene://history");
-        let sent = take_commands(&commands);
-        assert!(
-            sent.iter()
-                .all(|command| !matches!(command, EngineCommand::CreateView { .. })),
-            "internal page navigation must not create a view: {sent:?}"
-        );
-        let request_id = match sent.as_slice() {
-            [
-                EngineCommand::HistoryList {
-                    request_id,
-                    query,
-                    offset,
-                    limit,
-                },
-            ] => {
-                assert!(query.is_empty());
-                assert_eq!(*offset, 0);
-                assert_eq!(*limit, 500);
-                *request_id
-            }
-            other => panic!("expected HistoryList, got {other:?}"),
-        };
-
-        let example = history_entry("https://example.com/", "Example");
-        let rust = history_entry("https://rust-lang.org/", "Rust");
-        assert!(!state.on_history_list_result(RequestId::new(9_999), vec![example.clone()]));
-        assert!(state.session.history_entries.is_empty());
-        assert!(state.on_history_list_result(request_id, vec![example.clone(), rust.clone()]));
-        assert_eq!(
-            state.session.history_entries,
-            vec![example.clone(), rust.clone()]
-        );
-        assert!(state.session.history_loaded);
-        assert!(!state.on_history_list_result(request_id, vec![]));
-
-        assert!(state.remove_history_entry(&example.url));
-        assert_eq!(state.session.history_entries, vec![rust.clone()]);
-        let sent = take_commands(&commands);
-        assert!(matches!(
-            sent.as_slice(),
-            [EngineCommand::HistoryRemove { url, .. }] if url == "https://example.com/"
-        ));
-        assert!(!state.remove_history_entry(&example.url));
-
-        state.session.history_query_edit.text = "rust".to_string();
-        assert!(state.history_query_changed());
-        assert_eq!(state.session.history_query, "rust");
-        assert!(!state.history_query_changed());
-        let sent = take_commands(&commands);
-        let query_request = match sent.as_slice() {
-            [
-                EngineCommand::HistoryList {
-                    request_id, query, ..
-                },
-            ] => {
-                assert_eq!(query, "rust");
-                *request_id
-            }
-            other => panic!("expected filtered HistoryList, got {other:?}"),
-        };
-
-        // A result that arrives after leaving the history page is ignored.
-        state.navigate_active("https://example.com/");
-        let _ = take_commands(&commands);
-        assert!(!state.on_history_list_result(query_request, vec![rust.clone()]));
-        assert_eq!(state.session.history_pending, None);
-    }
-
-    #[test]
-    fn bookmark_import_persists_html_and_removal() {
-        let dir = TempDir::new("bookmarks-store");
-        let html_path = dir.path().join("bookmarks.html");
-        std::fs::write(
-            &html_path,
-            r#"<DL>
-                <DT><A HREF="https://example.com/">Example &amp; Co</A>
-                <DT><A HREF="https://rust-lang.org/">Rust</A>
-            </DL>"#,
-        )
-        .unwrap();
-        let (mut state, _commands, _events) = state_in(dir.path());
-        assert!(state.import_bookmarks_from_file(&html_path));
-        assert_eq!(state.find_bookmarks("", 99).len(), 2);
-        assert_eq!(state.session.import_error, None);
-        assert_eq!(
-            state.session.import_status.as_deref(),
-            Some("Imported 2 bookmarks")
-        );
-        let persisted = state.store.bookmarks();
-        assert_eq!(persisted.search("", 99).len(), 2);
-        assert_eq!(
-            persisted.find("https://example.com/").unwrap().title,
-            "Example & Co"
-        );
-
-        assert!(state.remove_bookmark("https://example.com/"));
-        assert!(
-            !state
-                .store
-                .bookmarks()
-                .is_bookmarked("https://example.com/")
-        );
-        assert_eq!(state.find_bookmarks("", 99).len(), 1);
     }
 }

@@ -46,9 +46,6 @@ static SCENES: &[SceneEntry] = &[
         scene_extensions_toolbar_popup(s)
     }),
     ("extensions-sidebar", |s| scene_extensions_sidebar(s)),
-    ("history", |s| scene_history_page(s)),
-    ("bookmarks", |s| scene_bookmarks_page(s)),
-    ("bookmarks-import", |s| scene_bookmarks_import(s)),
     ("popup-blocked", |s| scene_popup_blocked(s)),
     ("prompt-permission", |s| scene_prompt_permission(s)),
     ("prompt-auth", |s| scene_prompt_auth(s)),
@@ -440,67 +437,6 @@ fn scene_set_view(state: &mut State, view_id: ViewId) -> solene_core::TabId {
     state.browser.set_view(tab_id, Some(view_id));
     state.sync_view_state();
     tab_id
-}
-
-pub(crate) fn scene_history_page(state: &mut State) {
-    scene_single_page(state, "History", "solene://history", LoadState::Loaded);
-    state.session.history_page_open = true;
-    state.session.history_loaded = true;
-    state.session.history_pending = None;
-    state.session.history_query.clear();
-    state.session.history_query_edit.text.clear();
-    state.session.history_entries = vec![
-        solene_engine::HistoryEntry {
-            url: "https://en.wikipedia.org/wiki/Web_browser".to_string(),
-            title: "Web browser — Wikipedia".to_string(),
-            visit_count: 12,
-            last_visited_unix: 1_767_225_600,
-        },
-        solene_engine::HistoryEntry {
-            url: "https://example.com/".to_string(),
-            title: "Example Domain".to_string(),
-            visit_count: 3,
-            last_visited_unix: 1_767_216_000,
-        },
-        solene_engine::HistoryEntry {
-            url: "https://rust-lang.org/".to_string(),
-            title: "Rust Programming Language".to_string(),
-            visit_count: 1,
-            last_visited_unix: 1_767_130_000,
-        },
-    ];
-}
-
-pub(crate) fn scene_bookmarks_page(state: &mut State) {
-    scene_single_page(state, "Bookmarks", "solene://bookmarks", LoadState::Loaded);
-    state.store.bookmarks().add(
-        solene_store::ROOT_FOLDER,
-        None,
-        "Web browser — Wikipedia",
-        "https://en.wikipedia.org/wiki/Web_browser",
-    );
-    state.store.bookmarks().add(
-        solene_store::ROOT_FOLDER,
-        None,
-        "anomalyco/solene — GitHub",
-        "https://github.com/anomalyco/solene",
-    );
-    state.store.bookmarks().add(
-        solene_store::ROOT_FOLDER,
-        None,
-        "rune — docs.rs",
-        "https://docs.rs/rune",
-    );
-    state.session.bookmarks_page_open = true;
-}
-
-pub(crate) fn scene_bookmarks_import(state: &mut State) {
-    scene_bookmarks_page(state);
-    state.session.bookmarks_import_open = true;
-    state.session.bookmarks_import_edit.text = "/home/user/bookmarks.html".to_string();
-    let len = state.session.bookmarks_import_edit.text.len();
-    state.session.bookmarks_import_edit.set_selection(0, len);
-    state.pending_focus = Some("bookmarks-import-path".to_string());
 }
 
 pub(crate) fn scene_popup_blocked(state: &mut State) {

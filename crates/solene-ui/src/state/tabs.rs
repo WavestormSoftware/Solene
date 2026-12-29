@@ -63,26 +63,12 @@ impl State {
             if self.browser.tab(id).is_some_and(|tab| tab.is_asleep()) {
                 self.wake_tab(id);
             }
-            let internal_refresh = self.browser.active_tab().and_then(|tab| {
-                let url = tab.url.clone();
-                if url.starts_with("solene://history") {
-                    if self.session.history_pending.is_none() {
-                        Some(url)
-                    } else {
-                        None
-                    }
-                } else if url.starts_with("solene://downloads") {
-                    Some(url)
-                } else {
-                    None
-                }
-            });
-            if let Some(url) = internal_refresh {
-                if url.starts_with("solene://downloads") {
-                    crate::parts::downloads::shown(self);
-                } else {
-                    self.request_history_list();
-                }
+            if self
+                .browser
+                .active_tab()
+                .is_some_and(|tab| tab.url.starts_with("solene://downloads"))
+            {
+                crate::parts::downloads::shown(self);
             }
             self.sync_view_state();
             self.maybe_send_extension_window_report();
@@ -136,22 +122,6 @@ impl State {
         let collapsed = !self.config.layout.collapsed;
         self.update_settings(|config| config.layout.collapsed = collapsed);
         self.config.layout.collapsed = collapsed;
-    }
-
-    pub(crate) fn toggle_bookmark_active(&mut self) {
-        if self.private_window {
-            return;
-        }
-        let Some(tab) = self.browser.active_tab() else {
-            return;
-        };
-        if tab.is_new_tab() {
-            return;
-        }
-        let bookmarks = self.store.bookmarks();
-        if bookmarks.remove_url(&tab.url) == 0 {
-            bookmarks.add(solene_store::ROOT_FOLDER, None, &tab.title, &tab.url);
-        }
     }
 
     pub(crate) fn sidebar_drag_start(&mut self) {

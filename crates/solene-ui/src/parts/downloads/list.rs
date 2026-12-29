@@ -5,7 +5,7 @@ use std::path::Path;
 use rune::{Color, Cx, El, Icon, Key, ScrollSpec, Tx, col, row};
 use solene_engine::{DownloadAction, DownloadEntry, DownloadStatus, EngineCommand};
 use solene_services::filenames::{size_text, speed_text, time_left_text};
-use solene_services::sun::{Zone, date_text};
+use solene_services::sun::{Zone, day_label};
 use solene_store::DownloadState;
 
 use crate::icons;
@@ -442,7 +442,6 @@ pub(super) fn page(s: &State, t: &ThemeTokens, _cx: &mut Cx<Shell>) -> El {
     let wanted = s.parts.downloads.find.text.trim().to_lowercase();
     let zone = Zone::system();
     let now = solene_store::now() / 1000;
-    let today = date_text(now, now, &zone);
     let mut groups: Vec<(String, Vec<El>)> = Vec::new();
     for item in all {
         let found = wanted.is_empty()
@@ -451,8 +450,7 @@ pub(super) fn page(s: &State, t: &ThemeTokens, _cx: &mut Cx<Shell>) -> El {
         if !found {
             continue;
         }
-        let day = date_text(item.time.unwrap_or(now), now, &zone);
-        let day = if day == today { "Today".into() } else { day };
+        let day = day_label(item.time.unwrap_or(now), now, &zone);
         let row = item_row(t, "download", &item);
         match groups.last_mut().filter(|(last, _)| *last == day) {
             Some((_, rows)) => rows.push(row),

@@ -867,10 +867,8 @@ impl State {
             EngineEvent::DownloadChanged { change, download } => {
                 self.on_download_changed(change, download)
             }
-            EngineEvent::HistoryListResult {
-                request_id,
-                entries,
-            } => self.on_history_list_result(request_id, entries),
+            // The history on screen comes from Solene's own store.
+            EngineEvent::HistoryListResult { .. } => false,
             EngineEvent::AutocompleteResults {
                 request_id,
                 entries,

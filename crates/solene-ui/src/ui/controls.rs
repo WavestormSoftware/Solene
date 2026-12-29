@@ -211,7 +211,7 @@ pub(crate) fn switch(
     is_on: bool,
     set: impl Fn(&mut State, bool, &mut Tx) + 'static,
 ) -> El {
-    let (w, h, pad) = (36.0, 22.0, 2.0);
+    let (w, h, pad) = (40.0, 24.0, 3.0);
     let knob = h - pad * 2.0;
     let track = if is_on { t.accent } else { t.text.alpha(0.22) };
     let knob_fill = if is_on { t.accent_text } else { Color::WHITE };
@@ -389,7 +389,10 @@ pub(crate) fn select(
     let title = options
         .iter()
         .find(|(value, _)| value == current)
-        .map_or_else(|| current.to_string(), |(_, title)| title.clone());
+        .map_or_else(
+            || current.to_string(),
+            |(_, title)| title.trim().to_string(),
+        );
     let id = key.to_string();
     let list = format!("{key}-list");
     let toggle = id.clone();

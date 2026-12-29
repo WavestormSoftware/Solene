@@ -91,10 +91,6 @@ pub(crate) fn run_action(
             state.go_forward();
             true
         }
-        "bookmark.toggle" => {
-            state.toggle_bookmark_active();
-            true
-        }
         "menu.main" | "menu.open" => {
             state.toggle_menu(MenuKind::Main, Some(tx));
             true
@@ -134,18 +130,6 @@ pub(crate) fn run_action(
         "window.quit" => {
             state.send_closing_extension_window_report();
             tx.quit();
-            true
-        }
-        "history.open" => {
-            state.open_history_page();
-            true
-        }
-        "bookmarks.open" => {
-            state.open_bookmarks_page();
-            true
-        }
-        "bookmarks.import" => {
-            state.import_bookmarks_dialog();
             true
         }
         "window.private" => {

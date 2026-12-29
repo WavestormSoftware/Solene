@@ -76,9 +76,9 @@ fn tab_and_bookmark_actions_update_state() {
     state.navigate_active("https://example.com/");
     assert!(state.can_bookmark());
     assert!(!state.bookmarked_active());
-    state.toggle_bookmark_active();
+    crate::parts::library::toggle_active(&mut state);
     assert!(state.bookmarked_active());
-    state.toggle_bookmark_active();
+    crate::parts::library::toggle_active(&mut state);
     assert!(!state.bookmarked_active());
 }
 
