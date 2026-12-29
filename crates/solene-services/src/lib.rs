@@ -9,6 +9,7 @@ pub mod desktop;
 pub mod filenames;
 pub mod omnibox;
 pub mod password;
+pub mod pdf;
 pub mod readability;
 pub mod sun;
 pub mod tabs;

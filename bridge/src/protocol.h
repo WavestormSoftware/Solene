@@ -13,7 +13,7 @@
 
 namespace solene::protocol {
 
-inline constexpr u64 HASH = 0xc8d33b5af60820a8;
+inline constexpr u64 HASH = 0x4daaae18cc57f0f7;
 
 struct ViewportSize {
     u32 width { 0 };
@@ -418,9 +418,6 @@ struct PrintOptions {
     bool landscape { false };
     f32 scale { 0 };
     bool backgrounds { false };
-    bool headers { false };
-    // Such as `1-3, 7`; empty prints everything.
-    String pages {};
 };
 
 struct SelectItem {

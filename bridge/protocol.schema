@@ -400,9 +400,6 @@ struct PrintOptions {
     landscape: bool
     scale: f32
     backgrounds: bool
-    headers: bool
-    /// Such as `1-3, 7`; empty prints everything.
-    pages: str
 }
 
 struct SelectItem {

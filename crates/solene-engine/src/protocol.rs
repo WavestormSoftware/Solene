@@ -8,7 +8,7 @@ use solene_core::{
 use std::os::fd::OwnedFd;
 
 /// Changes with the schema. The bridge refuses to start when its hash differs.
-pub const PROTOCOL_HASH: u64 = 0xc8d33b5af60820a8;
+pub const PROTOCOL_HASH: u64 = 0x4daaae18cc57f0f7;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewportSize {
@@ -1663,9 +1663,6 @@ pub struct PrintOptions {
     pub landscape: bool,
     pub scale: f32,
     pub backgrounds: bool,
-    pub headers: bool,
-    /// Such as `1-3, 7`; empty prints everything.
-    pub pages: String,
 }
 
 impl Wire for PrintOptions {
@@ -1678,9 +1675,7 @@ impl Wire for PrintOptions {
         + <f32 as Wire>::MIN_SIZE
         + <bool as Wire>::MIN_SIZE
         + <f32 as Wire>::MIN_SIZE
-        + <bool as Wire>::MIN_SIZE
-        + <bool as Wire>::MIN_SIZE
-        + <String as Wire>::MIN_SIZE;
+        + <bool as Wire>::MIN_SIZE;
 
     fn encode(&self, out: &mut Vec<u8>) {
         self.path.encode(out);
@@ -1693,8 +1688,6 @@ impl Wire for PrintOptions {
         self.landscape.encode(out);
         self.scale.encode(out);
         self.backgrounds.encode(out);
-        self.headers.encode(out);
-        self.pages.encode(out);
     }
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
@@ -1708,8 +1701,6 @@ impl Wire for PrintOptions {
         let landscape = Wire::decode(reader)?;
         let scale = Wire::decode(reader)?;
         let backgrounds = Wire::decode(reader)?;
-        let headers = Wire::decode(reader)?;
-        let pages = Wire::decode(reader)?;
         Ok(Self {
             path,
             paper_width,
@@ -1721,8 +1712,6 @@ impl Wire for PrintOptions {
             landscape,
             scale,
             backgrounds,
-            headers,
-            pages,
         })
     }
 }

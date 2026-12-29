@@ -81,10 +81,6 @@ void BridgeEngine::handle(commands::PrintToPdf const& command)
         reply_error(command, Failure::InvalidRequest, "the PDF needs an absolute path"sv);
         return;
     }
-    if (options.headers || !options.pages.bytes_as_string_view().is_whitespace()) {
-        reply_error(command, Failure::Unsupported, "the engine prints no headers and no page ranges"sv);
-        return;
-    }
 #if SOLENE_ENGINE_PATCHED
     WebView::PrintOptions print {
         .paper_size = { to_points(options.paper_width), to_points(options.paper_height) },

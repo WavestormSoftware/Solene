@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use rune::{El, FileDialogOptions, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, row};
 use solene_engine::{EngineCommand, EngineError, PrintOptions};
+use solene_services::pdf::{self, Headers, page_ranges};
+use solene_services::sun::{Zone, date_text};
 
 use super::printer::{self, Printers, Spool};
 use super::{calendar, files, jobs, problem, shown_view};
@@ -62,20 +64,27 @@ fn usual_paper(locale: &str) -> &'static str {
     }
 }
 
-/// `1-3, 7` as the engine reads it, or nothing when it is no list of pages.
-fn page_list(text: &str) -> Option<String> {
-    let number = |text: &str| text.trim().parse::<u32>().ok().filter(|n| *n > 0);
-    let mut parts = Vec::new();
-    for part in text.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-        parts.push(match part.split_once(['-', '–']) {
-            Some((from, to)) => {
-                let (from, to) = (number(from)?, number(to)?);
-                (from <= to).then(|| format!("{from}-{to}"))?
-            }
-            None => number(part)?.to_string(),
-        });
+/// What Solene does to the file after the engine.
+struct Finish {
+    ranges: Vec<std::ops::RangeInclusive<u32>>,
+    headers: Option<Headers>,
+}
+
+impl Finish {
+    fn run(&self, path: &std::path::Path) -> Result<(), String> {
+        if self.ranges.is_empty() && self.headers.is_none() {
+            return Ok(());
+        }
+        let finished = std::fs::read(path)
+            .map_err(|error| error.to_string())
+            .and_then(|file| pdf::finish(&file, &self.ranges, self.headers.as_ref()))
+            .and_then(|file| std::fs::write(path, file).map_err(|error| error.to_string()));
+        if finished.is_err() {
+            // Not what was asked for, so it must not look like it.
+            let _ = std::fs::remove_file(path);
+        }
+        finished
     }
-    Some(parts.join(", "))
 }
 
 impl Print {
@@ -86,14 +95,19 @@ impl Print {
             .unwrap_or(&PAPERS[0])
     }
 
-    fn options(&self, path: String) -> Option<PrintOptions> {
-        let margin = match self.margin {
+    /// In millimetres.
+    fn margin(&self) -> f32 {
+        match self.margin {
             "none" => 0.0,
-            "small" => 6.0,
+            "small" => 8.0,
             _ => 13.0,
-        };
+        }
+    }
+
+    fn options(&self, path: String) -> PrintOptions {
+        let margin = self.margin();
         let (_, _, _, paper_width, paper_height) = *self.paper();
-        Some(PrintOptions {
+        PrintOptions {
             path,
             paper_width,
             paper_height,
@@ -104,10 +118,7 @@ impl Print {
             landscape: self.landscape,
             scale: self.scale as f32 / 100.0,
             backgrounds: self.backgrounds,
-            // They are printed in the margin, so without one there is no room.
-            headers: self.headers && margin > 0.0,
-            pages: page_list(&self.pages.text)?,
-        })
+        }
     }
 }
 
@@ -145,26 +156,49 @@ fn title(s: &State) -> String {
         .into()
 }
 
-/// Have the engine write the file, then go on.
+/// Have the engine write the file and finish it, then go on.
 fn write(
     s: &mut State,
     path: PathBuf,
-    then: impl FnOnce(&mut State, Result<(), EngineError>) + 'static,
+    then: impl FnOnce(&mut State, Result<(), String>) + Send + 'static,
 ) {
     let Some(view_id) = shown_view(s) else { return };
-    let Some(path) = path.to_str().map(str::to_string) else {
+    let Some(name) = path.to_str().map(str::to_string) else {
         return problem(s, "Choose a folder with a plain name");
     };
-    let Some(options) = s.parts.tools.print.options(path) else {
+    let print = &s.parts.tools.print;
+    let Some(ranges) = page_ranges(&print.pages.text) else {
         return;
     };
+    let options = print.options(name);
+    let (now, zone) = (solene_store::now() / 1000, Zone::system());
+    // They are printed in the margin, so without one there is no room.
+    let headers = (print.headers && print.margin() > 0.0).then(|| Headers {
+        title: title(s),
+        // A sheet is kept longer than a year, so the date always has one.
+        date: date_text(now, 0, &zone),
+        address: s
+            .browser
+            .active_tab()
+            .map(|tab| tab.url.clone())
+            .unwrap_or_default(),
+        side: print.margin() * 72.0 / 25.4,
+    });
+    let finish = Finish { ranges, headers };
     s.request(
         |request_id| EngineCommand::PrintToPdf {
             request_id,
             view_id,
             options,
         },
-        then,
+        move |s, written| match written {
+            Ok(()) => jobs::run(
+                s,
+                move || finish.run(&path),
+                move |s, done, _| then(s, done),
+            ),
+            Err(error) => then(s, Err(reason(&error))),
+        },
     );
 }
 
@@ -178,7 +212,7 @@ fn reason(error: &EngineError) -> String {
 }
 
 fn save(s: &mut State, tx: &mut Tx) {
-    if page_list(&s.parts.tools.print.pages.text).is_none() {
+    if page_ranges(&s.parts.tools.print.pages.text).is_none() {
         return;
     }
     let mut options = FileDialogOptions::new().filter("PDF", &["pdf"]);
@@ -190,7 +224,7 @@ fn save(s: &mut State, tx: &mut Tx) {
             Ok(Some(path)) => {
                 write(s, path.clone(), move |s, result| match result {
                     Ok(()) => files::saved(s, path),
-                    Err(error) => problem(s, format!("No PDF: {}", reason(&error))),
+                    Err(error) => problem(s, format!("No PDF: {}", error)),
                 });
                 close(s, tx);
             }
@@ -206,7 +240,7 @@ fn print(s: &mut State, tx: &mut Tx) {
     let Some(name) = state.printers.usual.clone() else {
         return;
     };
-    if page_list(&state.pages.text).is_none() {
+    if page_ranges(&state.pages.text).is_none() {
         return;
     }
     let (media, title) = (state.paper().2, title(s));
@@ -216,7 +250,7 @@ fn print(s: &mut State, tx: &mut Tx) {
     };
     write(s, spool.file(), move |s, result| {
         if let Err(error) = result {
-            return problem(s, format!("Nothing was printed: {}", reason(&error)));
+            return problem(s, format!("Nothing was printed: {error}"));
         }
         let shown = name.clone();
         let work = move || {
@@ -240,7 +274,7 @@ pub(super) fn overlay(s: &State, t: &ThemeTokens) -> Option<El> {
     }
     let is_open = |key: &str| s.popover.as_deref() == Some(key);
     let papers = PAPERS.iter().map(|paper| (paper.0.into(), paper.1.into()));
-    let good = page_list(&print.pages.text).is_some();
+    let good = page_ranges(&print.pages.text).is_some();
     let names = &print.printers.names;
     let mut rows = Vec::new();
     if names.len() > 1 {
@@ -437,6 +471,25 @@ mod tests {
     use solene_engine::EngineEvent;
 
     /// The options that were sent, after telling that the file is written.
+    /// The smallest PDF with two pages.
+    fn two_sheets() -> String {
+        let page = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<<>>>>";
+        let objects = [
+            "<</Type/Catalog/Pages 2 0 R>>",
+            "<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>",
+            page,
+            page,
+        ];
+        let mut file = "%PDF-1.4\n".to_string();
+        let mut table = "xref\n0 5\n0000000000 65535 f \n".to_string();
+        for (n, object) in objects.iter().enumerate() {
+            table += &format!("{:010} 00000 n \n", file.len());
+            file += &format!("{} 0 obj{object}endobj\n", n + 1);
+        }
+        let start = file.len();
+        file + &table + &format!("trailer<</Size 5/Root 1 0 R>>\nstartxref\n{start}\n%%EOF")
+    }
+
     fn printed(rt: &mut Rt) -> PrintOptions {
         let sent = rt.take();
         let [
@@ -449,21 +502,17 @@ mod tests {
         else {
             panic!("{sent:?}");
         };
+        let _ = std::fs::write(&options.path, two_sheets());
         rt.tell(EngineEvent::Reply {
             request_id: *request_id,
             reply: Ok(solene_engine::EngineReply::Empty),
         });
+        rt.wait();
         options.clone()
     }
 
     #[test]
-    fn pages_are_written_as_people_write_them() {
-        assert_eq!(page_list(""), Some(String::new()));
-        assert_eq!(page_list(" 1-3 ,7,"), Some("1-3, 7".into()));
-        assert_eq!(page_list("2 – 4"), Some("2-4".into()));
-        for wrong in ["0", "3-1", "a", "1-", "1--2", "-1", "1;2"] {
-            assert_eq!(page_list(wrong), None, "{wrong}");
-        }
+    fn paper_follows_the_country() {
         assert_eq!(usual_paper("en_US.UTF-8"), "letter");
         assert_eq!(usual_paper("nl_NL.UTF-8"), "a4");
     }
@@ -491,9 +540,35 @@ mod tests {
         assert!(!rt.shows("print-dialog"));
         let options = printed(&mut rt);
         assert_eq!(options.path, "/nowhere/Example.pdf");
-        assert!(options.landscape && options.backgrounds && !options.headers);
+        assert!(options.landscape && options.backgrounds);
         assert_eq!((options.margin_top, options.scale), (0.0, 1.0));
         assert_eq!(rt.notices(), ["Saved Example.pdf"]);
+    }
+
+    #[test]
+    fn chosen_pages_get_their_headers_after_the_engine() {
+        let folder = std::env::temp_dir().join(format!("solene-print-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut rt = Rt::with_page(5);
+        for (pages, notice) in [("2", "Saved"), ("7", "No PDF: the page has only 2 sheets")] {
+            let path = folder.join(format!("{pages}.pdf"));
+            rt.act("page.print");
+            rt.wait();
+            rt.change(move |s, _| s.parts.tools.print.pages = TextEdit::new(pages));
+            rt.click("print-save");
+            rt.rt
+                .resolve_file_dialog(Some(path.clone().into()))
+                .unwrap();
+            rt.settle();
+            printed(&mut rt);
+            let last = rt.notices().last().unwrap().to_string();
+            assert!(last.starts_with(notice), "{last}");
+            let file = std::fs::read(&path).unwrap_or_default();
+            let has = |text: &str| file.windows(text.len()).any(|part| part == text.as_bytes());
+            assert_eq!(has("2 / 2"), pages == "2");
+            assert!(!has("1 / 2"));
+        }
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

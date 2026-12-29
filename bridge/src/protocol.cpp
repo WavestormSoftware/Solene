@@ -532,7 +532,7 @@ struct Wire<protocol::ScreenshotArea> : EnumWire<protocol::ScreenshotArea, 2> { 
 
 template<>
 struct Wire<protocol::PrintOptions> {
-    static constexpr size_t min_size = Wire<String>::min_size + Wire<f32>::min_size + Wire<f32>::min_size + Wire<f32>::min_size + Wire<f32>::min_size + Wire<f32>::min_size + Wire<f32>::min_size + Wire<bool>::min_size + Wire<f32>::min_size + Wire<bool>::min_size + Wire<bool>::min_size + Wire<String>::min_size;
+    static constexpr size_t min_size = Wire<String>::min_size + Wire<f32>::min_size + Wire<f32>::min_size + Wire<f32>::min_size + Wire<f32>::min_size + Wire<f32>::min_size + Wire<f32>::min_size + Wire<bool>::min_size + Wire<f32>::min_size + Wire<bool>::min_size;
     static void write(Writer& writer, protocol::PrintOptions const& value)
     {
         writer.write(value.path);
@@ -545,8 +545,6 @@ struct Wire<protocol::PrintOptions> {
         writer.write(value.landscape);
         writer.write(value.scale);
         writer.write(value.backgrounds);
-        writer.write(value.headers);
-        writer.write(value.pages);
     }
     static protocol::PrintOptions read(Reader& reader)
     {
@@ -561,8 +559,6 @@ struct Wire<protocol::PrintOptions> {
         value.landscape = reader.read<bool>();
         value.scale = reader.read<f32>();
         value.backgrounds = reader.read<bool>();
-        value.headers = reader.read<bool>();
-        value.pages = reader.read<String>();
         return value;
     }
 };
