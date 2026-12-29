@@ -11,17 +11,6 @@
 
 namespace solene {
 
-static std::string to_std_string(ByteString const& value)
-{
-    return std::string { value.characters(), value.length() };
-}
-
-static std::string to_std_string(String const& value)
-{
-    auto bytes = value.to_byte_string();
-    return to_std_string(bytes);
-}
-
 void BridgeEngine::initialize_history()
 {
     if (m_history_initialized)
@@ -102,76 +91,34 @@ void BridgeView::did_change_visited_page_title(URL::URL const& url, String const
     m_engine.record_history_title(url, title);
 }
 
-void BridgeEngine::handle_history_list(Command const& command)
+void BridgeEngine::handle(commands::HistoryList const& command)
 {
-    emit_reply(command.request_id, SOLENE_STATUS_OK);
-
-    if (!m_history_store) {
-        solene_event event {};
-        event.type = SOLENE_EVENT_HISTORY_LIST;
-        event.u.history_list.request_id = command.request_id;
-        event.u.history_list.entry_count = 0;
-        event.u.history_list.reserved = 0;
-        event.u.history_list.entries = nullptr;
-        emit(event);
-        return;
+    events::HistoryListResult result { .request_id = command.request_id };
+    if (m_history_store) {
+        auto limit = command.limit == 0 ? 100uz : command.limit;
+        for (auto const& entry : m_history_store->list_entries(command.query, command.offset, limit)) {
+            result.entries.append({
+                .url = entry.url,
+                .title = entry.title.value_or({}),
+                .visit_count = static_cast<i64>(entry.visit_count),
+                .last_visited_unix = entry.last_visited_time.seconds_since_epoch(),
+            });
+        }
     }
-
-    auto query = StringView { command.text.data(), command.text.size() };
-    auto offset = static_cast<size_t>(command.offset);
-    auto limit = command.limit == 0 ? 100uz : std::min<size_t>(command.limit, 1000);
-    auto entries = m_history_store->list_entries(query, offset, limit);
-
-    std::vector<std::string> urls;
-    std::vector<std::string> titles;
-    urls.reserve(entries.size());
-    titles.reserve(entries.size());
-    std::vector<solene_history_entry> out;
-    out.reserve(entries.size());
-
-    for (auto const& entry : entries) {
-        urls.push_back(to_std_string(entry.url));
-        if (entry.title.has_value())
-            titles.push_back(to_std_string(*entry.title));
-        else
-            titles.emplace_back();
-    }
-
-    for (size_t i = 0; i < entries.size(); ++i) {
-        auto const& entry = entries[i];
-        solene_history_entry item {};
-        item.url.data = urls[i].data();
-        item.url.len = urls[i].size();
-        item.title.data = titles[i].data();
-        item.title.len = titles[i].size();
-        item.visit_count = entry.visit_count;
-        item.last_visited_unix = entry.last_visited_time.seconds_since_epoch();
-        out.push_back(item);
-    }
-
-    solene_event event {};
-    event.type = SOLENE_EVENT_HISTORY_LIST;
-    event.u.history_list.request_id = command.request_id;
-    event.u.history_list.entry_count = static_cast<uint32_t>(out.size());
-    event.u.history_list.reserved = 0;
-    event.u.history_list.entries = out.empty() ? nullptr : out.data();
-    emit(event);
+    reply_ok(command);
+    emit(result);
 }
 
-void BridgeEngine::handle_history_remove(Command const& command)
+void BridgeEngine::handle(commands::HistoryRemove const& command)
 {
-    if (command.text.empty()) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, 0, 0, "empty history url"sv);
-        return;
-    }
-    auto parsed = URL::Parser::basic_parse(StringView { command.text.data(), command.text.size() });
+    auto parsed = URL::Parser::basic_parse(command.url.bytes_as_string_view());
     if (!parsed.has_value()) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, 0, 0, "invalid history url"sv);
+        reply_error(command, Failure::InvalidRequest, "invalid history url"sv);
         return;
     }
     if (m_history_store)
         m_history_store->remove_entry_for_url(*parsed, WebView::RemoveHistoryEntryEngagements::Yes);
-    emit_reply(command.request_id, SOLENE_STATUS_OK);
+    reply_ok(command);
 }
 
 }

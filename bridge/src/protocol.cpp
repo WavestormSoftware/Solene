@@ -3892,964 +3892,173 @@ ErrorOr<Event> decode_event(ReadonlyBytes message)
     return wire::decode_message<Event>(message);
 }
 
-template<>
-void encode(Vector<u8>& out, commands::CreateView const& message)
-{
-    wire::encode_message(out, 0, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::CloseView const& message)
-{
-    wire::encode_message(out, 1, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::Navigate const& message)
-{
-    wire::encode_message(out, 2, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::Reload const& message)
-{
-    wire::encode_message(out, 3, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::Stop const& message)
-{
-    wire::encode_message(out, 4, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::GoBack const& message)
-{
-    wire::encode_message(out, 5, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::GoForward const& message)
-{
-    wire::encode_message(out, 6, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::Traverse const& message)
-{
-    wire::encode_message(out, 7, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::Resize const& message)
-{
-    wire::encode_message(out, 8, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ReleaseFrame const& message)
-{
-    wire::encode_message(out, 9, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::AnswerPopup const& message)
-{
-    wire::encode_message(out, 10, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::MouseInput const& message)
-{
-    wire::encode_message(out, 11, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::KeyInput const& message)
-{
-    wire::encode_message(out, 12, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::TextInput const& message)
-{
-    wire::encode_message(out, 13, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::SetFocus const& message)
-{
-    wire::encode_message(out, 14, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::SetVisible const& message)
-{
-    wire::encode_message(out, 15, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::SetClipboardText const& message)
-{
-    wire::encode_message(out, 16, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::CopySelection const& message)
-{
-    wire::encode_message(out, 17, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::CutSelection const& message)
-{
-    wire::encode_message(out, 18, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::PasteFromClipboard const& message)
-{
-    wire::encode_message(out, 19, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::AnswerDialog const& message)
-{
-    wire::encode_message(out, 20, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::AnswerClipboardRead const& message)
-{
-    wire::encode_message(out, 21, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::FindInPage const& message)
-{
-    wire::encode_message(out, 22, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::FindNext const& message)
-{
-    wire::encode_message(out, 23, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::FindPrevious const& message)
-{
-    wire::encode_message(out, 24, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::FindEnd const& message)
-{
-    wire::encode_message(out, 25, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ZoomIn const& message)
-{
-    wire::encode_message(out, 26, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ZoomOut const& message)
-{
-    wire::encode_message(out, 27, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ZoomReset const& message)
-{
-    wire::encode_message(out, 28, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ContextMenuAction const& message)
-{
-    wire::encode_message(out, 29, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ExtensionContextMenuClick const& message)
-{
-    wire::encode_message(out, 30, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::DownloadUrl const& message)
-{
-    wire::encode_message(out, 31, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::AnswerPermission const& message)
-{
-    wire::encode_message(out, 32, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::AnswerAuthentication const& message)
-{
-    wire::encode_message(out, 33, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::AnswerFilePicker const& message)
-{
-    wire::encode_message(out, 34, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::AnswerDownloadPath const& message)
-{
-    wire::encode_message(out, 35, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::DownloadAction const& message)
-{
-    wire::encode_message(out, 36, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::SyncDownloads const& message)
-{
-    wire::encode_message(out, 37, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::HistoryList const& message)
-{
-    wire::encode_message(out, 38, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::HistoryRemove const& message)
-{
-    wire::encode_message(out, 39, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ConfigureSearch const& message)
-{
-    wire::encode_message(out, 40, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::AutocompleteQuery const& message)
-{
-    wire::encode_message(out, 41, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ConfigurePresentationGpu const& message)
-{
-    wire::encode_message(out, 42, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::SetViewCpuFrames const& message)
-{
-    wire::encode_message(out, 43, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ExtensionsList const& message)
-{
-    wire::encode_message(out, 44, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ExtensionInstall const& message)
-{
-    wire::encode_message(out, 45, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::AnswerExtensionInstall const& message)
-{
-    wire::encode_message(out, 46, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::AnswerExtensionPermission const& message)
-{
-    wire::encode_message(out, 47, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ExtensionSetEnabled const& message)
-{
-    wire::encode_message(out, 48, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ExtensionRemove const& message)
-{
-    wire::encode_message(out, 49, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ExtensionSetPrivateAllowed const& message)
-{
-    wire::encode_message(out, 50, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ExtensionSetPinned const& message)
-{
-    wire::encode_message(out, 51, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ExtensionSetAllowUnsigned const& message)
-{
-    wire::encode_message(out, 52, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ExtensionClickAction const& message)
-{
-    wire::encode_message(out, 53, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ExtensionOpenOptions const& message)
-{
-    wire::encode_message(out, 54, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ExtensionToggleSidebar const& message)
-{
-    wire::encode_message(out, 55, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ExtensionDispatchShortcut const& message)
-{
-    wire::encode_message(out, 56, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ExtensionReserveShortcuts const& message)
-{
-    wire::encode_message(out, 57, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ExtensionClosePopup const& message)
-{
-    wire::encode_message(out, 58, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ExtensionWindowReport const& message)
-{
-    wire::encode_message(out, 59, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ExtensionWindowRequestDone const& message)
-{
-    wire::encode_message(out, 60, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::HardReload const& message)
-{
-    wire::encode_message(out, 61, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::SetZoom const& message)
-{
-    wire::encode_message(out, 62, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::SetMuted const& message)
-{
-    wire::encode_message(out, 63, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::SetVolume const& message)
-{
-    wire::encode_message(out, 64, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::MediaCommand const& message)
-{
-    wire::encode_message(out, 65, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ExitFullscreen const& message)
-{
-    wire::encode_message(out, 66, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::Screenshot const& message)
-{
-    wire::encode_message(out, 67, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::PrintToPdf const& message)
-{
-    wire::encode_message(out, 68, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::GetPageSource const& message)
-{
-    wire::encode_message(out, 69, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::RunScript const& message)
-{
-    wire::encode_message(out, 70, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::GetViewHistory const& message)
-{
-    wire::encode_message(out, 71, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::SnapshotView const& message)
-{
-    wire::encode_message(out, 72, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::AnswerSelect const& message)
-{
-    wire::encode_message(out, 73, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::AnswerColor const& message)
-{
-    wire::encode_message(out, 74, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::AnswerDate const& message)
-{
-    wire::encode_message(out, 75, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ClickNotification const& message)
-{
-    wire::encode_message(out, 76, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::CloseNotification const& message)
-{
-    wire::encode_message(out, 77, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::SetPreferences const& message)
-{
-    wire::encode_message(out, 78, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::SetProxy const& message)
-{
-    wire::encode_message(out, 79, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::GetSiteInfo const& message)
-{
-    wire::encode_message(out, 80, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::SetSitePermission const& message)
-{
-    wire::encode_message(out, 81, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ListSiteData const& message)
-{
-    wire::encode_message(out, 82, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ClearSite const& message)
-{
-    wire::encode_message(out, 83, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::ClearData const& message)
-{
-    wire::encode_message(out, 84, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::SetBlockList const& message)
-{
-    wire::encode_message(out, 85, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::RemoveBlockList const& message)
-{
-    wire::encode_message(out, 86, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::SetBlockRules const& message)
-{
-    wire::encode_message(out, 87, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::SetBlockingForSite const& message)
-{
-    wire::encode_message(out, 88, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::Fetch const& message)
-{
-    wire::encode_message(out, 89, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::FillLogin const& message)
-{
-    wire::encode_message(out, 90, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::GetProcesses const& message)
-{
-    wire::encode_message(out, 91, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::EndProcess const& message)
-{
-    wire::encode_message(out, 92, message);
-}
-
-template<>
-void encode(Vector<u8>& out, commands::SetDevTools const& message)
-{
-    wire::encode_message(out, 93, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::Reply const& message)
-{
-    wire::encode_message(out, 0, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::LoadStarted const& message)
-{
-    wire::encode_message(out, 1, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::UrlChanged const& message)
-{
-    wire::encode_message(out, 2, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::TitleChanged const& message)
-{
-    wire::encode_message(out, 3, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::LoadProgress const& message)
-{
-    wire::encode_message(out, 4, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::HistoryChanged const& message)
-{
-    wire::encode_message(out, 5, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::LoadFinished const& message)
-{
-    wire::encode_message(out, 6, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::LoadFailed const& message)
-{
-    wire::encode_message(out, 7, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::FrameReady const& message)
-{
-    wire::encode_message(out, 8, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::Crashed const& message)
-{
-    wire::encode_message(out, 9, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::PopupRequested const& message)
-{
-    wire::encode_message(out, 10, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::ViewClosed const& message)
-{
-    wire::encode_message(out, 11, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::CursorChanged const& message)
-{
-    wire::encode_message(out, 12, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::InputMethodStateChanged const& message)
-{
-    wire::encode_message(out, 13, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::ClipboardChanged const& message)
-{
-    wire::encode_message(out, 14, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::DialogRequested const& message)
-{
-    wire::encode_message(out, 15, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::ClipboardReadRequested const& message)
-{
-    wire::encode_message(out, 16, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::FindInPageResult const& message)
-{
-    wire::encode_message(out, 17, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::ZoomChanged const& message)
-{
-    wire::encode_message(out, 18, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::ContextMenuRequested const& message)
-{
-    wire::encode_message(out, 19, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::PermissionRequested const& message)
-{
-    wire::encode_message(out, 20, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::PermissionCancelled const& message)
-{
-    wire::encode_message(out, 21, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::AuthenticationRequested const& message)
-{
-    wire::encode_message(out, 22, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::AuthenticationCancelled const& message)
-{
-    wire::encode_message(out, 23, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::FilePickerRequested const& message)
-{
-    wire::encode_message(out, 24, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::DownloadPathRequested const& message)
-{
-    wire::encode_message(out, 25, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::DownloadChanged const& message)
-{
-    wire::encode_message(out, 26, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::HistoryListResult const& message)
-{
-    wire::encode_message(out, 27, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::AutocompleteResults const& message)
-{
-    wire::encode_message(out, 28, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::ExtensionsChanged const& message)
-{
-    wire::encode_message(out, 29, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::ExtensionsState const& message)
-{
-    wire::encode_message(out, 30, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::ExtensionInstallPrompt const& message)
-{
-    wire::encode_message(out, 31, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::ExtensionPermissionPrompt const& message)
-{
-    wire::encode_message(out, 32, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::ExtensionPermissionClosed const& message)
-{
-    wire::encode_message(out, 33, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::ExtensionNotice const& message)
-{
-    wire::encode_message(out, 34, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::ExtensionWindowRequest const& message)
-{
-    wire::encode_message(out, 35, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::FaviconChanged const& message)
-{
-    wire::encode_message(out, 36, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::IndicatorsChanged const& message)
-{
-    wire::encode_message(out, 37, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::MediaChanged const& message)
-{
-    wire::encode_message(out, 38, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::LinkHovered const& message)
-{
-    wire::encode_message(out, 39, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::TooltipChanged const& message)
-{
-    wire::encode_message(out, 40, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::ThemeColorChanged const& message)
-{
-    wire::encode_message(out, 41, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::FullscreenChanged const& message)
-{
-    wire::encode_message(out, 42, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::SelectRequested const& message)
-{
-    wire::encode_message(out, 43, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::ColorRequested const& message)
-{
-    wire::encode_message(out, 44, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::DateRequested const& message)
-{
-    wire::encode_message(out, 45, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::PickerClosed const& message)
-{
-    wire::encode_message(out, 46, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::NotificationShown const& message)
-{
-    wire::encode_message(out, 47, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::NotificationClosed const& message)
-{
-    wire::encode_message(out, 48, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::ExternalLinkRequested const& message)
-{
-    wire::encode_message(out, 49, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::LoginFieldFocused const& message)
-{
-    wire::encode_message(out, 50, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::LoginFieldBlurred const& message)
-{
-    wire::encode_message(out, 51, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::LoginSubmitted const& message)
-{
-    wire::encode_message(out, 52, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::PageBlockedChanged const& message)
-{
-    wire::encode_message(out, 53, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::RequestsBlocked const& message)
-{
-    wire::encode_message(out, 54, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::ScreenshotReady const& message)
-{
-    wire::encode_message(out, 55, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::PageSource const& message)
-{
-    wire::encode_message(out, 56, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::ScriptResult const& message)
-{
-    wire::encode_message(out, 57, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::ViewHistory const& message)
-{
-    wire::encode_message(out, 58, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::ViewSnapshot const& message)
-{
-    wire::encode_message(out, 59, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::SiteInfoResult const& message)
-{
-    wire::encode_message(out, 60, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::SiteDataResult const& message)
-{
-    wire::encode_message(out, 61, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::Fetched const& message)
-{
-    wire::encode_message(out, 62, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::Processes const& message)
-{
-    wire::encode_message(out, 63, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::DevTools const& message)
-{
-    wire::encode_message(out, 64, message);
-}
-
-template<>
-void encode(Vector<u8>& out, events::ShutdownRequested const& message)
-{
-    wire::encode_message(out, 65, message);
-}
+template<typename Message>
+void encode(Vector<u8>& out, Message const& message)
+{
+    wire::Writer writer { out };
+    writer.write(Message::TAG);
+    writer.write(message);
+}
+
+template void encode(Vector<u8>&, commands::CreateView const&);
+template void encode(Vector<u8>&, commands::CloseView const&);
+template void encode(Vector<u8>&, commands::Navigate const&);
+template void encode(Vector<u8>&, commands::Reload const&);
+template void encode(Vector<u8>&, commands::Stop const&);
+template void encode(Vector<u8>&, commands::GoBack const&);
+template void encode(Vector<u8>&, commands::GoForward const&);
+template void encode(Vector<u8>&, commands::Traverse const&);
+template void encode(Vector<u8>&, commands::Resize const&);
+template void encode(Vector<u8>&, commands::ReleaseFrame const&);
+template void encode(Vector<u8>&, commands::AnswerPopup const&);
+template void encode(Vector<u8>&, commands::MouseInput const&);
+template void encode(Vector<u8>&, commands::KeyInput const&);
+template void encode(Vector<u8>&, commands::TextInput const&);
+template void encode(Vector<u8>&, commands::SetFocus const&);
+template void encode(Vector<u8>&, commands::SetVisible const&);
+template void encode(Vector<u8>&, commands::SetClipboardText const&);
+template void encode(Vector<u8>&, commands::CopySelection const&);
+template void encode(Vector<u8>&, commands::CutSelection const&);
+template void encode(Vector<u8>&, commands::PasteFromClipboard const&);
+template void encode(Vector<u8>&, commands::AnswerDialog const&);
+template void encode(Vector<u8>&, commands::AnswerClipboardRead const&);
+template void encode(Vector<u8>&, commands::FindInPage const&);
+template void encode(Vector<u8>&, commands::FindNext const&);
+template void encode(Vector<u8>&, commands::FindPrevious const&);
+template void encode(Vector<u8>&, commands::FindEnd const&);
+template void encode(Vector<u8>&, commands::ZoomIn const&);
+template void encode(Vector<u8>&, commands::ZoomOut const&);
+template void encode(Vector<u8>&, commands::ZoomReset const&);
+template void encode(Vector<u8>&, commands::ContextMenuAction const&);
+template void encode(Vector<u8>&, commands::ExtensionContextMenuClick const&);
+template void encode(Vector<u8>&, commands::DownloadUrl const&);
+template void encode(Vector<u8>&, commands::AnswerPermission const&);
+template void encode(Vector<u8>&, commands::AnswerAuthentication const&);
+template void encode(Vector<u8>&, commands::AnswerFilePicker const&);
+template void encode(Vector<u8>&, commands::AnswerDownloadPath const&);
+template void encode(Vector<u8>&, commands::DownloadAction const&);
+template void encode(Vector<u8>&, commands::SyncDownloads const&);
+template void encode(Vector<u8>&, commands::HistoryList const&);
+template void encode(Vector<u8>&, commands::HistoryRemove const&);
+template void encode(Vector<u8>&, commands::ConfigureSearch const&);
+template void encode(Vector<u8>&, commands::AutocompleteQuery const&);
+template void encode(Vector<u8>&, commands::ConfigurePresentationGpu const&);
+template void encode(Vector<u8>&, commands::SetViewCpuFrames const&);
+template void encode(Vector<u8>&, commands::ExtensionsList const&);
+template void encode(Vector<u8>&, commands::ExtensionInstall const&);
+template void encode(Vector<u8>&, commands::AnswerExtensionInstall const&);
+template void encode(Vector<u8>&, commands::AnswerExtensionPermission const&);
+template void encode(Vector<u8>&, commands::ExtensionSetEnabled const&);
+template void encode(Vector<u8>&, commands::ExtensionRemove const&);
+template void encode(Vector<u8>&, commands::ExtensionSetPrivateAllowed const&);
+template void encode(Vector<u8>&, commands::ExtensionSetPinned const&);
+template void encode(Vector<u8>&, commands::ExtensionSetAllowUnsigned const&);
+template void encode(Vector<u8>&, commands::ExtensionClickAction const&);
+template void encode(Vector<u8>&, commands::ExtensionOpenOptions const&);
+template void encode(Vector<u8>&, commands::ExtensionToggleSidebar const&);
+template void encode(Vector<u8>&, commands::ExtensionDispatchShortcut const&);
+template void encode(Vector<u8>&, commands::ExtensionReserveShortcuts const&);
+template void encode(Vector<u8>&, commands::ExtensionClosePopup const&);
+template void encode(Vector<u8>&, commands::ExtensionWindowReport const&);
+template void encode(Vector<u8>&, commands::ExtensionWindowRequestDone const&);
+template void encode(Vector<u8>&, commands::HardReload const&);
+template void encode(Vector<u8>&, commands::SetZoom const&);
+template void encode(Vector<u8>&, commands::SetMuted const&);
+template void encode(Vector<u8>&, commands::SetVolume const&);
+template void encode(Vector<u8>&, commands::MediaCommand const&);
+template void encode(Vector<u8>&, commands::ExitFullscreen const&);
+template void encode(Vector<u8>&, commands::Screenshot const&);
+template void encode(Vector<u8>&, commands::PrintToPdf const&);
+template void encode(Vector<u8>&, commands::GetPageSource const&);
+template void encode(Vector<u8>&, commands::RunScript const&);
+template void encode(Vector<u8>&, commands::GetViewHistory const&);
+template void encode(Vector<u8>&, commands::SnapshotView const&);
+template void encode(Vector<u8>&, commands::AnswerSelect const&);
+template void encode(Vector<u8>&, commands::AnswerColor const&);
+template void encode(Vector<u8>&, commands::AnswerDate const&);
+template void encode(Vector<u8>&, commands::ClickNotification const&);
+template void encode(Vector<u8>&, commands::CloseNotification const&);
+template void encode(Vector<u8>&, commands::SetPreferences const&);
+template void encode(Vector<u8>&, commands::SetProxy const&);
+template void encode(Vector<u8>&, commands::GetSiteInfo const&);
+template void encode(Vector<u8>&, commands::SetSitePermission const&);
+template void encode(Vector<u8>&, commands::ListSiteData const&);
+template void encode(Vector<u8>&, commands::ClearSite const&);
+template void encode(Vector<u8>&, commands::ClearData const&);
+template void encode(Vector<u8>&, commands::SetBlockList const&);
+template void encode(Vector<u8>&, commands::RemoveBlockList const&);
+template void encode(Vector<u8>&, commands::SetBlockRules const&);
+template void encode(Vector<u8>&, commands::SetBlockingForSite const&);
+template void encode(Vector<u8>&, commands::Fetch const&);
+template void encode(Vector<u8>&, commands::FillLogin const&);
+template void encode(Vector<u8>&, commands::GetProcesses const&);
+template void encode(Vector<u8>&, commands::EndProcess const&);
+template void encode(Vector<u8>&, commands::SetDevTools const&);
+template void encode(Vector<u8>&, events::Reply const&);
+template void encode(Vector<u8>&, events::LoadStarted const&);
+template void encode(Vector<u8>&, events::UrlChanged const&);
+template void encode(Vector<u8>&, events::TitleChanged const&);
+template void encode(Vector<u8>&, events::LoadProgress const&);
+template void encode(Vector<u8>&, events::HistoryChanged const&);
+template void encode(Vector<u8>&, events::LoadFinished const&);
+template void encode(Vector<u8>&, events::LoadFailed const&);
+template void encode(Vector<u8>&, events::FrameReady const&);
+template void encode(Vector<u8>&, events::Crashed const&);
+template void encode(Vector<u8>&, events::PopupRequested const&);
+template void encode(Vector<u8>&, events::ViewClosed const&);
+template void encode(Vector<u8>&, events::CursorChanged const&);
+template void encode(Vector<u8>&, events::InputMethodStateChanged const&);
+template void encode(Vector<u8>&, events::ClipboardChanged const&);
+template void encode(Vector<u8>&, events::DialogRequested const&);
+template void encode(Vector<u8>&, events::ClipboardReadRequested const&);
+template void encode(Vector<u8>&, events::FindInPageResult const&);
+template void encode(Vector<u8>&, events::ZoomChanged const&);
+template void encode(Vector<u8>&, events::ContextMenuRequested const&);
+template void encode(Vector<u8>&, events::PermissionRequested const&);
+template void encode(Vector<u8>&, events::PermissionCancelled const&);
+template void encode(Vector<u8>&, events::AuthenticationRequested const&);
+template void encode(Vector<u8>&, events::AuthenticationCancelled const&);
+template void encode(Vector<u8>&, events::FilePickerRequested const&);
+template void encode(Vector<u8>&, events::DownloadPathRequested const&);
+template void encode(Vector<u8>&, events::DownloadChanged const&);
+template void encode(Vector<u8>&, events::HistoryListResult const&);
+template void encode(Vector<u8>&, events::AutocompleteResults const&);
+template void encode(Vector<u8>&, events::ExtensionsChanged const&);
+template void encode(Vector<u8>&, events::ExtensionsState const&);
+template void encode(Vector<u8>&, events::ExtensionInstallPrompt const&);
+template void encode(Vector<u8>&, events::ExtensionPermissionPrompt const&);
+template void encode(Vector<u8>&, events::ExtensionPermissionClosed const&);
+template void encode(Vector<u8>&, events::ExtensionNotice const&);
+template void encode(Vector<u8>&, events::ExtensionWindowRequest const&);
+template void encode(Vector<u8>&, events::FaviconChanged const&);
+template void encode(Vector<u8>&, events::IndicatorsChanged const&);
+template void encode(Vector<u8>&, events::MediaChanged const&);
+template void encode(Vector<u8>&, events::LinkHovered const&);
+template void encode(Vector<u8>&, events::TooltipChanged const&);
+template void encode(Vector<u8>&, events::ThemeColorChanged const&);
+template void encode(Vector<u8>&, events::FullscreenChanged const&);
+template void encode(Vector<u8>&, events::SelectRequested const&);
+template void encode(Vector<u8>&, events::ColorRequested const&);
+template void encode(Vector<u8>&, events::DateRequested const&);
+template void encode(Vector<u8>&, events::PickerClosed const&);
+template void encode(Vector<u8>&, events::NotificationShown const&);
+template void encode(Vector<u8>&, events::NotificationClosed const&);
+template void encode(Vector<u8>&, events::ExternalLinkRequested const&);
+template void encode(Vector<u8>&, events::LoginFieldFocused const&);
+template void encode(Vector<u8>&, events::LoginFieldBlurred const&);
+template void encode(Vector<u8>&, events::LoginSubmitted const&);
+template void encode(Vector<u8>&, events::PageBlockedChanged const&);
+template void encode(Vector<u8>&, events::RequestsBlocked const&);
+template void encode(Vector<u8>&, events::ScreenshotReady const&);
+template void encode(Vector<u8>&, events::PageSource const&);
+template void encode(Vector<u8>&, events::ScriptResult const&);
+template void encode(Vector<u8>&, events::ViewHistory const&);
+template void encode(Vector<u8>&, events::ViewSnapshot const&);
+template void encode(Vector<u8>&, events::SiteInfoResult const&);
+template void encode(Vector<u8>&, events::SiteDataResult const&);
+template void encode(Vector<u8>&, events::Fetched const&);
+template void encode(Vector<u8>&, events::Processes const&);
+template void encode(Vector<u8>&, events::DevTools const&);
+template void encode(Vector<u8>&, events::ShutdownRequested const&);
 
 }

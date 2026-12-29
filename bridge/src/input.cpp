@@ -36,151 +36,97 @@ int logical_to_device_coordinate(float value, double device_pixel_ratio)
     return static_cast<int>(std::lround(scaled));
 }
 
-Web::UIEvents::KeyModifier key_modifier_from_bridge(uint32_t modifiers)
-{
-    uint32_t result = 0;
-    if (modifiers & SOLENE_MOD_ALT)
-        result |= static_cast<uint32_t>(Web::UIEvents::Mod_Alt);
-    if (modifiers & SOLENE_MOD_CTRL)
-        result |= static_cast<uint32_t>(Web::UIEvents::Mod_Ctrl);
-    if (modifiers & SOLENE_MOD_SHIFT)
-        result |= static_cast<uint32_t>(Web::UIEvents::Mod_Shift);
-    if (modifiers & SOLENE_MOD_SUPER)
-        result |= static_cast<uint32_t>(Web::UIEvents::Mod_Super);
-    if (modifiers & SOLENE_MOD_KEYPAD)
-        result |= static_cast<uint32_t>(Web::UIEvents::Mod_Keypad);
-    return static_cast<Web::UIEvents::KeyModifier>(result);
-}
-
-bool mouse_event_type_from_bridge(int32_t type, Web::MouseEvent::Type& out)
+Web::MouseEvent::Type to_web(protocol::MouseEventType type)
 {
     switch (type) {
-    case SOLENE_MOUSE_EVENT_MOVE:
-        out = Web::MouseEvent::Type::MouseMove;
-        return true;
-    case SOLENE_MOUSE_EVENT_DOWN:
-        out = Web::MouseEvent::Type::MouseDown;
-        return true;
-    case SOLENE_MOUSE_EVENT_UP:
-        out = Web::MouseEvent::Type::MouseUp;
-        return true;
-    case SOLENE_MOUSE_EVENT_LEAVE:
-        out = Web::MouseEvent::Type::MouseLeave;
-        return true;
-    case SOLENE_MOUSE_EVENT_CANCEL:
-        out = Web::MouseEvent::Type::MouseCancel;
-        return true;
-    case SOLENE_MOUSE_EVENT_WHEEL:
-        out = Web::MouseEvent::Type::MouseWheel;
-        return true;
-    default:
-        return false;
+    case protocol::MouseEventType::Move:
+        return Web::MouseEvent::Type::MouseMove;
+    case protocol::MouseEventType::Down:
+        return Web::MouseEvent::Type::MouseDown;
+    case protocol::MouseEventType::Up:
+        return Web::MouseEvent::Type::MouseUp;
+    case protocol::MouseEventType::Leave:
+        return Web::MouseEvent::Type::MouseLeave;
+    case protocol::MouseEventType::Cancel:
+        return Web::MouseEvent::Type::MouseCancel;
+    case protocol::MouseEventType::Wheel:
+        return Web::MouseEvent::Type::MouseWheel;
     }
+    VERIFY_NOT_REACHED();
 }
 
-bool mouse_button_from_bridge(int32_t button, Web::UIEvents::MouseButton& out)
+Web::UIEvents::MouseButton to_web(protocol::MouseButton button)
 {
     switch (button) {
-    case SOLENE_MOUSE_BUTTON_NONE:
-        out = Web::UIEvents::MouseButton::None;
-        return true;
-    case SOLENE_MOUSE_BUTTON_PRIMARY:
-        out = Web::UIEvents::MouseButton::Primary;
-        return true;
-    case SOLENE_MOUSE_BUTTON_MIDDLE:
-        out = Web::UIEvents::MouseButton::Middle;
-        return true;
-    case SOLENE_MOUSE_BUTTON_SECONDARY:
-        out = Web::UIEvents::MouseButton::Secondary;
-        return true;
-    case SOLENE_MOUSE_BUTTON_BACKWARD:
-        out = Web::UIEvents::MouseButton::Backward;
-        return true;
-    case SOLENE_MOUSE_BUTTON_FORWARD:
-        out = Web::UIEvents::MouseButton::Forward;
-        return true;
-    default:
-        return false;
+    case protocol::MouseButton::None:
+        return Web::UIEvents::MouseButton::None;
+    case protocol::MouseButton::Primary:
+        return Web::UIEvents::MouseButton::Primary;
+    case protocol::MouseButton::Middle:
+        return Web::UIEvents::MouseButton::Middle;
+    case protocol::MouseButton::Secondary:
+        return Web::UIEvents::MouseButton::Secondary;
+    case protocol::MouseButton::Backward:
+        return Web::UIEvents::MouseButton::Backward;
+    case protocol::MouseButton::Forward:
+        return Web::UIEvents::MouseButton::Forward;
     }
+    VERIFY_NOT_REACHED();
 }
 
-bool mouse_buttons_from_bridge(uint32_t buttons, Web::UIEvents::MouseButton& out)
+Web::UIEvents::MouseButton to_web(protocol::MouseButtons buttons)
 {
-    constexpr uint32_t valid_mask = SOLENE_MOUSE_BUTTON_PRIMARY | SOLENE_MOUSE_BUTTON_MIDDLE
-        | SOLENE_MOUSE_BUTTON_SECONDARY | SOLENE_MOUSE_BUTTON_BACKWARD | SOLENE_MOUSE_BUTTON_FORWARD;
-    if (buttons & ~valid_mask)
-        return false;
-
-    uint32_t result = 0;
-    if (buttons & SOLENE_MOUSE_BUTTON_PRIMARY)
-        result |= static_cast<uint32_t>(Web::UIEvents::MouseButton::Primary);
-    if (buttons & SOLENE_MOUSE_BUTTON_MIDDLE)
-        result |= static_cast<uint32_t>(Web::UIEvents::MouseButton::Middle);
-    if (buttons & SOLENE_MOUSE_BUTTON_SECONDARY)
-        result |= static_cast<uint32_t>(Web::UIEvents::MouseButton::Secondary);
-    if (buttons & SOLENE_MOUSE_BUTTON_BACKWARD)
-        result |= static_cast<uint32_t>(Web::UIEvents::MouseButton::Backward);
-    if (buttons & SOLENE_MOUSE_BUTTON_FORWARD)
-        result |= static_cast<uint32_t>(Web::UIEvents::MouseButton::Forward);
-    out = static_cast<Web::UIEvents::MouseButton>(result);
-    return true;
+    using Web::UIEvents::MouseButton;
+    u32 result = 0;
+    auto add = [&](u8 flag, MouseButton button) {
+        if (buttons.has(flag))
+            result |= static_cast<u32>(button);
+    };
+    add(protocol::MouseButtons::PRIMARY, MouseButton::Primary);
+    add(protocol::MouseButtons::MIDDLE, MouseButton::Middle);
+    add(protocol::MouseButtons::SECONDARY, MouseButton::Secondary);
+    add(protocol::MouseButtons::BACKWARD, MouseButton::Backward);
+    add(protocol::MouseButtons::FORWARD, MouseButton::Forward);
+    return static_cast<MouseButton>(result);
 }
 
-bool wheel_precision_from_bridge(int32_t precision, Web::WheelDeltaPrecision& out)
+Web::WheelDeltaPrecision to_web(protocol::WheelPrecision precision)
 {
     switch (precision) {
-    case SOLENE_WHEEL_DISCRETE:
-        out = Web::WheelDeltaPrecision::Discrete;
-        return true;
-    case SOLENE_WHEEL_PRECISE:
-        out = Web::WheelDeltaPrecision::Precise;
-        return true;
-    default:
-        return false;
+    case protocol::WheelPrecision::Discrete:
+        return Web::WheelDeltaPrecision::Discrete;
+    case protocol::WheelPrecision::Precise:
+        return Web::WheelDeltaPrecision::Precise;
     }
+    VERIFY_NOT_REACHED();
 }
 
-bool scroll_gesture_phase_from_bridge(int32_t phase, Web::ScrollGesturePhase& out)
+Web::ScrollGesturePhase to_web(protocol::ScrollGesturePhase phase)
 {
     switch (phase) {
-    case SOLENE_SCROLL_PHASE_NONE:
-        out = Web::ScrollGesturePhase::None;
-        return true;
-    case SOLENE_SCROLL_PHASE_ONGOING:
-        out = Web::ScrollGesturePhase::Ongoing;
-        return true;
-    case SOLENE_SCROLL_PHASE_MOMENTUM:
-        out = Web::ScrollGesturePhase::Momentum;
-        return true;
-    case SOLENE_SCROLL_PHASE_ENDED:
-        out = Web::ScrollGesturePhase::Ended;
-        return true;
-    default:
-        return false;
+    case protocol::ScrollGesturePhase::None:
+        return Web::ScrollGesturePhase::None;
+    case protocol::ScrollGesturePhase::Ongoing:
+        return Web::ScrollGesturePhase::Ongoing;
+    case protocol::ScrollGesturePhase::Momentum:
+        return Web::ScrollGesturePhase::Momentum;
+    case protocol::ScrollGesturePhase::Ended:
+        return Web::ScrollGesturePhase::Ended;
     }
+    VERIFY_NOT_REACHED();
 }
 
-bool modifiers_from_bridge_are_valid(uint32_t modifiers)
+Web::PointerType to_web(protocol::PointerType type)
 {
-    constexpr uint32_t valid_mask = SOLENE_MOD_ALT | SOLENE_MOD_CTRL | SOLENE_MOD_SHIFT | SOLENE_MOD_SUPER | SOLENE_MOD_KEYPAD;
-    return (modifiers & ~valid_mask) == 0;
-}
-
-bool pointer_type_from_bridge(int32_t pointer_type, Web::PointerType& out)
-{
-    switch (pointer_type) {
-    case SOLENE_POINTER_MOUSE:
-        out = Web::PointerType::Mouse;
-        return true;
-    case SOLENE_POINTER_PEN:
-        out = Web::PointerType::Pen;
-        return true;
-    case SOLENE_POINTER_TOUCH:
-        out = Web::PointerType::Touch;
-        return true;
-    default:
-        return false;
+    switch (type) {
+    case protocol::PointerType::Mouse:
+        return Web::PointerType::Mouse;
+    case protocol::PointerType::Pen:
+        return Web::PointerType::Pen;
+    case protocol::PointerType::Touch:
+        return Web::PointerType::Touch;
     }
+    VERIFY_NOT_REACHED();
 }
 
 bool is_defined_key_code(uint32_t value)
@@ -197,36 +143,49 @@ bool is_defined_key_code(uint32_t value)
     return false;
 }
 
-StringView string_view_for(std::string const& text)
-{
-    if (text.empty())
-        return {};
-    return StringView { text.data(), text.size() };
-}
-
-int32_t input_mode_from_bridge(Web::HTML::InputMode input_mode)
+protocol::InputMode from_web(Web::HTML::InputMode input_mode)
 {
     switch (input_mode) {
     case Web::HTML::InputMode::None:
-        return SOLENE_INPUT_MODE_NONE;
+        return protocol::InputMode::None;
     case Web::HTML::InputMode::Text:
-        return SOLENE_INPUT_MODE_TEXT;
+        return protocol::InputMode::Text;
     case Web::HTML::InputMode::Telephone:
-        return SOLENE_INPUT_MODE_TELEPHONE;
+        return protocol::InputMode::Telephone;
     case Web::HTML::InputMode::URL:
-        return SOLENE_INPUT_MODE_URL;
+        return protocol::InputMode::Url;
     case Web::HTML::InputMode::Email:
-        return SOLENE_INPUT_MODE_EMAIL;
+        return protocol::InputMode::Email;
     case Web::HTML::InputMode::Numeric:
-        return SOLENE_INPUT_MODE_NUMERIC;
+        return protocol::InputMode::Numeric;
     case Web::HTML::InputMode::Decimal:
-        return SOLENE_INPUT_MODE_DECIMAL;
+        return protocol::InputMode::Decimal;
     case Web::HTML::InputMode::Search:
-        return SOLENE_INPUT_MODE_SEARCH;
+        return protocol::InputMode::Search;
     }
-    return SOLENE_INPUT_MODE_TEXT;
+    return protocol::InputMode::Text;
 }
 
+// CursorShape lists the standard cursors in Gfx order.
+static_assert(to_underlying(Gfx::StandardCursor::None) == to_underlying(protocol::CursorShape::None));
+static_assert(to_underlying(Gfx::StandardCursor::Arrow) == to_underlying(protocol::CursorShape::Arrow));
+static_assert(to_underlying(Gfx::StandardCursor::Hand) == to_underlying(protocol::CursorShape::Hand));
+
+}
+
+Web::UIEvents::KeyModifier to_web(protocol::KeyModifiers modifiers)
+{
+    u32 result = 0;
+    auto add = [&](u8 flag, Web::UIEvents::KeyModifier modifier) {
+        if (modifiers.has(flag))
+            result |= static_cast<u32>(modifier);
+    };
+    add(protocol::KeyModifiers::ALT, Web::UIEvents::Mod_Alt);
+    add(protocol::KeyModifiers::CTRL, Web::UIEvents::Mod_Ctrl);
+    add(protocol::KeyModifiers::SHIFT, Web::UIEvents::Mod_Shift);
+    add(protocol::KeyModifiers::SUPER_KEY, Web::UIEvents::Mod_Super);
+    add(protocol::KeyModifiers::KEYPAD, Web::UIEvents::Mod_Keypad);
+    return static_cast<Web::UIEvents::KeyModifier>(result);
 }
 
 void BridgeView::install_input_callbacks()
@@ -256,280 +215,181 @@ void BridgeView::detach_input_callbacks()
     on_input_method_state_change = nullptr;
 }
 
-void BridgeEngine::emit_cursor_changed(solene_view_id view_id, Gfx::Cursor const& cursor)
+void BridgeEngine::emit_cursor_changed(u64 view_id, Gfx::Cursor const& cursor)
 {
-    solene_event event {};
-    event.type = SOLENE_EVENT_CURSOR_CHANGED;
-    event.u.cursor_changed.view_id = view_id;
-    event.u.cursor_changed.cursor = SOLENE_CURSOR_ARROW;
-    if (auto const* standard = cursor.get_pointer<Gfx::StandardCursor>()) {
-        auto value = static_cast<int32_t>(*standard);
-        if (value >= SOLENE_CURSOR_NONE && value <= SOLENE_CURSOR_ZOOM_OUT)
-            event.u.cursor_changed.cursor = value;
-    }
     // Image cursors have no bridge shape, so they fall back to Arrow.
-    emit(event);
+    auto shape = protocol::CursorShape::Arrow;
+    if (auto const* standard = cursor.get_pointer<Gfx::StandardCursor>()) {
+        auto value = to_underlying(*standard);
+        if (value >= 0 && value <= to_underlying(protocol::CursorShape::ZoomOut))
+            shape = static_cast<protocol::CursorShape>(value);
+    }
+    emit(events::CursorChanged { .view_id = view_id, .cursor = shape });
 }
 
-void BridgeEngine::emit_input_method_state(solene_view_id view_id, WebView::ViewImplementation::InputMethodState const& state,
+void BridgeEngine::emit_input_method_state(u64 view_id, WebView::ViewImplementation::InputMethodState const& state,
     double device_pixel_ratio)
 {
-    // Keep the UTF-8 buffers alive until emit() returns: the callback borrows their bytes.
-    auto text_before = state.text_before_cursor.to_well_formed_utf8().to_byte_string();
-    auto text_after = state.text_after_cursor.to_well_formed_utf8().to_byte_string();
     double scale = usable_device_pixel_ratio(device_pixel_ratio);
-
-    solene_event event {};
-    event.type = SOLENE_EVENT_INPUT_METHOD_STATE;
-    auto& payload = event.u.input_method_state;
-    payload.view_id = view_id;
-    payload.enabled = state.is_enabled ? 1 : 0;
-    payload.sensitive = state.is_sensitive ? 1 : 0;
-    payload.cursor_position = state.cursor_position;
-    payload.anchor_position = state.anchor_position;
-    payload.text_before_cursor = to_c_str(text_before.view());
-    payload.text_after_cursor = to_c_str(text_after.view());
-    payload.has_caret_rect = state.caret_rect.has_value() ? 1 : 0;
+    Optional<Array<f32, 4>> caret_rect;
     if (state.caret_rect.has_value()) {
         auto const& caret = *state.caret_rect;
-        payload.caret_x = static_cast<float>(caret.x().value() / scale);
-        payload.caret_y = static_cast<float>(caret.y().value() / scale);
-        payload.caret_width = static_cast<float>(caret.width().value() / scale);
-        payload.caret_height = static_cast<float>(caret.height().value() / scale);
+        caret_rect = Array<f32, 4> {
+            static_cast<f32>(caret.x().value() / scale),
+            static_cast<f32>(caret.y().value() / scale),
+            static_cast<f32>(caret.width().value() / scale),
+            static_cast<f32>(caret.height().value() / scale),
+        };
     }
-    payload.input_mode = input_mode_from_bridge(state.input_mode);
-    emit(event);
+    emit(events::InputMethodStateChanged {
+        .view_id = view_id,
+        .state = {
+            .enabled = state.is_enabled,
+            .sensitive = state.is_sensitive,
+            .cursor_position = state.cursor_position,
+            .anchor_position = state.anchor_position,
+            .caret_rect = caret_rect,
+            .input_mode = from_web(state.input_mode),
+            .text_before_cursor = state.text_before_cursor.to_well_formed_utf8(),
+            .text_after_cursor = state.text_after_cursor.to_well_formed_utf8(),
+        },
+    });
 }
 
-void BridgeEngine::handle_mouse_event(Command const& command)
+void BridgeEngine::handle(commands::MouseInput const& command)
 {
-    auto* view = m_views.contains(command.view_id) ? m_views.at(command.view_id).get() : nullptr;
-    if (!view) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
+    auto* view = input_view_for(command);
+    if (!view)
+        return;
+    auto const& input = command.event;
+    if (!std::isfinite(input.x) || !std::isfinite(input.y)
+        || !std::isfinite(input.wheel_delta_x) || !std::isfinite(input.wheel_delta_y)) {
+        reply_error(command, Failure::InvalidRequest, "non-finite mouse event value"sv);
         return;
     }
-    if (!view->accepts_input()) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "view is hidden"sv);
+    if (input.click_count < 0) {
+        reply_error(command, Failure::InvalidRequest, "invalid click count"sv);
         return;
     }
-    if (!modifiers_from_bridge_are_valid(command.modifiers)) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid modifiers"sv);
-        return;
-    }
-
-    Web::MouseEvent event {};
-    if (!mouse_event_type_from_bridge(command.mouse_type, event.type)) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid mouse event type"sv);
-        return;
-    }
-    if (!std::isfinite(command.x) || !std::isfinite(command.y)
-        || !std::isfinite(command.wheel_delta_x) || !std::isfinite(command.wheel_delta_y)) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "non-finite mouse event value"sv);
-        return;
-    }
-    if (command.click_count < 0) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid click count"sv);
-        return;
-    }
-
-    Web::UIEvents::MouseButton button = Web::UIEvents::MouseButton::None;
-    if (!mouse_button_from_bridge(command.mouse_button, button)) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid mouse button"sv);
-        return;
-    }
-    if ((event.type == Web::MouseEvent::Type::MouseDown || event.type == Web::MouseEvent::Type::MouseUp)
-        && button == Web::UIEvents::MouseButton::None) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "mouse press needs a button"sv);
-        return;
-    }
-
-    Web::UIEvents::MouseButton buttons = Web::UIEvents::MouseButton::None;
-    if (!mouse_buttons_from_bridge(command.buttons, buttons)) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid held mouse buttons"sv);
-        return;
-    }
-
-    Web::WheelDeltaPrecision precision = Web::WheelDeltaPrecision::Discrete;
-    if (!wheel_precision_from_bridge(command.wheel_precision, precision)) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid wheel precision"sv);
-        return;
-    }
-    Web::ScrollGesturePhase scroll_phase = Web::ScrollGesturePhase::None;
-    if (!scroll_gesture_phase_from_bridge(command.scroll_phase, scroll_phase)) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid scroll phase"sv);
-        return;
-    }
-    Web::PointerType pointer_type = Web::PointerType::Mouse;
-    if (!pointer_type_from_bridge(command.pointer_type, pointer_type)) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid pointer type"sv);
+    if (input.button == protocol::MouseButton::None
+        && (input.event_type == protocol::MouseEventType::Down || input.event_type == protocol::MouseEventType::Up)) {
+        reply_error(command, Failure::InvalidRequest, "mouse press needs a button"sv);
         return;
     }
 
     // The bridge receives logical CSS pixels, while LibWeb's input events carry device pixels.
     double device_pixel_ratio = usable_device_pixel_ratio(view->device_scale());
-    auto device_x = logical_to_device_coordinate(command.x, device_pixel_ratio);
-    auto device_y = logical_to_device_coordinate(command.y, device_pixel_ratio);
+    auto device_x = logical_to_device_coordinate(input.x, device_pixel_ratio);
+    auto device_y = logical_to_device_coordinate(input.y, device_pixel_ratio);
     Web::DevicePixelPoint position { Web::DevicePixels { device_x }, Web::DevicePixels { device_y } };
 
-    // The C ABI carries no screen origin, so screen_position is viewport-local like position.
+    Web::MouseEvent event {};
+    event.type = to_web(input.event_type);
+    // The protocol carries no screen origin, so screen_position is viewport-local like position.
     event.position = position;
     event.screen_position = position;
-    event.button = button;
-    event.buttons = buttons;
-    event.modifiers = key_modifier_from_bridge(command.modifiers);
-    event.click_count = command.click_count;
+    event.button = to_web(input.button);
+    event.buttons = to_web(input.buttons);
+    event.modifiers = to_web(input.modifiers);
+    event.click_count = input.click_count;
 
     if (event.type == Web::MouseEvent::Type::MouseWheel) {
         // Wheel deltas are CSS pixels in LibWeb, so they are not scaled by the device pixel ratio.
-        event.wheel_delta_x = static_cast<double>(command.wheel_delta_x);
-        event.wheel_delta_y = static_cast<double>(command.wheel_delta_y);
+        auto precision = to_web(input.wheel_precision);
+        event.wheel_delta_x = static_cast<double>(input.wheel_delta_x);
+        event.wheel_delta_y = static_cast<double>(input.wheel_delta_y);
         event.wheel_delta_precision = precision;
         event.wheel_tick_120ths_x = Web::wheel_tick_120ths_from_pixel_delta(event.wheel_delta_x, precision);
         event.wheel_tick_120ths_y = Web::wheel_tick_120ths_from_pixel_delta(event.wheel_delta_y, precision);
-        event.scroll_gesture_phase = scroll_phase;
+        event.scroll_gesture_phase = to_web(input.scroll_phase);
     }
 
-    if (pointer_type != Web::PointerType::Mouse) {
+    if (input.pointer_type != protocol::PointerType::Mouse) {
         // Native mouse input leaves pointer_data empty. Pen and touch need a non-mouse pointer id.
         Web::PointerProperties properties;
-        properties.pointer_id = pointer_type == Web::PointerType::Pen ? 1 : 2;
-        properties.pointer_type = pointer_type;
+        properties.pointer_id = input.pointer_type == protocol::PointerType::Pen ? 1 : 2;
+        properties.pointer_type = to_web(input.pointer_type);
         event.pointer_data = Web::PointerInputData { properties };
     }
 
     // enqueue_input_event assigns the event id and handles thread-safe delivery through the engine's input queue.
     view->enqueue_input_event(std::move(event));
-    emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
+    reply_ok(command);
 }
 
-void BridgeEngine::handle_key_event(Command const& command)
+void BridgeEngine::handle(commands::KeyInput const& command)
 {
-    auto* view = m_views.contains(command.view_id) ? m_views.at(command.view_id).get() : nullptr;
-    if (!view) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
+    auto* view = input_view_for(command);
+    if (!view)
+        return;
+    auto const& input = command.event;
+    if (!is_defined_key_code(input.key_code) || !is_defined_key_code(input.physical_key)
+        || !is_defined_key_code(input.unmodified_key)) {
+        reply_error(command, Failure::InvalidRequest, "invalid key code"sv);
         return;
     }
-    if (!view->accepts_input()) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "view is hidden"sv);
-        return;
-    }
-    if (!modifiers_from_bridge_are_valid(command.modifiers)) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid modifiers"sv);
+    if (input.code_point > 0x10FFFF || (input.code_point >= 0xD800 && input.code_point <= 0xDFFF)) {
+        reply_error(command, Failure::InvalidRequest, "invalid key code point"sv);
         return;
     }
 
+    // Key code 0 is Key_Invalid.
     Web::KeyEvent event {};
-    switch (command.key_type) {
-    case SOLENE_KEY_EVENT_DOWN:
-        event.type = Web::KeyEvent::Type::KeyDown;
-        break;
-    case SOLENE_KEY_EVENT_UP:
-        event.type = Web::KeyEvent::Type::KeyUp;
-        break;
-    default:
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid key event type"sv);
-        return;
-    }
-
-    if (!is_defined_key_code(command.key_code) || !is_defined_key_code(command.physical_key)
-        || !is_defined_key_code(command.unmodified_key)) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid key code"sv);
-        return;
-    }
-    if (command.code_point > 0x10FFFF || (command.code_point >= 0xD800 && command.code_point <= 0xDFFF)) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid key code point"sv);
-        return;
-    }
-
-    event.key = Web::UIEvents::KeyCode::Key_Invalid;
-    if (command.key_code != 0)
-        event.key = static_cast<Web::UIEvents::KeyCode>(command.key_code);
-    else if (command.code_point != 0)
-        event.key = Web::UIEvents::code_point_to_key_code(command.code_point);
-
-    event.modifiers = key_modifier_from_bridge(command.modifiers);
-    event.code_point = command.code_point;
-    event.repeat = command.repeat != 0;
-    event.should_insert_text = command.should_insert_text != 0;
-    event.physical_key = command.physical_key != 0
-        ? static_cast<Web::UIEvents::KeyCode>(command.physical_key)
-        : Web::UIEvents::KeyCode::Key_Invalid;
-    event.unmodified_key = command.unmodified_key != 0
-        ? static_cast<Web::UIEvents::KeyCode>(command.unmodified_key)
-        : Web::UIEvents::KeyCode::Key_Invalid;
+    event.type = input.event_type == protocol::KeyEventType::Down ? Web::KeyEvent::Type::KeyDown : Web::KeyEvent::Type::KeyUp;
+    event.key = static_cast<Web::UIEvents::KeyCode>(input.key_code);
+    if (input.key_code == 0 && input.code_point != 0)
+        event.key = Web::UIEvents::code_point_to_key_code(input.code_point);
+    event.modifiers = to_web(input.modifiers);
+    event.code_point = input.code_point;
+    event.repeat = input.repeat;
+    event.should_insert_text = input.should_insert_text;
+    event.physical_key = static_cast<Web::UIEvents::KeyCode>(input.physical_key);
+    event.unmodified_key = static_cast<Web::UIEvents::KeyCode>(input.unmodified_key);
 
     // enqueue_input_event numbers the event (Web::set_input_event_id), so the bridge leaves id at 0.
     view->enqueue_input_event(std::move(event));
-    emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
+    reply_ok(command);
 }
 
-void BridgeEngine::handle_text_input(Command const& command)
+void BridgeEngine::handle(commands::TextInput const& command)
 {
-    auto* view = m_views.contains(command.view_id) ? m_views.at(command.view_id).get() : nullptr;
-    if (!view) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
+    using protocol::TextInputEvent;
+    auto* view = input_view_for(command);
+    if (!view)
+        return;
+    bool valid = command.event.value.visit(
+        [&](TextInputEvent::SetMarked const& marked) {
+            view->set_marked_text_from_input_method(Utf16String::from_utf8(marked.value));
+            return true;
+        },
+        [&](TextInputEvent::Commit const& commit) {
+            if (commit.replacement_length < 0)
+                return false;
+            view->commit_text_from_input_method(Utf16String::from_utf8(commit.text), commit.replacement_start, commit.replacement_length);
+            return true;
+        },
+        [&](TextInputEvent::Unmark const&) {
+            view->unmark_text_from_input_method();
+            return true;
+        });
+    if (!valid) {
+        reply_error(command, Failure::InvalidRequest, "invalid replacement length"sv);
         return;
     }
-    if (!view->accepts_input()) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "view is hidden"sv);
-        return;
-    }
-
-    auto make_text = [&](Utf16String& out) -> bool {
-        auto parsed = utf8_to_utf16(string_view_for(command.text));
-        if (!parsed.has_value())
-            return false;
-        out = parsed.release_value();
-        return true;
-    };
-
-    switch (command.text_input_type) {
-    case SOLENE_TEXT_INPUT_SET_MARKED: {
-        Utf16String text;
-        if (!make_text(text)) {
-            emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid UTF-8 text"sv);
-            return;
-        }
-        view->set_marked_text_from_input_method(text);
-        break;
-    }
-    case SOLENE_TEXT_INPUT_COMMIT: {
-        if (command.replacement_length < 0) {
-            emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid replacement length"sv);
-            return;
-        }
-        Utf16String text;
-        if (!make_text(text)) {
-            emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid UTF-8 text"sv);
-            return;
-        }
-        view->commit_text_from_input_method(text, command.replacement_start, command.replacement_length);
-        break;
-    }
-    case SOLENE_TEXT_INPUT_UNMARK:
-        view->unmark_text_from_input_method();
-        break;
-    default:
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid text input type"sv);
-        return;
-    }
-
-    emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
+    reply_ok(command);
 }
 
-void BridgeEngine::handle_set_focus(Command const& command)
+void BridgeEngine::handle(commands::SetFocus const& command)
 {
-    auto* view = m_views.contains(command.view_id) ? m_views.at(command.view_id).get() : nullptr;
-    if (!view) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
+    auto* view = view_for(command);
+    if (!view)
+        return;
+    if (!view->accepts_input() && command.focused) {
+        reply_error(command, Failure::InvalidRequest, "view is hidden"sv);
         return;
     }
-    if (!view->accepts_input() && command.flag != 0) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "view is hidden"sv);
-        return;
-    }
-    view->set_has_system_focus(command.flag != 0);
-    emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
+    view->set_has_system_focus(command.focused);
+    reply_ok(command);
 }
 
 }

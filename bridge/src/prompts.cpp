@@ -1,18 +1,9 @@
-// Prompt/confirmation hooks shared by clipboard, permissions, downloads and extensions.
+// Clipboard reads that wait for an answer.
 #include "bridge_internal.h"
 
 namespace solene {
 
-void BridgeEngine::emit_clipboard_read_requested(solene_clipboard_read_id read_id, solene_view_id view_id)
-{
-    solene_event event {};
-    event.type = SOLENE_EVENT_CLIPBOARD_READ_REQUESTED;
-    event.u.clipboard_read_requested.read_id = read_id;
-    event.u.clipboard_read_requested.view_id = view_id;
-    emit(event);
-}
-
-void BridgeEngine::request_clipboard_read(solene_view_id view_id, Function<void(bool)> answer)
+void BridgeEngine::request_clipboard_read(u64 view_id, Function<void(bool)> answer)
 {
     // A detached/closing view or a host without an event callback can never
     // answer: deny immediately instead of leaving a pending callback behind.
@@ -23,10 +14,10 @@ void BridgeEngine::request_clipboard_read(solene_view_id view_id, Function<void(
     }
     auto read_id = m_next_clipboard_read_id++;
     m_pending_clipboard_reads.emplace(read_id, PendingClipboardRead { view_id, std::move(answer) });
-    emit_clipboard_read_requested(read_id, view_id);
+    emit(events::ClipboardReadRequested { .read_id = read_id, .view_id = view_id });
 }
 
-void BridgeEngine::cancel_clipboard_reads_for_view(solene_view_id view_id)
+void BridgeEngine::cancel_clipboard_reads_for_view(u64 view_id)
 {
     // Loop until no entry remains: a callback that re-enters while the view is
     // still alive must not leave a fresh pending read behind.
@@ -56,17 +47,17 @@ void BridgeEngine::cancel_clipboard_reads_for_view(solene_view_id view_id)
     }
 }
 
-void BridgeEngine::handle_answer_clipboard_read(Command const& command)
+void BridgeEngine::handle(commands::AnswerClipboardRead const& command)
 {
-    auto it = m_pending_clipboard_reads.find(command.clipboard_read_id);
+    auto it = m_pending_clipboard_reads.find(command.read_id);
     if (it == m_pending_clipboard_reads.end()) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, 0, 0, "unknown clipboard read"sv);
+        reply_error(command, Failure::InvalidRequest, "unknown clipboard read"sv);
         return;
     }
     auto pending = std::move(it->second);
     m_pending_clipboard_reads.erase(it);
-    bool accept = command.flag != 0;
-    emit_reply(command.request_id, SOLENE_STATUS_OK, pending.view_id);
+    bool accept = command.accept;
+    reply_ok(command, pending.view_id);
     if (pending.answer)
         pending.answer(accept);
 }

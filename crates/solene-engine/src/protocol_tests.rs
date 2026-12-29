@@ -223,3 +223,20 @@ fn pixels_stay_out_of_the_message() {
     assert_eq!((frame.width, frame.stride), (1, 4));
     assert!(frame.pixels.is_empty());
 }
+
+/// Prints what one mouse event costs on its way to the engine:
+/// `cargo test --release -p solene-engine cost_of -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement"]
+fn cost_of_a_mouse_event() {
+    const ROUNDS: u32 = 5_000_000;
+    let command = mouse();
+    let mut bytes = Vec::new();
+    let start = std::time::Instant::now();
+    for _ in 0..ROUNDS {
+        bytes.clear();
+        std::hint::black_box(&command).encode(&mut bytes);
+        std::hint::black_box(EngineCommand::decode(std::hint::black_box(&bytes))).unwrap();
+    }
+    println!("encode and decode: {:?}", start.elapsed() / ROUNDS);
+}
