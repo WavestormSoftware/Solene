@@ -20,6 +20,8 @@ use crate::ui::{self, MEDIUM, size};
 
 /// Around the list, so that tab, gap and page card line up.
 pub(super) const PAD: f32 = 6.0;
+/// Room inside the list for the focus ring of the first row.
+pub(super) const RING: f32 = 3.0;
 pub(crate) const TAB_BAR_HEIGHT: f32 = 36.0;
 const BAR_ROW: f32 = 32.0;
 
@@ -92,7 +94,7 @@ pub(crate) fn sidebar(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
         .absolute(if left { 0.0 } else { kept - width }, 0.0)
         .w(width)
         .h_full()
-        .pt(PAD)
+        .pt(PAD - RING)
         .pb(PAD)
         .child(list(s, t, cx, width));
     let grip = grip(s, t, left).absolute(
@@ -123,6 +125,7 @@ fn list(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, width: f32) -> El {
     let view = col()
         .key("tab-list")
         .w(width)
+        .pt(RING)
         .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec::default())

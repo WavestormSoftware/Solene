@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use rune::{Align, El, Pixels, Side, SurfaceFit, Tx, col, el};
 use solene_core::{TabId, TabState, ViewId};
-use solene_engine::{CpuFrame, PixelFormat};
+use solene_engine::{CpuFrame, EngineCommand, EngineEvent, PixelFormat};
 
 use super::layout::Form;
 use super::row;
@@ -23,6 +23,19 @@ pub(super) struct Latest {
     width: u32,
     height: u32,
     rgba: Vec<u8>,
+}
+
+/// A frame on the GPU can't be read here, so the engine makes the picture:
+/// once the page is quiet for a moment, or now and then while it moves.
+const QUIET: f64 = 0.7;
+const BUSY: f64 = 8.0;
+
+#[derive(Default)]
+pub(super) struct Due {
+    /// The page in front changed since the last look.
+    painted: bool,
+    /// When it changed first and when to take the picture, in poll time.
+    at: Option<(f64, f64)>,
 }
 
 /// The top of a frame at a small size. Four samples a pixel: it runs for
@@ -93,6 +106,71 @@ impl State {
         }
     }
 
+    /// The page in front changed on the GPU.
+    pub(crate) fn picture_changed(&mut self, view: ViewId) {
+        if self.active_view() == Some(view) {
+            self.parts.tabs.due.painted = true;
+        }
+    }
+
+    pub(super) fn poll_picture(&mut self, t: f64, tx: &mut Tx) {
+        let due = &mut self.parts.tabs.due;
+        if std::mem::take(&mut due.painted) {
+            let first = due.at.map_or(t, |(first, _)| first);
+            due.at = Some((first, (t + QUIET).min(first + BUSY)));
+        }
+        let Some((_, at)) = due.at else {
+            return;
+        };
+        if t < at {
+            tx.wake_after(Duration::from_secs_f64(at - t));
+            return;
+        }
+        due.at = None;
+        self.take_picture();
+    }
+
+    /// Ask for a small picture of the page in front. Only a shown page has one.
+    fn take_picture(&mut self) {
+        if !self.config.on("tabs.previews") {
+            return;
+        }
+        let Some((tab, view_id)) = self
+            .browser
+            .active_tab()
+            .and_then(|tab| Some((tab.id, tab.shown_view()?)))
+            .filter(|(_, view)| self.view_is_visible(*view))
+        else {
+            return;
+        };
+        self.query(
+            |request_id| EngineCommand::Thumbnail {
+                request_id,
+                view_id,
+                width: WIDTH as u32,
+                height: HEIGHT as u32,
+            },
+            move |s, event| {
+                // A page that went away or hid in the meantime keeps its old picture.
+                let EngineEvent::ThumbnailReady {
+                    width,
+                    height,
+                    rgba,
+                    ..
+                } = event
+                else {
+                    return;
+                };
+                if s.tab_for_view(view_id) == Some(tab)
+                    && rgba.len() == width as usize * height as usize * 4
+                {
+                    let picture = Pixels::from_rgba(width, height, rgba);
+                    s.parts.tabs.pictures.insert(tab, picture);
+                }
+            },
+        );
+    }
+
     pub(super) fn keep_picture(&mut self) {
         let browser = &self.browser;
         let ui = &mut self.parts.tabs;
@@ -155,6 +233,9 @@ fn state_line(s: &State, tab: &TabState) -> Option<(&'static rune::Icon, &'stati
 }
 
 pub(super) fn overlay(s: &State, t: &ThemeTokens) -> Option<El> {
+    if s.address_focused {
+        return None;
+    }
     let id = s.parts.tabs.preview?;
     let tab = s.browser.tab(id)?;
     let host = host_of_url(&tab.url);
@@ -177,12 +258,10 @@ pub(super) fn overlay(s: &State, t: &ThemeTokens) -> Option<El> {
             .child(ui::plain(t, name, size::SMALL, REGULAR, t.text_muted).nowrap());
     }
     words = words.child(line);
-    let mut card = col()
-        .w(260.0)
-        .clip_rounded(ui::popover_radius(t))
-        .role("tooltip");
+    // The clip has its own element: on the card it would cut off the shadow.
+    let mut inside = col().w_full().clip_rounded(ui::popover_radius(t));
     if let Some(picture) = s.parts.tabs.pictures.get(&id) {
-        card = card
+        inside = inside
             .child(
                 el().w_full()
                     .h(150.0)
@@ -196,8 +275,9 @@ pub(super) fn overlay(s: &State, t: &ThemeTokens) -> Option<El> {
         Form::Top => (Side::Bottom, Align::Start, 6.0),
         _ => (s.away_from_sidebar(), Align::Start, 12.0),
     };
+    let card = col().w(260.0).role("tooltip").child(inside.child(words));
     Some(
-        ui::popover(t, "tab-preview", card.child(words))
+        ui::popover(t, "tab-preview", card)
             // It must never get in the way of the pointer.
             .inert()
             .anchored(row::key(id), side, align, gap),

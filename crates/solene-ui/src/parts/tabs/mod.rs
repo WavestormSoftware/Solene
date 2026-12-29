@@ -55,6 +55,7 @@ pub(crate) struct Ui {
     /// The tab that the preview card is about.
     preview: Option<TabId>,
     latest: Option<preview::Latest>,
+    due: preview::Due,
     pictures: HashMap<TabId, Pixels>,
     switching: Option<switcher::Switching>,
     /// The last tab that a page opened, and that page's tab.
@@ -104,6 +105,7 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             tx.scroll_into_view(row::key(id));
         }
     }
+    s.poll_picture(t, tx);
     let switched = switcher::poll(s, tx);
     sleep::poll(s, t, tx) || switched
 }

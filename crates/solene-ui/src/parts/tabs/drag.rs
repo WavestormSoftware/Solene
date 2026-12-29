@@ -239,7 +239,7 @@ impl State {
         let (mut x, mut y) = (at[0] - grab[0].min(w) - strip::PAD, at[1] - grab[1].min(h));
         match frame.form {
             Form::Top => x += scroll,
-            _ => y += scroll,
+            _ => y += scroll - strip::RING,
         }
         Hole {
             slot: plan.slot_at([x, y, w, h], whole, frame),

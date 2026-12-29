@@ -13,18 +13,18 @@ keyboard in the running browser with the real engine, in a private desktop.
 | Mute, sound icon | works | real, mute by test |  |
 | Middle click, double click, `Ctrl+1` to `9` | works | real |  |
 | `Ctrl+Tab` in recent order with pictures | works | real |  |
-| Groups, multi-select, close others or below | works | test | Groups can be named, coloured and folded |
-| Search in open tabs | works | test |  |
+| Groups, multi-select, close others or below | works | real | Groups can be named, coloured and folded |
+| Search in open tabs | works | real |  |
 | Sleeping tabs | works | real | Tabs with typed text or sound stay awake |
 | Sidebar left, right, icons only, or tabs on top | works | real |  |
-| Undo notice after closing | works | test |  |
+| Undo notice after closing | works | real |  |
 
 ## Address bar and start page
 
 | Feature | State | Tested | Note |
 |---|---|---|---|
 | Suggestions, completion, switch to tab, bangs, sums | works | real |  |
-| Remove a suggestion with `Shift+Delete` | works | test |  |
+| Remove a suggestion with `Shift+Delete` | works | real |  |
 | Paste and go, copy clean link | works | test |  |
 | Start page with sky, clock and favourites | works | real | Dropping a tab on it is not built |
 | Own picture, plain, greeting | works | test |  |
@@ -41,7 +41,7 @@ keyboard in the running browser with the real engine, in a private desktop.
 | Print | partly | test | Sent to the default printer with `lp`. Not tried on paper |
 | Screenshot of the page or a part | works | real |  |
 | Reader view, view source, developer tools | works | real |  |
-| Autoscroll | works | test |  |
+| Autoscroll | works | real |  |
 | Reload without cache | works | real |  |
 | Dark colours for light pages | works | real | Done with a script, can miss parts |
 | Lists on pages | works | real |  |
@@ -52,10 +52,10 @@ keyboard in the running browser with the real engine, in a private desktop.
 | Feature | State | Tested | Note |
 |---|---|---|---|
 | Second window, private window | works | real |  |
-| Move a tab to another window | works | test |  |
+| Move a tab to a new window | works | real |  |
 | Split view | works | real |  |
 | Remembers size and place | partly | real | Wayland lets no app choose its place |
-| Transparency with blur | partly | test | No blur on X11, said so in Settings |
+| Transparency with blur | partly | real, without blur | My test desktop has no blur, so the blur itself is unseen. None on X11, Settings says so |
 
 ## Privacy and network
 

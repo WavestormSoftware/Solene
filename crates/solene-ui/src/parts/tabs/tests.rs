@@ -1,5 +1,5 @@
 use rune::{Env, Key, KeyEvent, Mods, PointerButton, Runtime};
-use solene_core::{TabId, ViewId};
+use solene_core::{RequestId, TabId, ViewId};
 use solene_engine::{EngineCommand, EngineEvent};
 use solene_services::tabs::Pressure;
 
@@ -635,4 +635,40 @@ fn a_video_window_goes_with_its_video_and_is_never_restored() {
             .list()
             .is_empty()
     );
+}
+
+#[test]
+fn a_page_on_the_gpu_gets_its_picture_from_the_engine() {
+    let (mut rt, commands, events) = app();
+    let id = live_tab(&mut rt.state, 71);
+    rt.state.browser.select_tab(id);
+    settle(&mut rt);
+    let asked = |commands: &CommandLog| -> Vec<RequestId> {
+        let taken = take_commands(commands);
+        let ids = taken.iter().filter_map(|command| match command {
+            EngineCommand::Thumbnail { request_id, .. } => Some(*request_id),
+            _ => None,
+        });
+        ids.collect()
+    };
+    assert!(asked(&commands).is_empty());
+    rt.state.picture_changed(ViewId::new(71));
+    for _ in 0..4 {
+        settle(&mut rt);
+    }
+    let requests = asked(&commands);
+    assert_eq!(requests.len(), 1, "once, when the page is quiet");
+    let (width, height) = (4, 2);
+    queue(
+        &events,
+        EngineEvent::ThumbnailReady {
+            request_id: requests[0],
+            view_id: ViewId::new(71),
+            width,
+            height,
+            rgba: vec![255; 32],
+        },
+    );
+    settle(&mut rt);
+    assert!(rt.state.parts.tabs.pictures.contains_key(&id));
 }

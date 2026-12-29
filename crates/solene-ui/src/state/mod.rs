@@ -446,7 +446,7 @@ impl State {
         self.browser.active_tab().and_then(TabState::shown_view)
     }
 
-    fn view_is_visible(&self, view_id: ViewId) -> bool {
+    pub(crate) fn view_is_visible(&self, view_id: ViewId) -> bool {
         self.window_visible
             && (self.visible_views().contains(&view_id) || self.extensions.is_aux_view(view_id))
     }

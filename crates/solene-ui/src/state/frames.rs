@@ -262,6 +262,7 @@ impl State {
                             if let Some(error) = surface.last_error() {
                                 self.gpu.last_error = Some(error);
                             }
+                            self.picture_changed(view_id);
                         }
                         Err(error) => {
                             eprintln!("solene: invalid dma-buf frame: {error}");
