@@ -53,6 +53,30 @@ void BridgeView::request_set_prompt_text(Utf16String const&)
     // The protocol has no event for updating a prompt in place, so ignore it safely.
 }
 
+void BridgeView::request_before_unload(Function<void(bool)> answer)
+{
+    // Nobody sees this view, so nobody can answer.
+    if (!should_emit()) {
+        answer(true);
+        return;
+    }
+    m_before_unload_answer = move(answer);
+    auto dialog_id = m_engine.allocate_dialog_id();
+    m_engine.track_dialog(dialog_id, m_bridge_id, protocol::DialogKind::BeforeUnload);
+    m_engine.emit(events::DialogRequested {
+        .dialog_id = dialog_id,
+        .view_id = m_bridge_id,
+        .kind = protocol::DialogKind::BeforeUnload,
+        .message = "Changes you made may not be saved."_string,
+    });
+}
+
+void BridgeView::answer_before_unload(bool leave)
+{
+    if (auto answer = std::exchange(m_before_unload_answer, nullptr))
+        answer(leave);
+}
+
 void BridgeView::detach_basics()
 {
     m_engine.remove_pending_dialogs_for_view(m_bridge_id);
@@ -227,6 +251,9 @@ void BridgeEngine::handle(commands::AnswerDialog const& command)
             view->prompt_closed(Utf16String::from_utf8(command.text.value_or({})));
         else
             view->prompt_closed({});
+        break;
+    case protocol::DialogKind::BeforeUnload:
+        view->answer_before_unload(command.accept);
         break;
     }
     reply_ok(command, info.view_id);

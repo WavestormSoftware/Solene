@@ -161,6 +161,8 @@ void BridgeEngine::handle(commands::CreateView const& command)
     auto id = m_next_view_id++;
     auto view = std::make_unique<BridgeView>(*this, id, *device_size, static_cast<double>(options.viewport.scale),
         options.private_ ? WebView::IsPrivate::Yes : WebView::IsPrivate::No, m_theme, true, options.opener.value_or(0));
+    if (options.state.has_value())
+        view->set_pending_state(*options.state);
     if (parsed_url.has_value())
         view->set_pending_initial_url(*parsed_url);
     else
@@ -198,6 +200,7 @@ void BridgeEngine::handle(commands::Navigate const& command)
         reply_error(command, Failure::InvalidRequest, "invalid URL"sv);
         return;
     }
+    m_last_used_view = command.view_id;
     view->navigate_to(*parsed);
     reply_ok(command);
 }
@@ -312,6 +315,7 @@ bool BridgeEngine::destroy_view(u64 view_id, bool notify_closed, bool prepare_cl
     // Mark the view detached and remove every callback before resolving pending
     // reads, so an answer callback cannot register a fresh read on this view.
     view->detach_handlers();
+    fail_expected_answers(view_id);
     cancel_clipboard_reads_for_view(view_id);
     remove_pending_prompts_for_view(view_id);
     m_bitmap_frame_refs.erase(view_id);
@@ -350,6 +354,7 @@ void BridgeEngine::destroy_all_views(bool notify)
     }
     m_pending_popups.clear();
     m_pending_dialogs.clear();
+    fail_expected_answers({});
 }
 
 String BridgeEngine::create_popup_view(BridgeView& opener, WebView::CanonicalTraversable& traversable,

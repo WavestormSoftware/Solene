@@ -54,6 +54,9 @@ add_library(solene_bridge SHARED
     src/basics.cpp
     src/prompts.cpp
     src/find_zoom_context.cpp
+    src/page_features.cpp
+    src/pickers.cpp
+    src/media.cpp
     src/downloads.cpp
     src/permissions_auth_files.cpp
     src/history.cpp

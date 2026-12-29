@@ -106,6 +106,11 @@ public:
         return WebView::Application::create_extension_sidebar(owner, window_id, move(extension_id));
     }
 
+    virtual void resolve_external_url_handler(URL::URL const&, WebView::ExternalURLHandlerCallback callback) const override
+    {
+        callback(make_ref_counted<HostURLHandler>(*this));
+    }
+
     virtual Vector<String> browser_shortcuts() const override
     {
         if (m_engine)
@@ -150,6 +155,27 @@ public:
     }
 
 private:
+    // The host knows which app opens an address, so every address has a handler here.
+    class HostURLHandler final : public WebView::ExternalURLHandler {
+    public:
+        explicit HostURLHandler(BridgeApplication const& application)
+            : ExternalURLHandler({}, false)
+            , m_application(application)
+        {
+        }
+
+        // The engine skips its question for a mail address the user clicked. The host still decides.
+        virtual void launch(URL::URL const& url, LaunchCallback on_launched) const override
+        {
+            if (m_application.m_engine)
+                m_application.m_engine->report_external_link(url);
+            on_launched(true);
+        }
+
+    private:
+        BridgeApplication const& m_application;
+    };
+
     // LibWebView registers process-wide SIGINT/SIGTERM handlers on the engine
     // thread. A library host must not silently tear down only the engine while
     // its UI thread keeps running, so forward the signal request to the host

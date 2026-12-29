@@ -16,6 +16,7 @@
 #include <LibCore/Notifier.h>
 #include <LibGfx/Bitmap.h>
 #include <LibCore/Promise.h>
+#include <LibCore/Timer.h>
 #include <LibDatabase/Database.h>
 #include <LibGfx/DrmRenderNode.h>
 #include <LibGfx/SharedImageBuffer.h>
@@ -37,6 +38,16 @@
 #include <LibWebView/HistoryStore.h>
 #include <LibWebView/SearchEngine.h>
 #include <LibWebView/ViewImplementation.h>
+
+// Set when the engine carries the patches in engine/patches. A command that needs one is refused without them.
+#if __has_include(<LibWebView/HostHooks.h>)
+#    define SOLENE_ENGINE_PATCHED 1
+#    include <LibWebView/HostHooks.h>
+#    include <LibWebView/PrintOptions.h>
+#    include <LibWebView/SessionHistorySerialization.h>
+#else
+#    define SOLENE_ENGINE_PATCHED 0
+#endif
 
 #include <atomic>
 #include <cmath>
@@ -136,7 +147,7 @@ public:
     void set_waiting_for_initial_about_blank(bool waiting) { m_waiting_for_initial_about_blank = waiting; }
     void begin_event_reporting();
     void navigate_to(URL::URL const& url);
-    void reload_from_host();
+    void reload_from_host(WebView::BypassCache = WebView::BypassCache::No);
     void stop_loading_from_host();
     void traverse(i32 delta);
     void resize(Web::DevicePixelSize viewport_size, double device_pixel_ratio);
@@ -162,7 +173,18 @@ public:
     void request_confirm(Utf16String const& message);
     void request_prompt(Utf16String const& message, Utf16String const& default_text);
     void request_set_prompt_text(Utf16String const& text);
+    void request_before_unload(Function<void(bool)> answer);
+    void answer_before_unload(bool leave);
     void detach_basics();
+
+    // Implemented in page_features.cpp, pickers.cpp and media.cpp.
+    void set_pending_state(Vector<u8> state) { m_pending_state = move(state); }
+    void report_indicators();
+    bool answer_select(Optional<u32> item_id);
+    bool answer_color(Optional<Color> color, bool done);
+    bool answer_date(Optional<Utf16String> value);
+    void replay_page_features();
+    void reset_page_features();
 
     u64 bridge_id() const { return m_bridge_id; }
     u64 opener_id() const { return m_opener; }
@@ -175,6 +197,17 @@ public:
 
 private:
     void install_callbacks();
+    void install_page_feature_callbacks();
+    void detach_page_feature_callbacks();
+    void install_picker_callbacks();
+    void detach_picker_callbacks();
+    void install_media_callbacks();
+    void detach_media_callbacks();
+    bool restore_pending_state();
+    void report_theme_color(Optional<u32> color);
+    void report_fullscreen(bool fullscreen);
+    void report_picker_closed();
+    void forget_pickers();
     void detach_navigation_listener();
     void handle_navigation_load_start(URL::URL const& url);
     void handle_navigation_load_finish(URL::URL const& url);
@@ -230,7 +263,20 @@ private:
     };
     TrackedState m_tracked;
 
+    // The same for what the page shows beside its content.
+    struct PageFeatures {
+        Vector<u8> favicon_png;
+        Optional<u32> theme_color;
+        protocol::Indicators indicators;
+    };
+    PageFeatures m_features;
+    Function<void(bool)> m_before_unload_answer;
+    Optional<u64> m_select_request;
+    bool m_color_picker_open { false };
+    bool m_date_picker_open { false };
+
     Optional<URL::URL> m_pending_initial_url;
+    Optional<Vector<u8>> m_pending_state;
     u64 m_navigation_listener_id { 0 };
     bool m_has_navigation_listener { false };
     Vector<QueuedDialog> m_suppressed_dialogs;
@@ -301,8 +347,10 @@ public:
     BridgeView* input_view_for(Command const& command)
     {
         auto* view = view_for(command);
-        if (!view || view->accepts_input())
+        if (!view || view->accepts_input()) {
+            m_last_used_view = command.view_id;
             return view;
+        }
         reply_error(command, Failure::InvalidRequest, "view is hidden"sv);
         return nullptr;
     }
@@ -314,6 +362,25 @@ public:
             return true;
         reply_error(command, Failure::Backend, "extensions unavailable"sv);
         return false;
+    }
+
+    template<typename Command>
+    void reply_needs_patched_engine(Command const& command)
+    {
+        reply_error(command, Failure::Unsupported, "this engine build does not carry the patch for it"sv);
+    }
+
+    // Wraps the callback of a command whose answer comes later. It runs at most once, and not when the time limit
+    // passed or the view closed: the command got its error reply then. Safe to call after the engine is gone.
+    template<typename Command, typename Callback>
+    auto when_answered(Command const& command, AK::Duration limit, Callback callback)
+    {
+        auto answer_id = expect_answer(command.request_id, view_id_of(command), limit);
+        return [this, answer_id, callback = std::move(callback), lifetime = lifetime_token()]<typename... Results>(Results&&... results) mutable {
+            auto alive = lifetime.lock();
+            if (alive && m_expected_answers.erase(answer_id) != 0)
+                callback(std::forward<Results>(results)...);
+        };
     }
 
     // Every handler replies exactly once, before the events its command causes.
@@ -394,6 +461,12 @@ public:
     void handle_request_file_picker(u64 view_id, Web::HTML::FileFilter const& filters, Web::HTML::AllowMultipleFiles allow_multiple);
     void remove_pending_prompts_for_view(u64 view_id);
 
+    // Pickers, media and other apps (pickers.cpp / media.cpp).
+    void report_external_link(URL::URL const& url);
+    void initialize_media();
+    void shutdown_media();
+    void report_media(u64 internal_view_id);
+
     // Find, zoom, context menus (find_zoom_context.cpp).
     void emit_find_in_page_result(u64 view_id, size_t current_match_index, Optional<size_t> const& total_match_count);
     void emit_context_menu_requested(u64 view_id, WebView::ContextMenuRequest const& request);
@@ -445,6 +518,8 @@ private:
     void apply_resize(commands::Resize const& command, bool is_latest);
     bool release_frame(u64 view_id, u64 frame_id);
     void configure_gpu(bool enable, Array<u32, 2> render_node, Vector<u64> modifiers);
+    u64 expect_answer(u64 request_id, u64 view_id, AK::Duration limit);
+    void fail_expected_answers(Optional<u64> view_id);
     void send_reply(u64 request_id, u64 view_id, Variant<protocol::EngineReply, protocol::EngineError> reply, StringView message);
     void send_error(u64 request_id, u64 view_id, Failure failure, StringView message);
     void deliver(Attachment const& attachment);
@@ -487,10 +562,21 @@ private:
     std::unordered_map<u64, PendingClipboardRead> m_pending_clipboard_reads;
     String m_clipboard_text;
     u64 m_next_view_id { 1 };
+    // Where the user typed, clicked or navigated last.
+    u64 m_last_used_view { 0 };
     u64 m_next_popup_id { 1 };
     u64 m_next_frame_id { 1 };
     u64 m_next_dialog_id { 1 };
     u64 m_next_clipboard_read_id { 1 };
+
+    // Commands that wait for a page or the network.
+    struct ExpectedAnswer {
+        u64 request_id { 0 };
+        u64 view_id { 0 };
+        NonnullRefPtr<Core::Timer> deadline;
+    };
+    std::unordered_map<u64, ExpectedAnswer> m_expected_answers;
+    u64 m_next_answer_id { 1 };
 
     // History and search suggestions.
     RefPtr<Database::Database> m_history_database;

@@ -212,6 +212,7 @@ void BridgeEngine::run()
                     initialize_history();
                     initialize_downloads();
                     initialize_extensions();
+                    initialize_media();
 
                     m_wake_notifier = Core::Notifier::construct(m_wake_read_fd, Core::Notifier::Type::Read);
                     m_wake_notifier->on_activation = [this] {
@@ -230,6 +231,7 @@ void BridgeEngine::run()
                     m_tearing_down = true;
                     shutdown_extensions();
                     destroy_all_views(true);
+                    shutdown_media();
                     shutdown_downloads();
                     shutdown_history();
                     shutdown_autocomplete();
@@ -291,6 +293,38 @@ void BridgeEngine::send_error(u64 request_id, u64 view_id, Failure failure, Stri
         break;
     }
     send_reply(request_id, view_id, move(error), message);
+}
+
+u64 BridgeEngine::expect_answer(u64 request_id, u64 view_id, AK::Duration limit)
+{
+    auto answer_id = m_next_answer_id++;
+    // The timer is part of the entry it removes, so the handler copies what it needs first.
+    auto deadline = Core::Timer::create_single_shot(limit, [this, answer_id, request_id, view_id] {
+        Core::deferred_invoke([this, answer_id, request_id, view_id, lifetime = lifetime_token()] {
+            auto alive = lifetime.lock();
+            if (alive && m_expected_answers.erase(answer_id) != 0)
+                send_error(request_id, view_id, Failure::Backend, "no answer in time"sv);
+        });
+    });
+    deadline->start();
+    m_expected_answers.emplace(answer_id, ExpectedAnswer { request_id, view_id, move(deadline) });
+    return answer_id;
+}
+
+// Without a view this fails all of them.
+void BridgeEngine::fail_expected_answers(Optional<u64> view_id)
+{
+    Vector<ExpectedAnswer> failed;
+    for (auto it = m_expected_answers.begin(); it != m_expected_answers.end();) {
+        if (view_id.has_value() && it->second.view_id != *view_id) {
+            ++it;
+            continue;
+        }
+        failed.append(std::move(it->second));
+        it = m_expected_answers.erase(it);
+    }
+    for (auto const& answer : failed)
+        send_error(answer.request_id, answer.view_id, Failure::Backend, view_id.has_value() ? "the view closed"sv : "the engine stopped"sv);
 }
 
 void BridgeEngine::deliver(Attachment const& attachment)

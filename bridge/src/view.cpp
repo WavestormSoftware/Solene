@@ -74,6 +74,8 @@ void BridgeView::install_callbacks()
         if (!m_tracked.load_in_progress)
             return;
         m_suppress_bootstrap_frames = false;
+        report_theme_color({});
+        forget_pickers();
         m_tracked.progress = 0.5f;
         if (!should_emit())
             return;
@@ -107,6 +109,7 @@ void BridgeView::install_callbacks()
         m_last_cursor.clear();
         m_last_input_method_state.clear();
         m_has_input_method_state = false;
+        reset_page_features();
         if (!should_emit())
             return;
         m_engine.emit(events::Crashed { .view_id = m_bridge_id, .reason = description });
@@ -144,17 +147,14 @@ void BridgeView::install_callbacks()
     on_request_set_prompt_text = [this](Utf16String const& text) {
         request_set_prompt_text(text);
     };
-    on_request_before_unload = [](String const&, Function<void(bool)> on_complete) {
-        on_complete(true);
+    on_request_before_unload = [this](String const&, Function<void(bool)> on_complete) {
+        request_before_unload(move(on_complete));
     };
     on_request_authentication = [this](AuthenticationRequestId request_id, URL::URL const& url, NavigatesTopLevelTraversable navigates_top_level) {
         m_engine.handle_request_authentication(m_bridge_id, request_id, url, navigates_top_level);
     };
     on_cancel_authentication_request = [this](AuthenticationRequestId request_id) {
         m_engine.handle_cancel_authentication(m_bridge_id, request_id);
-    };
-    on_request_external_url_confirmation = [](URL::URL const&, URL::Origin const&, WebView::ExternalURLHandler const&, Function<void(bool)> on_complete) {
-        on_complete(false);
     };
     on_request_permission = [this](WebView::PermissionPromptRequest const& request, WebView::PermissionPromptCallback on_outcome) {
         m_engine.handle_request_permission(m_bridge_id, request, std::move(on_outcome));
@@ -183,6 +183,9 @@ void BridgeView::install_callbacks()
     };
 
     install_input_callbacks();
+    install_page_feature_callbacks();
+    install_picker_callbacks();
+    install_media_callbacks();
 }
 
 void BridgeView::detach_navigation_listener()
@@ -199,6 +202,9 @@ void BridgeView::detach_handlers()
     detach_navigation_listener();
     detach_input_callbacks();
     detach_basics();
+    detach_page_feature_callbacks();
+    detach_picker_callbacks();
+    detach_media_callbacks();
 
     on_ready_to_paint = nullptr;
     on_close = nullptr;
@@ -217,7 +223,6 @@ void BridgeView::detach_handlers()
     on_request_before_unload = nullptr;
     on_request_authentication = nullptr;
     on_cancel_authentication_request = nullptr;
-    on_request_external_url_confirmation = nullptr;
     on_request_permission = nullptr;
     on_cancel_permission_prompts = nullptr;
     on_request_file_picker = nullptr;
@@ -243,6 +248,7 @@ void BridgeView::navigate_to(URL::URL const& url)
 {
     if (m_waiting_for_initial_about_blank) {
         m_pending_initial_url = url;
+        m_pending_state.clear();
         return;
     }
     load_from_browser_ui(url);
@@ -255,14 +261,14 @@ void BridgeView::request_repaint_from_host()
     handle_resize();
 }
 
-void BridgeView::reload_from_host()
+void BridgeView::reload_from_host(WebView::BypassCache bypass_cache)
 {
     if (m_waiting_for_initial_about_blank) {
         // The requested initial navigation (if any) has not started yet; keep it pending until
         // about:blank finishes.
         return;
     }
-    reload();
+    reload(bypass_cache);
 }
 
 void BridgeView::stop_loading_from_host()
@@ -270,6 +276,7 @@ void BridgeView::stop_loading_from_host()
     if (m_waiting_for_initial_about_blank) {
         // Do not navigate to the pending URL once the initial about:blank load finishes.
         m_pending_initial_url.clear();
+        m_pending_state.clear();
         return;
     }
     stop_loading();
@@ -313,6 +320,8 @@ void BridgeView::handle_navigation_load_finish(URL::URL const& url)
 {
     if (m_waiting_for_initial_about_blank && url == URL::about_blank()) {
         m_waiting_for_initial_about_blank = false;
+        if (restore_pending_state())
+            return;
         if (m_pending_initial_url.has_value()) {
             auto target = m_pending_initial_url.release_value();
             m_pending_initial_url.clear();
@@ -489,6 +498,8 @@ void BridgeView::activate_after_popup_accept()
         m_engine.emit_cursor_changed(m_bridge_id, *m_last_cursor);
     if (m_has_input_method_state && m_last_input_method_state.has_value())
         m_engine.emit_input_method_state(m_bridge_id, *m_last_input_method_state, m_device_pixel_ratio);
+
+    replay_page_features();
 
     auto queued_dialogs = std::move(m_suppressed_dialogs);
     m_suppressed_dialogs.clear();

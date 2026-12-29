@@ -19,6 +19,7 @@ struct ViewportSize {
     u32 width { 0 };
     u32 height { 0 };
     f32 scale { 0 };
+    bool operator==(ViewportSize const&) const = default;
 };
 
 enum class PixelFormat : u8 {
@@ -41,6 +42,7 @@ struct DmaBufPlane {
     u32 object_index { 0 };
     u32 offset { 0 };
     u32 pitch { 0 };
+    bool operator==(DmaBufPlane const&) const = default;
 };
 
 struct DmaBufFrame {
@@ -97,6 +99,7 @@ struct KeyModifiers {
     static constexpr u8 KEYPAD = 1 << 4;
     u8 bits { 0 };
     bool has(u8 flag) const { return (bits & flag) != 0; }
+    bool operator==(KeyModifiers const&) const = default;
 };
 
 enum class MouseEventType : u8 {
@@ -125,6 +128,7 @@ struct MouseButtons {
     static constexpr u8 FORWARD = 1 << 4;
     u8 bits { 0 };
     bool has(u8 flag) const { return (bits & flag) != 0; }
+    bool operator==(MouseButtons const&) const = default;
 };
 
 enum class WheelPrecision : u8 {
@@ -477,6 +481,7 @@ struct Indicators {
     bool camera { false };
     bool microphone { false };
     bool location { false };
+    bool operator==(Indicators const&) const = default;
 };
 
 struct HistoryStep {
@@ -531,6 +536,7 @@ enum class PermissionSetting : u8 {
 struct SitePermission {
     protocol::PermissionKind permission {};
     protocol::PermissionSetting setting {};
+    bool operator==(SitePermission const&) const = default;
 };
 
 struct SiteInfo {
@@ -624,6 +630,7 @@ struct ClearDataOptions {
     bool cache { false };
     bool history { false };
     bool downloads { false };
+    bool operator==(ClearDataOptions const&) const = default;
 };
 
 enum class LoginKind : u8 {

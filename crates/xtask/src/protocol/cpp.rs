@@ -154,9 +154,14 @@ fn declare_item(item: &Item, out: &mut String) {
             }
             out.push_str("};\n\n");
         }
-        Kind::Struct { fields, .. } => {
+        Kind::Struct { fields, copy, .. } => {
             out.push_str(&format!("struct {name} {{\n"));
             declare_fields(fields, "    ", out);
+            if *copy {
+                out.push_str(&format!(
+                    "    bool operator==({name} const&) const = default;\n"
+                ));
+            }
             out.push_str("};\n\n");
         }
         Kind::Union(variants) => {
@@ -181,7 +186,10 @@ fn declare_item(item: &Item, out: &mut String) {
                 ));
             }
             out.push_str("    u8 bits { 0 };\n");
-            out.push_str("    bool has(u8 flag) const { return (bits & flag) != 0; }\n};\n\n");
+            out.push_str(&format!(
+                "    bool has(u8 flag) const {{ return (bits & flag) != 0; }}\n    \
+                 bool operator==({name} const&) const = default;\n}};\n\n"
+            ));
         }
     }
 }
