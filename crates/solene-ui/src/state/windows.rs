@@ -99,7 +99,8 @@ impl State {
         self.find_zoom.zoom_by_view.remove(&view)
     }
 
-    pub(crate) fn attach_tab(&mut self, moved: MovedTab, hub: Option<&Hub>) {
+    /// Take a tab over. It stays in the background until it is selected.
+    pub(crate) fn attach_tab(&mut self, moved: MovedTab, hub: Option<&Hub>) -> TabId {
         let MovedTab { mut tab, zoom } = moved;
         let id = self.browser.new_tab(tab.url.clone(), tab.title.clone());
         if let Some(view) = tab.view {
@@ -117,15 +118,17 @@ impl State {
         if let Some(slot) = self.browser.tab_mut(id) {
             *slot = tab;
         }
-        self.select_tab(id);
+        crate::parts::tabs::tidy(&mut self.browser.tabs);
         self.sync_view_state();
         self.maybe_send_extension_window_report();
+        id
     }
 
     /// Fill a new window with one tab in place of its empty one.
     pub(crate) fn adopt_only_tab(&mut self, moved: MovedTab, hub: &Hub) {
         let empty = self.browser.active_tab_id();
-        self.attach_tab(moved, Some(hub));
+        let id = self.attach_tab(moved, Some(hub));
+        self.select_tab(id);
         if let Some(empty) = empty {
             self.browser.close_tab(empty);
         }

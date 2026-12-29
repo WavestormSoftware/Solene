@@ -144,7 +144,7 @@ impl State {
         }
     }
 
-    fn restored_tab(&mut self, saved: SessionTab) -> TabId {
+    pub(crate) fn restored_tab(&mut self, saved: SessionTab) -> TabId {
         let id = self.browser.new_tab(saved.url, saved.title);
         let private = self.private_window;
         if let Some(tab) = self.browser.tab_mut(id) {
@@ -295,18 +295,24 @@ impl State {
 
     /// Free the memory of a tab in the background. It loads again, where it
     /// was, when it is selected.
-    pub(crate) fn put_to_sleep(&mut self, id: TabId) {
+    ///
+    /// Without `unsaved` it stays awake when its state can't be saved, so
+    /// nothing typed is lost.
+    pub(crate) fn put_to_sleep(&mut self, id: TabId, unsaved: bool) {
         let Some(view_id) = self
             .browser
             .tab(id)
-            .filter(|_| self.browser.active_tab_id() != Some(id))
+            .filter(|_| !self.visible_tabs().contains(&id))
             .and_then(|tab| tab.view)
         else {
             return;
         };
-        self.take_snapshot(view_id, move |s, _| {
+        self.take_snapshot(view_id, move |s, saved| {
+            if !saved && !unsaved {
+                return;
+            }
             // The user can have come back to it, or closed it, by now.
-            if s.browser.active_tab_id() == Some(id) || s.tab_for_view(view_id) != Some(id) {
+            if s.visible_tabs().contains(&id) || s.tab_for_view(view_id) != Some(id) {
                 return;
             }
             s.browser.set_view(id, None);
@@ -353,10 +359,6 @@ impl State {
             let rest = hub.session(self.window_id, None);
             self.store.session().save(rest);
         }
-    }
-
-    pub(crate) fn reopen_closed_tab(&mut self) {
-        self.reopen_closed(None);
     }
 
     /// Bring back one closed tab or window, the last one without an id.
@@ -860,7 +862,7 @@ mod tests {
         assert_eq!(state.browser.tabs.len(), 1);
         take_commands(&commands);
 
-        state.reopen_closed_tab();
+        state.reopen_closed(None);
         assert_eq!(state.browser.tabs.len(), 2);
         assert_eq!(state.browser.tabs[0].title, "Example");
         assert_eq!(
@@ -868,7 +870,7 @@ mod tests {
             Some(state.browser.tabs[0].id)
         );
         assert_eq!(created(&commands), ["https://example.com/"]);
-        state.reopen_closed_tab();
+        state.reopen_closed(None);
         assert_eq!(state.browser.tabs.len(), 2, "nothing left to reopen");
     }
 
@@ -881,7 +883,7 @@ mod tests {
         state.browser.set_view(tab, Some(ViewId::new(7)));
         state.new_tab();
         take_commands(&commands);
-        state.put_to_sleep(tab);
+        state.put_to_sleep(tab, true);
         let sent = take_commands(&commands);
         let [EngineCommand::SnapshotView { request_id, .. }] = sent.as_slice() else {
             panic!("{sent:?}");

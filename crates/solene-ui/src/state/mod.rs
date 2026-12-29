@@ -31,6 +31,8 @@ pub(crate) const SIDEBAR_MIN: f32 = 160.0;
 pub(crate) const SIDEBAR_MAX: f32 = 360.0;
 pub(crate) const SIDEBAR_DEFAULT: f32 = 200.0;
 pub(crate) const SIDEBAR_COLLAPSED: f32 = 44.0;
+/// Let go of the grip below this and only the icons stay.
+const SIDEBAR_FOLD: f32 = 110.0;
 const CONFIG_POLL_INTERVAL: f64 = 0.5;
 const DRAIN_BATCH_LIMIT: usize = 512;
 const DRAIN_EVENT_BUDGET: usize = 1024;
@@ -53,7 +55,7 @@ mod tabs;
 mod windows;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use actions::*;
 pub(crate) use address::*;
@@ -189,7 +191,6 @@ pub(crate) struct State {
     pub suggestions_open: bool,
     pub selected_suggestion: usize,
     pub menu: Option<MenuKind>,
-    pub hovered_tab: Option<TabId>,
     pub sidebar_width_override: Option<f32>,
     sidebar_drag_base: f32,
     pub frameless_revealed: bool,
@@ -365,7 +366,6 @@ impl State {
             suggestions_open: false,
             selected_suggestion: 0,
             menu: None,
-            hovered_tab: None,
             sidebar_width_override: None,
             sidebar_drag_base: SIDEBAR_DEFAULT,
             frameless_hide_at: None,
@@ -1262,5 +1262,12 @@ impl State {
             self.sidebar_width_override
                 .unwrap_or(clamp_sidebar_width(self.config.layout.sidebar_width as f32))
         }
+    }
+
+    /// What the sidebar looks like now. The layout keeps
+    /// [`State::effective_sidebar_width`] until the grip is let go.
+    pub(crate) fn drawn_sidebar_width(&self) -> f32 {
+        let live = self.parts.tabs.live_width;
+        live.unwrap_or_else(|| self.effective_sidebar_width())
     }
 }

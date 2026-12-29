@@ -2551,7 +2551,8 @@ mod tests {
         assert_eq!(report["current_index"], 1);
 
         // Pinning forces a report even though the tab layout did not change.
-        state.set_pinned(t2, true);
+        state.browser.set_pinned(t2, true);
+        state.force_extension_window_report();
         let sent = take_commands(&commands);
         assert_eq!(report_commands(&sent).len(), 1);
 

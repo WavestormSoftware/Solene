@@ -93,6 +93,11 @@ impl State {
     }
 
     /// Drop splits that lost a tab, and keep the other half in front.
+    /// Every split of this window, also those that don't show now.
+    pub(crate) fn split_pairs(&self) -> impl Iterator<Item = [TabId; 2]> + '_ {
+        self.parts.page.split.pairs.iter().map(|pair| pair.tabs)
+    }
+
     pub(crate) fn settle_split(&mut self) {
         let dead: Vec<Pair> = {
             let browser = &self.browser;

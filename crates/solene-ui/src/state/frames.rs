@@ -80,7 +80,7 @@ pub(crate) fn initial_viewport_for_config(config: &Config) -> ViewportSize {
     };
     let toolbar_h = if chrome_visible { TOOLBAR_HEIGHT } else { 0.0 };
     let tab_bar_h = if chrome_visible && horizontal_tabs {
-        36.0
+        crate::parts::tabs::TAB_BAR_HEIGHT
     } else {
         0.0
     };
@@ -207,6 +207,7 @@ impl State {
             FrameData::Cpu(cpu) => {
                 self.gpu.frames_cpu += 1;
                 if !superseded && allowed {
+                    self.note_picture(view_id, &cpu);
                     let packed = cpu.width.saturating_mul(4) == cpu.stride;
                     let (byte_frame, stride) = cpu_frame_to_byte_frame(cpu);
                     let recycler = self.plane_recycler.clone();
