@@ -226,8 +226,8 @@ void check_sites(Host& host, Server& server)
     host.go(view, server.url("/data"));
     host.title(view, "had::null");
 
-    host.run_ok("a permission", commands::SetSitePermission { .origin = text(server.url("")), .permission = protocol::PermissionKind::Notifications, .setting = protocol::PermissionSetting::Allow });
-    host.run_invalid("a permission for nothing", commands::SetSitePermission { .origin = "nothing"_string });
+    host.run_ok("a permission", commands::SetSitePermission { .view_id = view, .origin = text(server.url("")), .permission = protocol::PermissionKind::Notifications, .setting = protocol::PermissionSetting::Allow });
+    host.run_invalid("a permission for nothing", commands::SetSitePermission { .view_id = view, .origin = "nothing"_string });
     host.go(view, server.url("/notify"));
     auto shown = host.expect<events::NotificationShown>("the notification").value;
     check(shown.title == "Hello"sv && shown.body == "there"sv && shown.view_id == view, "wrong notification");
@@ -371,7 +371,7 @@ void check_with_a_profile(Host& host, Server& server)
     auto request = host.run_ok("site list", commands::ListSiteData {});
     check(host.expect<events::SiteDataResult>("no sites", [&](auto const& event) { return event.request_id == request; }).sites.is_empty(), "the site was not forgotten");
 
-    host.run_ok("the location", commands::SetSitePermission { .origin = text(server.url("")), .permission = protocol::PermissionKind::Geolocation, .setting = protocol::PermissionSetting::Allow });
+    host.run_ok("the location", commands::SetSitePermission { .view_id = view, .origin = text(server.url("")), .permission = protocol::PermissionKind::Geolocation, .setting = protocol::PermissionSetting::Allow });
     host.go(view, server.url("/where"));
     host.expect<events::LocationRequested>("the question for a position");
     host.run_invalid("a place off the map", commands::SetLocation { .location = protocol::Location { .latitude = 91 } });

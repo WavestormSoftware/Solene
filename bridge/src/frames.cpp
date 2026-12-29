@@ -18,6 +18,9 @@ void BridgeEngine::handle(commands::ReleaseFrame const& command)
 
 bool BridgeEngine::release_frame(u64 view_id, u64 frame_id)
 {
+    if (auto* view = find_bridge_view(view_id))
+        view->forget_frames_of_another_page();
+
     auto frames = m_outstanding_frames.find(view_id);
     if (frames == m_outstanding_frames.end() || frames->second.erase(frame_id) == 0)
         return false;
@@ -50,7 +53,8 @@ bool BridgeEngine::release_frame(u64 view_id, u64 frame_id)
 
 void BridgeEngine::defer_or_release_backing_store(BridgeView& view, i32 bitmap_id)
 {
-    if (bitmap_id <= 0) {
+    // Stores count from 0.
+    if (bitmap_id < 0) {
         view.release_backing_store_now(bitmap_id);
         return;
     }
@@ -79,8 +83,19 @@ void BridgeEngine::clear_view_frame_accounting(u64 view_id)
     }
 }
 
+// Backing stores have the same numbers in every page. A frame of the page before keeps its own memory alive.
+void BridgeView::forget_frames_of_another_page()
+{
+    auto context = compositor_context_id_of_display_page();
+    if (m_frames_context == context)
+        return;
+    m_frames_context = context;
+    m_engine.clear_view_frame_accounting(m_bridge_id);
+}
+
 void BridgeView::emit_current_frame()
 {
+    forget_frames_of_another_page();
     auto frame = backing_stores().displayed_frame();
     if (!frame.has_value() || !frame->shared_image_buffer)
         return;
@@ -110,6 +125,7 @@ void BridgeView::did_accept_presented_backing_store(i32, Gfx::IntRect)
 
 void BridgeView::release_backing_store(i32 bitmap_id)
 {
+    forget_frames_of_another_page();
     m_engine.defer_or_release_backing_store(*this, bitmap_id);
 }
 

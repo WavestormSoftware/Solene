@@ -13,7 +13,7 @@
 
 namespace solene::protocol {
 
-inline constexpr u64 HASH = 0xfbe95e8cc5a0b13a;
+inline constexpr u64 HASH = 0xd4e05fdaa1c60344;
 
 struct ViewportSize {
     u32 width { 0 };
@@ -1268,9 +1268,11 @@ struct GetSiteInfo {
     u64 view_id { 0 };
 };
 
+// Counts for every tab in the session of this view: the private one or the normal one.
 struct SetSitePermission {
     static constexpr u16 TAG = 83;
     u64 request_id { 0 };
+    u64 view_id { 0 };
     String origin {};
     protocol::PermissionKind permission {};
     protocol::PermissionSetting setting {};

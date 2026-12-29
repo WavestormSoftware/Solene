@@ -22,6 +22,7 @@ mod syntax;
 mod testing;
 mod zoom;
 
+pub(crate) use extras::{darken, darkens};
 pub(crate) use files::downloads as downloads_folder;
 
 use std::collections::HashMap;

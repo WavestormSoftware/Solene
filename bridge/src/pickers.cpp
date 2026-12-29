@@ -1,6 +1,7 @@
 // The menus and pickers a page asks the host to show, and links that belong to another app.
 
 #include "bridge_internal.h"
+#include "wire.h"
 
 namespace solene {
 
@@ -25,6 +26,9 @@ Optional<protocol::DateInputKind> date_kind_of(Utf16String const& input_type)
 
 void append_option(Vector<protocol::SelectItem>& items, Web::HTML::SelectItemOption const& option, String const& group)
 {
+    // The host refuses longer lists, and the page would wait for an answer forever.
+    if (items.size() == wire::max_list_length)
+        return;
     items.append({
         .id = option.id,
         .label = option.label.to_well_formed_utf8(),

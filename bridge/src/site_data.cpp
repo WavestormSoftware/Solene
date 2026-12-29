@@ -1,6 +1,7 @@
 // What is known about a site and what it stored here.
 
 #include "bridge_internal.h"
+#include "wire.h"
 
 #include <AK/QuickSort.h>
 #include <LibURL/Parser.h>
@@ -226,6 +227,9 @@ void BridgeEngine::handle(commands::GetSiteInfo const& command)
 
 void BridgeEngine::handle(commands::SetSitePermission const& command)
 {
+    auto* view = view_for(command);
+    if (!view)
+        return;
     auto url = web_origin_of(command.origin);
     if (!url.has_value()) {
         reply_error(command, Failure::InvalidRequest, "invalid origin"sv);
@@ -236,7 +240,7 @@ void BridgeEngine::handle(commands::SetSitePermission const& command)
         decision = WebView::PermissionDecision::Allow;
     else if (command.setting == protocol::PermissionSetting::Block)
         decision = WebView::PermissionDecision::Block;
-    WebView::Application::default_session().permission_manager->set_decision(to_web(command.permission), url->origin(), decision);
+    view->set_site_permission(url->origin(), to_web(command.permission), decision);
     reply_ok(command);
 }
 
@@ -257,6 +261,9 @@ void BridgeEngine::handle(commands::ListSiteData const& command)
     for (auto& [site, data] : sites)
         result.sites.append(move(data));
     quick_sort(result.sites, [](auto const& a, auto const& b) { return a.site < b.site; });
+    // The host refuses longer lists.
+    if (result.sites.size() > wire::max_list_length)
+        result.sites.shrink(wire::max_list_length);
     reply_ok(command);
     emit(result);
 }

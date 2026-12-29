@@ -200,6 +200,7 @@ impl State {
         self.request(
             |request_id| EngineCommand::SetSitePermission {
                 request_id,
+                view_id: view,
                 origin,
                 permission: kind,
                 setting,

@@ -164,6 +164,7 @@ public:
     void detach_handlers();
     void emit_current_frame();
     void release_backing_store_now(i32 bitmap_id);
+    void forget_frames_of_another_page();
     void mark_as_extension_popup(WebView::ViewImplementation& owner_view);
     void mark_as_extension_sidebar(u64 window_id);
     void request_repaint_from_host();
@@ -292,6 +293,7 @@ private:
     RefPtr<Core::Timer> m_failure_deadline;
     Function<void(bool)> m_before_unload_answer;
     Optional<u64> m_select_request;
+    Optional<Web::CompositorContextId> m_frames_context;
     bool m_color_picker_open { false };
     bool m_date_picker_open { false };
 

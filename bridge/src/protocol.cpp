@@ -2672,10 +2672,11 @@ struct Wire<protocol::commands::GetSiteInfo> {
 
 template<>
 struct Wire<protocol::commands::SetSitePermission> {
-    static constexpr size_t min_size = Wire<u64>::min_size + Wire<String>::min_size + Wire<protocol::PermissionKind>::min_size + Wire<protocol::PermissionSetting>::min_size;
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size + Wire<String>::min_size + Wire<protocol::PermissionKind>::min_size + Wire<protocol::PermissionSetting>::min_size;
     static void write(Writer& writer, protocol::commands::SetSitePermission const& value)
     {
         writer.write(value.request_id);
+        writer.write(value.view_id);
         writer.write(value.origin);
         writer.write(value.permission);
         writer.write(value.setting);
@@ -2684,6 +2685,7 @@ struct Wire<protocol::commands::SetSitePermission> {
     {
         protocol::commands::SetSitePermission value;
         value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
         value.origin = reader.read<String>();
         reader.require(is_nonempty(value.origin));
         reader.require(has_no_nul(value.origin));

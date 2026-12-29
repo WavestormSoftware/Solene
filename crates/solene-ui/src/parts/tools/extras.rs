@@ -201,12 +201,12 @@ fn page_url(s: &State, view: ViewId) -> Option<String> {
 }
 
 /// What a page gets when it loads: its own choice, else the setting.
-fn darkens(s: &State, url: &str) -> bool {
+pub(crate) fn darkens(s: &State, url: &str) -> bool {
     let own = s.store.sites().get(url, &DARK_MODE);
     own.unwrap_or_else(|| s.parts.tools.dark.get() && s.config.on("pages.force_dark"))
 }
 
-pub(super) fn darken(s: &mut State) {
+pub(crate) fn darken(s: &mut State) {
     let Some((view, url)) = shown_view(s).and_then(|view| Some((view, page_url(s, view)?))) else {
         return problem(s, "Only web pages can be darkened");
     };

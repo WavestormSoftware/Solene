@@ -1081,7 +1081,9 @@ command GetSiteInfo {
     view_id: view
 }
 
+/// Counts for every tab in the session of this view: the private one or the normal one.
 command SetSitePermission {
+    view_id: view
     origin: str @nonempty @no_nul
     permission: PermissionKind
     setting: PermissionSetting

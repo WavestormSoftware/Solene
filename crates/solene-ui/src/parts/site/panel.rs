@@ -11,7 +11,7 @@ use solene_services::sun::{Zone, date_text};
 use super::facts::{Clearing, Connection, Facts, connection, warning};
 use super::names::{is_web, site_name};
 use crate::icons;
-use crate::parts::privacy;
+use crate::parts::{privacy, tools};
 use crate::shell::{Shell, on};
 use crate::state::{State, run_action};
 use crate::theme::ThemeTokens;
@@ -286,6 +286,16 @@ fn switches(s: &State, t: &ThemeTokens, view: ViewId, url: &str) -> El {
             }),
         ));
     }
+    let dark = tools::darkens(s, url);
+    rows = rows.child(entry(
+        t,
+        &icons::CONTRAST,
+        "Dark colours",
+        "",
+        choice(t, "site-dark", "Dark colours", dark, |s, _, _| {
+            tools::darken(s)
+        }),
+    ));
     let sound = s.store.sites().get(url, &solene_store::sites::MUTED) != Some(true);
     let volume = if sound {
         &icons::VOLUME_2

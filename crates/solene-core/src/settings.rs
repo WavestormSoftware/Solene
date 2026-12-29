@@ -206,9 +206,9 @@ pub const SETTINGS: &[Setting] = &[
     s("layout.page_card", S::Appearance, "Window", "Page as a card", "Rounds the page and leaves a small edge around it.", Toggle(true), "rounded corners"),
     s("layout.frameless", S::Appearance, "Window", "Hide the toolbar and tabs", "Move the pointer to a window edge to show them.", Toggle(false), "frameless zen focus"),
 
-    s("start.background", S::StartPage, "Background", "Background", "The sky follows your local time. It is computed on this computer.",
+    s("start.background", S::StartPage, "Look", "Background", "The sky follows your local time. It is computed on this computer.",
         Choice("sky", &[("sky", "Sky"), ("plain", "Plain"), ("image", "My image")]), "wallpaper new tab"),
-    s("start.image", S::StartPage, "Background", "Image", "", Text("", "Choose an image"), "wallpaper picture"),
+    s("start.image", S::StartPage, "Look", "Image", "", Text("", "Choose an image"), "wallpaper picture"),
     s("start.clock", S::StartPage, "Show", "Clock", "", Toggle(true), "time"),
     s("start.daylight", S::StartPage, "Show", "Sunrise and sunset", "", Toggle(true), "sun"),
     s("start.greeting", S::StartPage, "Show", "Greeting", "", Toggle(false), "good morning"),

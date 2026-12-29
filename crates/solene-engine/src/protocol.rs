@@ -8,7 +8,7 @@ use solene_core::{
 use std::os::fd::OwnedFd;
 
 /// Changes with the schema. The bridge refuses to start when its hash differs.
-pub const PROTOCOL_HASH: u64 = 0xfbe95e8cc5a0b13a;
+pub const PROTOCOL_HASH: u64 = 0xd4e05fdaa1c60344;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewportSize {
@@ -3320,8 +3320,10 @@ pub enum EngineCommand {
         request_id: RequestId,
         view_id: ViewId,
     },
+    /// Counts for every tab in the session of this view: the private one or the normal one.
     SetSitePermission {
         request_id: RequestId,
+        view_id: ViewId,
         origin: String,
         permission: PermissionKind,
         setting: PermissionSetting,
@@ -3442,6 +3444,7 @@ impl EngineCommand {
             | Self::AnswerColor { view_id, .. }
             | Self::AnswerDate { view_id, .. }
             | Self::GetSiteInfo { view_id, .. }
+            | Self::SetSitePermission { view_id, .. }
             | Self::FillLogin { view_id, .. } => Some(*view_id),
             Self::ExtensionsList { view_id, .. } => *view_id,
             _ => None,
@@ -4318,12 +4321,14 @@ impl EngineCommand {
             }
             Self::SetSitePermission {
                 request_id,
+                view_id,
                 origin,
                 permission,
                 setting,
             } => {
                 83u16.encode(out);
                 request_id.encode(out);
+                view_id.encode(out);
                 origin.encode(out);
                 permission.encode(out);
                 setting.encode(out);
@@ -5191,11 +5196,13 @@ impl EngineCommand {
             }
             83 => {
                 let request_id = Wire::decode(reader)?;
+                let view_id = Wire::decode(reader)?;
                 let origin = Wire::decode(reader)?;
                 let permission = Wire::decode(reader)?;
                 let setting = Wire::decode(reader)?;
                 Self::SetSitePermission {
                     request_id,
+                    view_id,
                     origin,
                     permission,
                     setting,
