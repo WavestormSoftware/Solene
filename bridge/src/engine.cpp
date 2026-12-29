@@ -1,4 +1,5 @@
 #include "application.h"
+#include "fetch.h"
 #include "helper_processes.h"
 
 #include <LibCore/ThreadEventQueue.h>
@@ -213,6 +214,7 @@ void BridgeEngine::run()
                     initialize_downloads();
                     initialize_extensions();
                     initialize_media();
+                    initialize_content_blocking();
 
                     m_wake_notifier = Core::Notifier::construct(m_wake_read_fd, Core::Notifier::Type::Read);
                     m_wake_notifier->on_activation = [this] {
@@ -232,6 +234,8 @@ void BridgeEngine::run()
                     shutdown_extensions();
                     destroy_all_views(true);
                     shutdown_media();
+                    shutdown_content_blocking();
+                    shutdown_fetches();
                     shutdown_downloads();
                     shutdown_history();
                     shutdown_autocomplete();

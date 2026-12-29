@@ -34,6 +34,7 @@ ErrorOr<void> BridgeView::initialize(Web::HTML::VisibilityState visibility_state
     TRY(initialize_tab(visibility_state, traversable));
     // GPU frames are enabled only after the host supplies matching Rune GPU
     // information; otherwise CPU frames are the safe default.
+    report_logins(m_engine.reports_logins());
     set_presents_from_cpu_memory(!m_engine.gpu_frames_enabled());
     return {};
 }
@@ -186,6 +187,8 @@ void BridgeView::install_callbacks()
     install_page_feature_callbacks();
     install_picker_callbacks();
     install_media_callbacks();
+    install_content_blocking_callbacks();
+    install_login_callbacks();
 }
 
 void BridgeView::detach_navigation_listener()
@@ -205,6 +208,8 @@ void BridgeView::detach_handlers()
     detach_page_feature_callbacks();
     detach_picker_callbacks();
     detach_media_callbacks();
+    detach_content_blocking_callbacks();
+    detach_login_callbacks();
 
     on_ready_to_paint = nullptr;
     on_close = nullptr;

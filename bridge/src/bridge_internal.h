@@ -36,6 +36,7 @@
 #include <LibWebView/ExtensionTabs.h>
 #include <LibWebView/FileDownloader.h>
 #include <LibWebView/HistoryStore.h>
+#include <LibWebView/NotificationBackend.h>
 #include <LibWebView/SearchEngine.h>
 #include <LibWebView/ViewImplementation.h>
 
@@ -134,6 +135,7 @@ struct QueuedDialog {
 };
 
 class BridgeEngine;
+class HostFetch;
 
 class BridgeView final : public WebView::ViewImplementation {
 public:
@@ -183,6 +185,7 @@ public:
     bool answer_select(Optional<u32> item_id);
     bool answer_color(Optional<Color> color, bool done);
     bool answer_date(Optional<Utf16String> value);
+    void report_logins(bool enabled);
     void replay_page_features();
     void reset_page_features();
 
@@ -203,6 +206,10 @@ private:
     void detach_picker_callbacks();
     void install_media_callbacks();
     void detach_media_callbacks();
+    void install_content_blocking_callbacks();
+    void detach_content_blocking_callbacks();
+    void install_login_callbacks();
+    void detach_login_callbacks();
     bool restore_pending_state();
     void report_theme_color(Optional<u32> color);
     void report_fullscreen(bool fullscreen);
@@ -466,6 +473,15 @@ public:
     void initialize_media();
     void shutdown_media();
     void report_media(u64 internal_view_id);
+    void initialize_content_blocking();
+    void shutdown_content_blocking();
+    NonnullOwnPtr<WebView::NotificationBackend> create_notification_backend();
+    Optional<u64> view_id_for_page(Web::PageId page_id) const;
+    bool reports_logins() const { return m_report_logins; }
+
+    // Downloads for the browser itself (fetch.cpp).
+    bool forget_fetch(u64 request_id);
+    void shutdown_fetches();
 
     // Find, zoom, context menus (find_zoom_context.cpp).
     void emit_find_in_page_result(u64 view_id, size_t current_match_index, Optional<size_t> const& total_match_count);
@@ -577,6 +593,8 @@ private:
     };
     std::unordered_map<u64, ExpectedAnswer> m_expected_answers;
     u64 m_next_answer_id { 1 };
+    std::unordered_map<u64, NonnullRefPtr<HostFetch>> m_fetches;
+    bool m_report_logins { false };
 
     // History and search suggestions.
     RefPtr<Database::Database> m_history_database;

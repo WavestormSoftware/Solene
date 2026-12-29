@@ -111,6 +111,13 @@ public:
         callback(make_ref_counted<HostURLHandler>(*this));
     }
 
+    virtual NonnullOwnPtr<WebView::NotificationBackend> create_notification_backend() override
+    {
+        if (m_engine)
+            return m_engine->create_notification_backend();
+        return WebView::Application::create_notification_backend();
+    }
+
     virtual Vector<String> browser_shortcuts() const override
     {
         if (m_engine)
