@@ -295,11 +295,11 @@ fn every_name_a_config_can_hold_is_known() {
         "tb-history",
         "tb-reader",
         "tb-screenshot",
+        "tb-passwords",
     ] {
         assert!(bar.shows(key), "{key}");
     }
-    // Nothing handles this yet.
-    assert!(!bar.shows("tb-passwords"));
+    assert!(!bar.shows("tb-nonsense"));
 }
 
 // ---------------------------------------------------------------- security

@@ -296,7 +296,7 @@ fn problem(s: &mut State, text: impl Into<String>) {
 }
 
 /// A loaded page for a scene.
-fn scene_page(s: &mut State, view: u64) {
+pub(crate) fn scene_page(s: &mut State, view: u64) {
     crate::state::scene_single_page(
         s,
         "Web browser — Wikipedia",

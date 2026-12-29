@@ -2,9 +2,7 @@
 
 use super::*;
 use rune::Pixels;
-use solene_engine::{
-    BlockedHost, DateRequest, Indicators, LoginField, MediaInfo, SelectRequest, SubmittedLogin,
-};
+use solene_engine::{BlockedHost, DateRequest, Indicators, LoginField, MediaInfo, SelectRequest};
 
 /// Kept as long as the view lives.
 #[derive(Default)]
@@ -135,7 +133,6 @@ impl State {
             EngineEvent::LoginFieldBlurred { view_id } => {
                 self.page_mut(view_id).login_field.take().is_some()
             }
-            EngineEvent::LoginSubmitted(login) => self.on_login_submitted(login),
             _ => false,
         }
     }
@@ -189,11 +186,6 @@ impl State {
             .and_then(|view| self.page(view))
             .and_then(|page| page.icon.clone())
             .or_else(|| self.site_icon(&tab.url))
-    }
-
-    /// Passwords take it from here.
-    fn on_login_submitted(&mut self, _login: SubmittedLogin) -> bool {
-        false
     }
 
     pub(crate) fn set_tab_muted(&mut self, id: TabId, muted: bool) {

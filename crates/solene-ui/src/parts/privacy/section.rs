@@ -578,6 +578,7 @@ fn describe(values: &[(String, String)]) -> String {
                 .into(),
                 "muted" => if on { "muted" } else { "not muted" }.into(),
                 "ad_blocking_off" if on => "ads not blocked".into(),
+                "passwords_never" if on => "never asks for passwords".into(),
                 "javascript" if !on => "JavaScript off".into(),
                 "external_apps" => format!("opens {} links", value.replace(' ', ", ")),
                 _ => return None,

@@ -76,10 +76,8 @@ pub(crate) trait Keyring: Send + Sync {
     /// Replaces the entry with the same attributes.
     fn set(&self, label: &str, attributes: &Attributes, secret: &Secret) -> Answer<()>;
     /// Deletes every match and says how many there were.
-    #[allow(unused)]
     fn delete(&self, attributes: &Attributes) -> Answer<usize>;
     /// Every match without its password.
-    #[allow(unused)]
     fn list(&self, attributes: &Attributes) -> Answer<Vec<Entry>>;
 }
 

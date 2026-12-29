@@ -465,6 +465,7 @@ impl State {
     pub(crate) fn on_page_key_down(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if crate::parts::tabs::switch_key(self, ev, tx)
             || self.stop_autoscroll()
+            || crate::parts::passwords::key(self, ev, tx)
             || self.fullscreen_key(ev, tx)
         {
             return true;

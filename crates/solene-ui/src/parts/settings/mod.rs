@@ -349,6 +349,13 @@ fn with_content(
         let rows = list.into_iter().map(|setting| rows::row_of(s, t, setting));
         body = body.child(rows::titled(t, name, rows.collect()));
     }
+    if section == Section::Passwords {
+        let open = ui::button(t, "settings-passwords", "Show", Tone::Normal, |s, _| {
+            s.navigate_active("solene://passwords")
+        });
+        let row = ui::setting_row(t, "Your passwords", "See, change and import them.", open);
+        body = body.child(ui::group(t, [row]));
+    }
     if section == Section::Privacy {
         body = body.child(rows::titled(
             t,
