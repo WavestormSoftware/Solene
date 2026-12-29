@@ -49,13 +49,6 @@ impl State {
         self.page_focused
     }
 
-    pub(crate) fn page_cursor(&self) -> Cursor {
-        self.active_view()
-            .and_then(|view_id| self.view_cursors.get(&view_id))
-            .cloned()
-            .unwrap_or_default()
-    }
-
     pub(crate) fn page_ime_cursor(&self) -> Option<[f32; 4]> {
         if !self.page_focused || !self.window_visible || !self.window_focused {
             return None;
@@ -73,16 +66,25 @@ impl State {
     }
 
     pub(crate) fn active_page_view(&self) -> Option<ViewId> {
+        self.page_view(self.browser.active_tab_id()?)
+    }
+
+    /// The view of a tab, when it can take input.
+    fn page_view(&self, tab: TabId) -> Option<ViewId> {
         if !self.window_visible {
             return None;
         }
-        let tab = self.browser.active_tab()?;
+        let tab = self.browser.tab(tab)?;
         let view_id = tab.view?;
         matches!(
             tab.navigation.load,
             LoadState::Loading { .. } | LoadState::Loaded
         )
         .then_some(view_id)
+    }
+
+    pub(crate) fn is_window_visible(&self) -> bool {
+        self.window_visible
     }
 
     pub(crate) fn page_can_receive_clipboard_action(&self, view_id: ViewId) -> bool {
@@ -148,6 +150,8 @@ impl State {
         }
         self.page_pointer_view = None;
         self.wheel_gesture_active = false;
+        self.hold_page_size(false);
+        self.stop_autoscroll();
     }
 
     pub(crate) fn on_window_focus(&mut self, focused: bool) {
@@ -184,40 +188,49 @@ impl State {
     }
 
     pub(crate) fn on_pointer_move(&mut self, event: PointerEvent, tx: &mut Tx) {
-        if !self.config.layout.frameless {
-            return;
+        self.frameless_pointer(event, tx);
+    }
+
+    /// The page under the pointer, which in a split needn't be the active one.
+    pub(crate) fn point_at_page(&mut self, tab: TabId) {
+        self.parts.page.pointed = Some(tab);
+    }
+
+    pub(crate) fn pointed_view(&self) -> Option<ViewId> {
+        let tab = self
+            .parts
+            .page
+            .pointed
+            .filter(|tab| self.split_half(*tab).is_some());
+        match tab {
+            Some(tab) => self.page_view(tab),
+            None => self.active_page_view(),
         }
-        let (x, y, w, h) = (event.x, event.y, event.w.max(1.0), event.h.max(1.0));
-        let edge = x <= 6.0 || y <= 6.0 || x >= w - 6.0 || y >= h - 6.0;
-        if edge {
-            if !self.frameless_revealed {
-                self.frameless_revealed = true;
-            }
-            self.frameless_hide_at = None;
-        } else if self.frameless_revealed {
-            let in_toolbar = y <= TOOLBAR_HEIGHT + 4.0;
-            let sidebar_w = self.effective_sidebar_width();
-            let in_sidebar = match self.config.layout.sidebar_side {
-                SidebarSide::Left => x <= sidebar_w + 4.0,
-                SidebarSide::Right => x >= w - sidebar_w - 4.0,
-            };
-            if in_toolbar
-                || in_sidebar
-                || self.menu.is_some()
-                || self.suggestions_open
-                || self.address_focused
-            {
-                self.frameless_hide_at = None;
-            } else if self.frameless_hide_at.is_none() {
-                let now = tx.clock();
-                self.frameless_hide_at = Some(now + FRAMELESS_HIDE_DELAY);
-                tx.wake_after(Duration::from_secs_f64(FRAMELESS_HIDE_DELAY));
-            }
+    }
+
+    /// A button is down on a page, as while selecting text.
+    pub(crate) fn page_pressed(&self) -> bool {
+        self.page_buttons.bits() != 0
+    }
+
+    pub(crate) fn page_pointer(&self) -> (f32, f32) {
+        self.page_pointer
+    }
+
+    pub(crate) fn window_has_focus(&self) -> bool {
+        self.window_focused && self.window_visible
+    }
+
+    /// Give one page of a split the keyboard.
+    pub(crate) fn focus_page(&mut self, tab: TabId) {
+        self.point_at_page(tab);
+        if self.browser.active_tab_id() != Some(tab) {
+            self.select_tab(tab);
         }
     }
 
     pub(crate) fn send_mouse_to_page(&mut self, event: MouseInput) {
-        let Some(view_id) = self.active_page_view() else {
+        let Some(view_id) = self.pointed_view() else {
             return;
         };
         self.send_mouse_to_view(view_id, event);
@@ -273,6 +286,9 @@ impl State {
 
     pub(crate) fn on_page_pointer_move(&mut self, ev: PointerEvent, tx: &mut Tx) {
         self.page_pointer = (ev.x, ev.y);
+        if self.autoscroll_moved((ev.x, ev.y)) {
+            return;
+        }
         if self.page_buttons.bits() != 0 {
             // A held button sends Move through on_drag; avoid duplicate moves.
             return;
@@ -293,7 +309,7 @@ impl State {
         if inside {
             return;
         }
-        if self.active_page_view().is_none() {
+        if self.pointed_view().is_none() {
             return;
         }
         let (x, y) = self.page_pointer;
@@ -319,7 +335,31 @@ impl State {
         self.page_pointer = (x, y);
         match drag.phase {
             Phase::Down => {
+                if self.stop_autoscroll() {
+                    // The click that ends it does nothing else.
+                    self.page_pointer_cancelled = true;
+                    return;
+                }
+                match button {
+                    MouseButton::Backward | MouseButton::Forward => {
+                        // Up belongs to a press the page never saw.
+                        self.page_pointer_cancelled = true;
+                        if button == MouseButton::Backward {
+                            self.go_back();
+                        } else {
+                            self.go_forward();
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
                 let view_id = self.active_page_view();
+                if button == MouseButton::Middle
+                    && view_id.is_some_and(|view| self.start_autoscroll(view, (x, y)))
+                {
+                    self.page_pointer_cancelled = true;
+                    return;
+                }
                 if view_id.is_some() && is_popup_activation_button(button) {
                     self.mark_user_action();
                 }
@@ -342,7 +382,7 @@ impl State {
                 }
             }
             Phase::Move => {
-                if self.page_pointer_cancelled {
+                if self.autoscroll_moved((x, y)) || self.page_pointer_cancelled {
                     return;
                 }
                 let event = Self::page_mouse_event(
@@ -361,6 +401,7 @@ impl State {
                 }
             }
             Phase::Up => {
+                self.autoscroll_released();
                 if self.page_pointer_cancelled {
                     // The gesture was already cancelled when the tab, window
                     // focus or visibility changed; do not deliver a stray Up
@@ -412,11 +453,12 @@ impl State {
     }
 
     pub(crate) fn on_page_wheel(&mut self, ev: WheelEvent, _tx: &mut Tx) -> bool {
+        self.stop_autoscroll();
         self.page_pointer = (ev.x, ev.y);
         if let Some(tab_id) = self.browser.active_tab_id() {
             self.user_action_at.remove(&tab_id);
         }
-        if self.active_page_view().is_some() {
+        if self.pointed_view().is_some() {
             let event =
                 input_map::wheel_input(&ev, self.page_buttons, &mut self.wheel_gesture_active);
             self.send_mouse_to_page(event);
@@ -425,6 +467,13 @@ impl State {
     }
 
     pub(crate) fn on_page_key_down(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if crate::parts::tabs::switch_key(self, ev, tx)
+            || self.stop_autoscroll()
+            || crate::parts::passwords::key(self, ev, tx)
+            || self.fullscreen_key(ev, tx)
+        {
+            return true;
+        }
         if let Some(action) = action_for_key(self, ev) {
             let _ = run_action(self, &action, Some(ev), tx);
             return true;
@@ -833,7 +882,7 @@ impl State {
     }
 
     pub(crate) fn request_view_paste(&mut self, view_id: ViewId, tx: &mut Tx) {
-        tx.read_clipboard(
+        tx.read_clipboard(crate::shell::on_clipboard(
             move |s: &mut State, content: &rune::ClipboardContent, _tx: &mut Tx| {
                 if !s.aux_view_accepts_input(view_id) {
                     return;
@@ -850,7 +899,7 @@ impl State {
                     view_id,
                 });
             },
-        );
+        ));
     }
 
     pub(crate) fn on_app_ime(&mut self, ime: &Ime, _tx: &mut Tx) -> bool {

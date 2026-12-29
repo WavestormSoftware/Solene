@@ -1,0 +1,10 @@
+<p>A <strong>web browser</strong> asks a server for a page, reads the <em>markup</em> it gets back and draws the result. That sounds simple, but between the first byte and the first picture <a href="https://example.com/steps">many steps</a> follow each other.</p>
+<figure><img src="https://example.com/hills.png" alt="Hills"><figcaption>A picture arrives after the text, so the browser keeps room for it.</figcaption></figure>
+<h2>Reading the markup</h2>
+<p>The parser turns text into a tree. A tag such as <code>&lt;main&gt;</code> becomes a node, and everything inside it hangs below that node.</p>
+<blockquote><p>Be strict in what you send, and forgiving in what you accept.</p></blockquote>
+<ol><li>Read the bytes and find the encoding.</li><li>Build the tree.<ul><li>Scripts can change it while it grows.</li></ul></li><li>Work out the styles and the layout.</li></ol>
+<pre><code>const page = await fetch("/index.html");
+document.body.append(await page.text());</code></pre>
+<table><tr><th>Step</th><th>Works on</th><th>Time</th></tr><tr><td>Parse</td><td>Text</td><td>3 ms</td></tr><tr><td>Layout</td><td>Boxes</td><td>9 ms</td></tr></table>
+<hr><p>Each of these steps can run again when something changes, which is why a good browser does as little as it can.</p>

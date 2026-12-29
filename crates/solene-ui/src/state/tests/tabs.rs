@@ -27,17 +27,23 @@ fn sidebar_width_clamps_drags_and_snaps() {
     state.toggle_sidebar();
     assert_eq!(state.effective_sidebar_width(), 200.0);
 
-    state.sidebar_drag_start();
-    state.sidebar_drag_to(100.0);
-    assert_eq!(state.effective_sidebar_width(), 300.0);
-    state.sidebar_drag_start();
-    state.sidebar_drag_to(-103.0);
-    assert_eq!(state.effective_sidebar_width(), 200.0);
+    // The layout, and with it the page, changes once: when the grip is let go.
+    let drag = |state: &mut State, dx: f32, cancelled: bool| {
+        let before = state.effective_sidebar_width();
+        state.sidebar_drag_start();
+        state.sidebar_drag_to(dx);
+        assert_eq!(state.effective_sidebar_width(), before);
+        state.sidebar_drag_end(cancelled, &mut Tx::default());
+        state.effective_sidebar_width()
+    };
+    assert_eq!(drag(&mut state, 100.0, false), 300.0);
+    assert_eq!(drag(&mut state, 40.0, true), 300.0);
+    assert_eq!(drag(&mut state, -103.0, false), 200.0);
+    assert_eq!(drag(&mut state, -120.0, false), SIDEBAR_COLLAPSED);
+    assert_eq!(drag(&mut state, 160.0, false), 200.0);
 
     state.config.layout.sidebar_side = SidebarSide::Right;
-    state.sidebar_drag_start();
-    state.sidebar_drag_to(-60.0);
-    assert_eq!(state.effective_sidebar_width(), 260.0);
+    assert_eq!(drag(&mut state, -60.0, false), 260.0);
 
     state.resize_sidebar_by(15.0);
     assert_eq!(state.effective_sidebar_width(), 275.0);
@@ -48,7 +54,7 @@ fn tab_and_bookmark_actions_update_state() {
     let mut state = simple_state();
     assert_eq!(state.browser.tabs.len(), 1);
     let first = state.browser.active_tab_id().unwrap();
-    state.toggle_pin_active();
+    state.toggle_pins(&[first]);
     assert!(state.browser.tab(first).unwrap().pinned);
 
     state.new_tab();
@@ -58,10 +64,10 @@ fn tab_and_bookmark_actions_update_state() {
 
     state.select_tab(first);
     assert_eq!(state.browser.active_tab_id(), Some(first));
-    state.set_pinned(second, false);
+    state.browser.set_pinned(second, false);
     assert!(!state.browser.tab(second).unwrap().pinned);
 
-    state.cycle_tab(1);
+    state.step_tab(1);
     assert_eq!(state.browser.active_tab_id(), Some(second));
     state.close_tab(second);
     assert_eq!(state.browser.tabs.len(), 1);
@@ -70,9 +76,9 @@ fn tab_and_bookmark_actions_update_state() {
     state.navigate_active("https://example.com/");
     assert!(state.can_bookmark());
     assert!(!state.bookmarked_active());
-    state.toggle_bookmark_active();
+    crate::parts::library::toggle_active(&mut state);
     assert!(state.bookmarked_active());
-    state.toggle_bookmark_active();
+    crate::parts::library::toggle_active(&mut state);
     assert!(!state.bookmarked_active());
 }
 
@@ -152,6 +158,8 @@ fn navigation_creates_views_and_maps_engine_events() {
             view_id: ViewId::new(7),
             can_go_back: false,
             can_go_forward: true,
+            position: 1,
+            length: 3,
         },
     );
     queue(
@@ -166,9 +174,9 @@ fn navigation_creates_views_and_maps_engine_events() {
     assert_eq!(tab.url, "https://example.com");
     assert_eq!(tab.title, "Example Domain");
     assert_eq!(tab.navigation.load, LoadState::Loaded);
-    assert!(!tab.navigation.can_go_back);
+    assert!(tab.navigation.can_go_back, "the start page comes before it");
     assert!(tab.navigation.can_go_forward);
-    assert_eq!(state.address_edit.text, "example.com");
+    assert_eq!(state.address_edit.text, "https://example.com");
 
     queue(
         &events,
@@ -185,8 +193,10 @@ fn navigation_creates_views_and_maps_engine_events() {
         },
     );
     assert!(state.drain_engine());
-    assert!(state.active_surface().is_some());
-    let sent = take_commands(&commands);
+    assert!(state.surface_of(ViewId::new(7)).is_some());
+    let mut sent = take_commands(&commands);
+    // The site panel asks about every page that arrived.
+    sent.retain(|command| !matches!(command, EngineCommand::GetSiteInfo { .. }));
     assert_eq!(sent.len(), 1);
     match &sent[0] {
         EngineCommand::ReleaseFrame {
@@ -221,26 +231,37 @@ fn history_reload_and_stop_commands_map_to_engine() {
     let (mut state, commands, events) = fake_state();
     let tab_id = state.browser.active_tab_id().unwrap();
     state.browser.set_view(tab_id, Some(ViewId::new(4)));
-    state.browser.set_history_flags(tab_id, false, false);
     state.go_back();
     state.go_forward();
     assert!(take_commands(&commands).is_empty());
 
-    state.browser.set_history_flags(tab_id, true, true);
+    let at = |state: &mut State, position| {
+        state.handle_engine_event(EngineEvent::HistoryChanged {
+            view_id: ViewId::new(4),
+            can_go_back: true,
+            can_go_forward: true,
+            position,
+            length: 3,
+        });
+    };
+    for position in [0, 1, 2] {
+        at(&mut state, position);
+    }
+    state.sync_view_state();
+    take_commands(&commands);
     state.go_back();
+    at(&mut state, 1);
     state.go_forward();
+    at(&mut state, 2);
     let sent = take_commands(&commands);
-    assert_eq!(sent.len(), 2);
-    assert!(matches!(
-        &sent[0],
-        EngineCommand::GoBack { request_id, view_id }
-            if *request_id == RequestId::new(1) && *view_id == ViewId::new(4)
-    ));
-    assert!(matches!(
-        &sent[1],
-        EngineCommand::GoForward { request_id, view_id }
-            if *request_id == RequestId::new(2) && *view_id == ViewId::new(4)
-    ));
+    let steps: Vec<_> = sent
+        .iter()
+        .map(|command| match command {
+            EngineCommand::Traverse { view_id, delta, .. } => (view_id.get(), *delta),
+            other => panic!("expected Traverse, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(steps, [(4, -1), (4, 1)]);
 
     state.reload_or_stop();
     let sent = take_commands(&commands);
@@ -248,7 +269,7 @@ fn history_reload_and_stop_commands_map_to_engine() {
     assert!(matches!(
         &sent[0],
         EngineCommand::Reload { request_id, view_id }
-            if *request_id == RequestId::new(3) && *view_id == ViewId::new(4)
+            if request_id.get() > 0 && *view_id == ViewId::new(4)
     ));
     assert!(state.active_is_loading());
 
@@ -258,13 +279,13 @@ fn history_reload_and_stop_commands_map_to_engine() {
     assert!(matches!(
         &sent[0],
         EngineCommand::Stop { request_id, view_id }
-            if *request_id == RequestId::new(4) && *view_id == ViewId::new(4)
+            if request_id.get() > 0 && *view_id == ViewId::new(4)
     ));
 
     queue(
         &events,
         EngineEvent::Reply {
-            request_id: RequestId::new(4),
+            request_id: sent[0].request_id().unwrap(),
             reply: Ok(EngineReply::Empty),
         },
     );
@@ -542,13 +563,13 @@ fn tab_key_moves_focus_off_a_failed_page_shell() {
 
     let (state, _commands, _events) = fake_state();
     let mut rt = Runtime::new(
-        state,
-        crate::view::view,
+        crate::shell::Shell::from(state),
+        crate::shell::view,
         (1280.0, 800.0),
         Env::new(true, 1.0),
     );
-    rt.poll = Some(poll_state);
-    rt.on_key = Some(on_app_key);
+    rt.poll = Some(crate::shell::poll);
+    rt.on_key = Some(crate::shell::key);
     rt.update(|s, tx| {
         let tab = s.browser.active_tab_id().unwrap();
         if let Some(tab) = s.browser.tab_mut(tab) {

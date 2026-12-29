@@ -90,3 +90,10 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Embedded data in `crates/solene-services`
+
+- `src/omnibox/tlds.txt` lists the names in the DNS root zone, taken from
+  `https://data.iana.org/TLD/tlds-alpha-by-domain.txt`, version 2026122800.
+- `src/sun/zones.txt` holds the zone names and city coordinates of the IANA
+  time zone database, release 2026f, which is in the public domain.

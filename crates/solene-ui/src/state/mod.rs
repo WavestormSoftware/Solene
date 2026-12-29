@@ -10,8 +10,8 @@ use rune::{
     PointerEvent, TextEdit, Tx, Waker, WheelEvent,
 };
 use solene_core::{
-    AddressShows, AppearanceMode, BookmarkStore, BrowserState, Config, ConfigError, ConfigStore,
-    LoadState, ReloadResult, RequestId, SessionStore, SidebarSide, TabId, TabState, ViewId,
+    AppearanceMode, BrowserState, Config, ConfigError, ConfigStore, LoadState, ReloadResult,
+    RequestId, SidebarSide, TabId, TabState, ViewId,
 };
 use solene_engine::{
     BufferRecycler, CpuFrame, CreateViewOptions, Engine, EngineCommand, EngineError, EngineEvent,
@@ -20,21 +20,26 @@ use solene_engine::{
 };
 
 use crate::input_map;
+use solene_store::Store;
+
 use crate::theme::ThemeTokens;
 
 pub(crate) const DEFAULT_WINDOW_WIDTH: f32 = 1280.0;
 pub(crate) const DEFAULT_WINDOW_HEIGHT: f32 = 800.0;
-pub(crate) const TOOLBAR_HEIGHT: f32 = 40.0;
+pub(crate) const TOOLBAR_HEIGHT: f32 = 46.0;
 pub(crate) const SIDEBAR_MIN: f32 = 160.0;
 pub(crate) const SIDEBAR_MAX: f32 = 360.0;
 pub(crate) const SIDEBAR_DEFAULT: f32 = 200.0;
 pub(crate) const SIDEBAR_COLLAPSED: f32 = 44.0;
-const FRAMELESS_HIDE_DELAY: f64 = 0.6;
-const CONFIG_POLL_INTERVAL: f64 = 0.5;
+/// Let go of the grip below this and only the icons stay.
+const SIDEBAR_FOLD: f32 = 110.0;
+/// How soon an edit of the settings file shows.
+const CONFIG_POLL_INTERVAL: f64 = 1.0;
 const DRAIN_BATCH_LIMIT: usize = 512;
 const DRAIN_EVENT_BUDGET: usize = 1024;
 mod actions;
 mod address;
+mod ask;
 mod config;
 mod dialogs;
 mod downloads;
@@ -42,17 +47,19 @@ mod extensions;
 mod find_zoom;
 mod frames;
 mod input;
-mod palette;
+mod page;
 mod scenes;
 mod session;
 mod settings;
 mod tabs;
+mod windows;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use actions::*;
 pub(crate) use address::*;
+pub(crate) use ask::*;
 pub(crate) use config::*;
 pub(crate) use dialogs::*;
 pub(crate) use downloads::*;
@@ -60,7 +67,7 @@ pub(crate) use extensions::*;
 pub(crate) use find_zoom::*;
 pub(crate) use frames::*;
 pub(crate) use input::*;
-pub(crate) use palette::*;
+pub(crate) use page::*;
 pub(crate) use scenes::*;
 pub(crate) use session::*;
 pub(crate) use settings::*;
@@ -78,16 +85,14 @@ pub(crate) enum MenuKind {
     Main,
     Profile,
     Extensions,
-    SiteControls,
 }
 
 impl MenuKind {
     pub(crate) fn first_item_key(self) -> &'static str {
         match self {
-            Self::Main => "menu-item-newtab",
-            Self::Profile => "profile-item-history",
+            Self::Main => "menu-tab.new",
+            Self::Profile => "menu-bookmarks.open",
             Self::Extensions => "extensions-item-install",
-            Self::SiteControls => "site-item-cookies",
         }
     }
 
@@ -96,27 +101,24 @@ impl MenuKind {
             Self::Main => "tb-main-menu",
             Self::Profile => "tb-profile",
             Self::Extensions => "tb-extensions",
-            Self::SiteControls => "site-controls",
         }
     }
 
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Main => "Main menu",
-            Self::Profile => "Profile menu",
-            Self::Extensions => "Extensions menu",
-            Self::SiteControls => "Site controls",
+            Self::Profile => "Your data",
+            Self::Extensions => "Extensions",
         }
     }
-}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PageKind {
-    NewTab,
-    Loading,
-    Loaded,
-    Failed,
-    Crashed,
+    pub(crate) fn action(self) -> &'static str {
+        match self {
+            Self::Main => "menu.main",
+            Self::Profile => "menu.profile",
+            Self::Extensions => "menu.extensions",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,8 +127,7 @@ enum PendingKind {
     Navigate,
     Reload,
     Stop,
-    Back,
-    Forward,
+    Traverse,
     CloseView,
     Other,
 }
@@ -141,6 +142,8 @@ struct PendingRequest {
 struct PendingCreate {
     request_id: RequestId,
     viewport: ViewportSize,
+    /// Entries to go back or forward once a restored view is there.
+    traverse: i32,
 }
 
 pub(crate) struct State {
@@ -150,7 +153,33 @@ pub(crate) struct State {
     pub config_error: Option<ConfigError>,
     pub(crate) theme_error: Option<String>,
     pub engine: Box<dyn Engine>,
+    /// Shared with the other windows; absent in tests.
+    pub(crate) hub: Option<Arc<crate::shell::Hub>>,
+    window_id: u32,
+    /// Set in a window that only shows one video.
+    pub(crate) video: Option<crate::parts::page::video::Video>,
+    pub(crate) asks: Vec<crate::shell::Ask>,
+    /// The select or panel that is open, by the key of what opened it.
+    pub(crate) popover: Option<String>,
+    /// The desktop can show what is behind the window.
+    pub(crate) see_through: bool,
+    /// Size and place to open with next time.
+    pub(crate) geometry: Option<solene_store::Geometry>,
+    /// What the window was last told about it.
+    asked_see_through: bool,
     next_request_id: u64,
+    answers: Answers,
+    pub(crate) notices: Vec<Notice>,
+    /// Key and front page of the other windows, for moving tabs there.
+    pub(crate) other_windows: Vec<(String, String)>,
+    notices_moved: bool,
+    pub(crate) store: Store,
+    pub(crate) parts: crate::parts::Parts,
+    pages: HashMap<ViewId, PageInfo>,
+    /// Icons of sites without an open page. Filled while drawing.
+    icons: std::cell::RefCell<HashMap<String, Option<rune::Pixels>>>,
+    /// The page asked to fill the screen, or to stop doing so.
+    window_fullscreen_wanted: Option<bool>,
     pending: HashMap<RequestId, PendingRequest>,
     pending_creates: HashMap<TabId, PendingCreate>,
 
@@ -158,13 +187,11 @@ pub(crate) struct State {
     pub address_focused: bool,
     pub suggestions_open: bool,
     pub selected_suggestion: usize,
-    pub bookmarks: BookmarkStore,
     pub menu: Option<MenuKind>,
-    pub hovered_tab: Option<TabId>,
     pub sidebar_width_override: Option<f32>,
     sidebar_drag_base: f32,
     pub frameless_revealed: bool,
-    frameless_hide_at: Option<f64>,
+    pub(crate) frameless_hide_at: Option<f64>,
     pub pending_focus: Option<String>,
     pub focused_key: Option<String>,
     page_focused: bool,
@@ -176,7 +203,6 @@ pub(crate) struct State {
     page_buttons: MouseButtons,
     held_page_keys: Vec<HeldPageKey>,
     wheel_gesture_active: bool,
-    last_address_sig: Option<AddressSig>,
     next_config_check: f64,
     applied_appearance: (AppearanceMode, bool),
     pub viewport: ViewportSize,
@@ -201,7 +227,6 @@ pub(crate) struct State {
     pub(crate) session: SessionUi,
     pub(crate) downloads: DownloadsState,
     pub(crate) find_zoom: FindZoomState,
-    pub(crate) palette: PaletteUi,
     pub(crate) settings: SettingsUi,
     pub(crate) frame_callbacks: Arc<FrameCallbackQueue>,
     pub(crate) gpu: GpuDiagnostics,
@@ -211,12 +236,14 @@ pub(crate) struct State {
 
 pub(crate) fn setup_state(s: &mut State, waker: Waker) {
     let wake: Waker = waker.clone();
+    crate::parts::toolbar::follow_desktop(waker.clone());
     s.install_render_waker(waker);
     s.engine.set_wake_callback(Some(Box::new(move || wake())));
     // Apply the configured search engine and the opt-in suggestions setting
     // once the real app starts; tests using Runtime directly do not send it.
     let _ = s.sync_search_engine();
     s.start_extensions();
+    crate::parts::privacy::start(s);
 }
 
 pub(crate) fn poll_state(s: &mut State, t: f64, tx: &mut Tx) -> bool {
@@ -231,11 +258,14 @@ pub(crate) fn poll_state(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if !gpu_ready_for_startup {
         s.startup_gpu_wait_ticks = s.startup_gpu_wait_ticks.saturating_add(1);
         tx.wake_after(Duration::from_millis(16));
+    } else if !crate::parts::privacy::is_ready(s) {
+        tx.wake_after(Duration::from_millis(10));
     } else {
         if s.defer_session_restore {
             s.defer_session_restore = false;
             s.restore_session_on_start();
-            s.sync_address_text_now();
+            // Someone may be typing already.
+            s.refresh_address_if_idle();
             changed = true;
         }
         if let Some(url) = s.pending_initial_url.take() {
@@ -275,21 +305,22 @@ impl State {
         config_store: ConfigStore,
         data_dir: Option<std::path::PathBuf>,
     ) -> Self {
-        Self::new_with_data_dir_options(engine, config_store, data_dir, false)
+        let store = data_dir.map_or_else(Store::in_memory, |dir| Store::open(&dir));
+        Self::with_store(engine, config_store, store, false)
     }
 
     pub(crate) fn new_for_app(
         engine: Box<dyn Engine>,
         config_store: ConfigStore,
-        data_dir: Option<std::path::PathBuf>,
+        store: Store,
     ) -> Self {
-        Self::new_with_data_dir_options(engine, config_store, data_dir, true)
+        Self::with_store(engine, config_store, store, true)
     }
 
-    fn new_with_data_dir_options(
+    fn with_store(
         engine: Box<dyn Engine>,
         config_store: ConfigStore,
-        data_dir: Option<std::path::PathBuf>,
+        store: Store,
         defer_session_restore: bool,
     ) -> Self {
         let config = config_store.config().clone();
@@ -312,19 +343,31 @@ impl State {
             config_error,
             theme_error: None,
             engine,
+            hub: None,
+            window_id: 0,
+            video: None,
+            asks: Vec::new(),
+            popover: None,
+            see_through: false,
+            asked_see_through: false,
+            geometry: None,
             next_request_id: 1,
+            answers: Answers::default(),
+            notices: Vec::new(),
+            other_windows: Vec::new(),
+            notices_moved: false,
+            store,
+            parts: Default::default(),
+            pages: HashMap::new(),
+            icons: Default::default(),
+            window_fullscreen_wanted: None,
             pending: HashMap::new(),
             pending_creates: HashMap::new(),
             address_edit: TextEdit::default(),
             address_focused: false,
             suggestions_open: false,
             selected_suggestion: 0,
-            bookmarks: data_dir
-                .as_ref()
-                .map(|dir| BookmarkStore::new(dir.join("bookmarks.toml")))
-                .unwrap_or_else(BookmarkStore::in_memory),
             menu: None,
-            hovered_tab: None,
             sidebar_width_override: None,
             sidebar_drag_base: SIDEBAR_DEFAULT,
             frameless_hide_at: None,
@@ -339,7 +382,6 @@ impl State {
             page_buttons: MouseButtons::default(),
             held_page_keys: Vec::new(),
             wheel_gesture_active: false,
-            last_address_sig: None,
             next_config_check: 0.0,
             viewport: initial_viewport,
             extensions: ExtensionsUi::default(),
@@ -360,15 +402,9 @@ impl State {
             popup_allowlist: HashSet::new(),
             user_action_at: HashMap::new(),
             private_window: false,
-            session: SessionUi::new(
-                data_dir
-                    .as_ref()
-                    .map(|dir| SessionStore::new(dir.join("session.toml")))
-                    .unwrap_or_else(SessionStore::in_memory),
-            ),
+            session: SessionUi::default(),
             downloads: DownloadsState::default(),
             find_zoom: FindZoomState::default(),
-            palette: PaletteUi::default(),
             settings: SettingsUi::default(),
             frame_callbacks: Arc::new(FrameCallbackQueue::default()),
             gpu: GpuDiagnostics::default(),
@@ -406,13 +442,13 @@ impl State {
         Self::new(engine, ConfigStore::new(path))
     }
 
-    fn active_view(&self) -> Option<ViewId> {
-        self.browser.active_tab().and_then(|tab| tab.view)
+    pub(crate) fn active_view(&self) -> Option<ViewId> {
+        self.browser.active_tab().and_then(TabState::shown_view)
     }
 
-    fn view_is_visible(&self, view_id: ViewId) -> bool {
+    pub(crate) fn view_is_visible(&self, view_id: ViewId) -> bool {
         self.window_visible
-            && (self.active_view() == Some(view_id) || self.extensions.is_aux_view(view_id))
+            && (self.visible_views().contains(&view_id) || self.extensions.is_aux_view(view_id))
     }
 
     fn views_in_tabs(&self) -> Vec<ViewId> {
@@ -445,7 +481,14 @@ impl State {
         });
     }
 
+    pub(crate) fn want_window_full(&mut self, full: bool) {
+        self.window_fullscreen_wanted = Some(full);
+    }
+
     pub(crate) fn sync_view_state(&mut self) {
+        self.settle_split();
+        self.settle_fullscreen();
+        let visible = self.visible_views();
         let views = self.views_in_tabs();
         let aux_views = self.extensions.aux_view_ids();
         let mut current: BTreeSet<ViewId> = views.iter().copied().collect();
@@ -461,9 +504,10 @@ impl State {
             .retain(|view_id, _| current.contains(view_id));
         self.view_ime.retain(|view_id, _| current.contains(view_id));
         self.surfaces.retain(|view_id, _| current.contains(view_id));
+        self.forget_page_layouts(|view_id| current.contains(view_id));
 
         for view_id in views {
-            let want_visible = self.window_visible && active_view == Some(view_id);
+            let want_visible = self.window_visible && visible.contains(&view_id);
             let previous_visible = self.view_visible.get(&view_id).copied();
             let visibility_changed = previous_visible != Some(want_visible);
             if visibility_changed {
@@ -484,22 +528,24 @@ impl State {
             }
             self.view_focus.insert(view_id, want_focus);
 
-            let viewport_changed = self.view_viewports.get(&view_id) != Some(&self.viewport);
-            if want_visible && (viewport_changed || previous_visible == Some(false)) {
-                self.push_resize_to_view(view_id, self.viewport);
+            let size = self
+                .tab_for_view(view_id)
+                .map_or(Some(self.viewport), |tab| self.page_size(tab));
+            if want_visible
+                && let Some(size) = size
+                && (self.view_viewports.get(&view_id) != Some(&size)
+                    || previous_visible == Some(false))
+            {
+                self.push_resize_to_view(view_id, size);
             }
         }
         self.sync_extension_aux_focus();
     }
 
-    pub(crate) fn page_kind(&self) -> PageKind {
-        match self.browser.active_tab().map(|tab| &tab.navigation.load) {
-            Some(LoadState::Loading { .. }) => PageKind::Loading,
-            Some(LoadState::Loaded) => PageKind::Loaded,
-            Some(LoadState::Failed { .. }) => PageKind::Failed,
-            Some(LoadState::Crashed { .. }) => PageKind::Crashed,
-            _ => PageKind::NewTab,
-        }
+    /// The start page is in front, with its own search field.
+    pub(crate) fn shows_start_page(&self) -> bool {
+        let tab = self.browser.active_tab();
+        tab.is_none_or(|tab| tab.navigation.load == LoadState::NewTab)
     }
 
     pub(crate) fn history(&self) -> (bool, bool) {
@@ -527,47 +573,47 @@ impl State {
         self.browser
             .active_tab()
             .filter(|tab| !tab.is_new_tab())
-            .is_some_and(|tab| self.bookmarks.contains(&tab.url))
+            .is_some_and(|tab| self.store.bookmarks().is_bookmarked(&tab.url))
     }
 
     pub(crate) fn can_bookmark(&self) -> bool {
         self.browser
             .active_tab()
-            .is_some_and(|tab| !tab.is_new_tab())
-    }
-
-    pub(crate) fn site_security(&self) -> &'static str {
-        match self.browser.active_tab().map(|tab| tab.url.as_str()) {
-            Some(url) if url.starts_with("https://") => "Connection is secure",
-            Some(url) if url.starts_with("http://") => "Not secure",
-            Some(url) if url.starts_with("solene://") => "Solene page",
-            _ => "No site loaded",
-        }
+            .is_some_and(|tab| !tab.is_new_tab() && !is_solene_scheme(&tab.url))
     }
 
     pub(crate) fn shortcut_label(&self, action: &str) -> Option<String> {
-        self.config
-            .keys
-            .iter()
-            .find(|(_, value)| value.as_str() == action)
-            .map(|(chord, _)| format_chord(chord))
+        solene_core::keys::shortcut(&self.config, action)
     }
 
-    pub(crate) fn suggestions(&self) -> Vec<Suggestion> {
-        if !self.suggestions_open {
-            return Vec::new();
+    pub(crate) fn motion(&self) -> crate::theme::Motion {
+        crate::theme::Motion::from_setting(&self.config.text("appearance.motion"))
+    }
+
+    pub(crate) fn toggle_popover(&mut self, key: &str, tx: &mut Tx) {
+        self.popover = match self.popover.take() {
+            Some(open) if open == key => None,
+            _ => Some(key.to_string()),
+        };
+        tx.motion(self.motion().standard());
+    }
+
+    pub(crate) fn close_popover(&mut self, tx: &mut Tx) {
+        if self.popover.take().is_some() {
+            tx.motion(self.motion().standard());
         }
-        suggestions_for_mode(
-            &self.config,
-            &self.address_edit.text,
-            !self.engine.capabilities().dmabuf_frames,
-        )
     }
 
     pub(crate) fn next_request(&mut self) -> RequestId {
-        let id = RequestId::new(self.next_request_id);
-        self.next_request_id = self.next_request_id.wrapping_add(1).max(1);
+        let window = u64::from(self.window_id) << crate::shell::WINDOW_SHIFT;
+        let id = RequestId::new(window | self.next_request_id);
+        self.next_request_id =
+            ((self.next_request_id + 1) & ((1 << crate::shell::WINDOW_SHIFT) - 1)).max(1);
         id
+    }
+
+    fn peek_request(&self) -> u64 {
+        u64::from(self.window_id) << crate::shell::WINDOW_SHIFT | self.next_request_id
     }
 
     fn send_tracked(
@@ -612,6 +658,17 @@ impl State {
     }
 
     pub(crate) fn handle_engine_event(&mut self, event: EngineEvent) -> bool {
+        let event = match self.take_answer(event) {
+            Ok(()) => return true,
+            Err(event) => event,
+        };
+        if crate::parts::privacy::intercept(self, &event) {
+            return true;
+        }
+        crate::parts::event(self, &event) | self.handle_event(event)
+    }
+
+    fn handle_event(&mut self, event: EngineEvent) -> bool {
         match event {
             EngineEvent::Reply { request_id, reply } => self.handle_reply(request_id, reply),
             EngineEvent::LoadStarted { view_id, url } => {
@@ -619,38 +676,23 @@ impl State {
                     return false;
                 }
                 let prompts_changed = self.prune_view_prompts(view_id);
-                if self
-                    .find_zoom
-                    .context_menu
-                    .as_ref()
-                    .is_some_and(|menu| menu.view_id == view_id)
-                {
-                    self.find_zoom.context_menu = None;
-                }
                 let Some(tab_id) = self.tab_for_view(view_id) else {
                     return prompts_changed;
                 };
-                let is_new_tab = is_new_tab_url(&url);
                 self.user_action_at.remove(&tab_id);
-                let Some(tab) = self.browser.tab_mut(tab_id) else {
-                    return false;
-                };
-                tab.url = if is_new_tab {
-                    TabState::NEW_TAB_URL.to_string()
+                let page = self.page_mut(view_id);
+                page.icon = None;
+                page.theme_color = None;
+                page.hovered_link = None;
+                page.picker = None;
+                page.login_field = None;
+                let load = if is_new_tab_url(&url) {
+                    LoadState::NewTab
                 } else {
-                    url
+                    LoadState::Loading { progress: None }
                 };
-                if is_new_tab {
-                    tab.title = "New Tab".to_string();
-                    tab.navigation.load = LoadState::NewTab;
-                } else {
-                    if tab.title.is_empty() || tab.title == "New Tab" {
-                        tab.title = fallback_title(&tab.url);
-                    }
-                    tab.navigation.load = LoadState::Loading { progress: None };
-                }
-                self.refresh_address_if_idle();
-                prompts_changed || true
+                self.on_page_moved(tab_id, view_id, Some(url), Some(load));
+                true
             }
             EngineEvent::UrlChanged { view_id, url } => {
                 if is_solene_scheme(&url) {
@@ -659,54 +701,42 @@ impl State {
                 let Some(tab_id) = self.tab_for_view(view_id) else {
                     return false;
                 };
-                let changed = self.browser.tab(tab_id).is_none_or(|tab| tab.url != url);
-                if changed {
-                    self.browser.set_url(tab_id, url);
-                    self.refresh_address_if_idle();
-                }
-                changed
+                self.on_page_moved(tab_id, view_id, Some(url), None)
             }
-            EngineEvent::TitleChanged { view_id, title } => {
-                let Some(tab_id) = self.tab_for_view(view_id) else {
-                    return false;
-                };
-                if self
-                    .browser
-                    .tab(tab_id)
-                    .is_some_and(|tab| tab.title == title)
-                {
-                    return false;
-                }
-                self.browser.set_title(tab_id, title)
-            }
+            EngineEvent::TitleChanged { view_id, title } => self.on_page_title(view_id, title),
             EngineEvent::LoadProgress { view_id, progress } => {
                 let Some(tab_id) = self.tab_for_view(view_id) else {
                     return false;
                 };
-                let before = self
+                let loading = self
                     .browser
                     .tab(tab_id)
-                    .map(|tab| tab.navigation.load.clone());
-                let after = self.browser.set_progress(tab_id, progress);
-                if after {
-                    let now = self
-                        .browser
-                        .tab(tab_id)
-                        .map(|tab| tab.navigation.load.clone());
-                    return now != before;
+                    .is_some_and(|tab| tab.trail.shows_web());
+                if !loading {
+                    return false;
                 }
-                false
+                let load = |s: &Self| s.browser.tab(tab_id).map(|tab| tab.navigation.load.clone());
+                let before = load(self);
+                self.browser.set_progress(tab_id, progress) && load(self) != before
             }
             EngineEvent::HistoryChanged {
                 view_id,
-                can_go_back,
-                can_go_forward,
+                position,
+                length,
+                ..
             } => {
-                let Some(tab_id) = self.tab_for_view(view_id) else {
+                let Some(tab) = self
+                    .tab_for_view(view_id)
+                    .and_then(|tab| self.browser.tab_mut(tab))
+                else {
                     return false;
                 };
-                self.browser
-                    .set_history_flags(tab_id, can_go_back, can_go_forward)
+                tab.trail.moved(position, length);
+                let before = tab.navigation.clone();
+                tab.sync_history_flags();
+                let changed = before != tab.navigation;
+                self.session.snapshots_due.insert(view_id);
+                changed
             }
             EngineEvent::LoadFinished { view_id, url } => {
                 if is_solene_scheme(&url) {
@@ -715,24 +745,9 @@ impl State {
                 let Some(tab_id) = self.tab_for_view(view_id) else {
                     return false;
                 };
-                let host = host_of_url(&url);
-                let title_was_placeholder = self
-                    .browser
-                    .tab(tab_id)
-                    .is_some_and(|tab| tab.title.is_empty() || tab.title == "New Tab");
-                let Some(tab) = self.browser.tab_mut(tab_id) else {
-                    return false;
-                };
-                let changed = tab.url != url
-                    || tab.navigation.load != LoadState::Loaded
-                    || (title_was_placeholder && !host.is_empty());
-                tab.url = url;
-                tab.navigation.load = LoadState::Loaded;
-                if title_was_placeholder && !host.is_empty() {
-                    tab.title = host;
-                }
-                self.refresh_address_if_idle();
-                changed
+                self.session.snapshots_due.insert(view_id);
+                self.record_visit(tab_id, &url);
+                self.on_page_moved(tab_id, view_id, Some(url), Some(LoadState::Loaded))
             }
             EngineEvent::LoadFailed {
                 view_id,
@@ -742,14 +757,7 @@ impl State {
             EngineEvent::Crashed { view_id, reason } => {
                 let pruned = self.prune_view_dialogs(view_id);
                 let prompts = self.prune_view_prompts(view_id);
-                if self
-                    .find_zoom
-                    .context_menu
-                    .as_ref()
-                    .is_some_and(|menu| menu.view_id == view_id)
-                {
-                    self.find_zoom.context_menu = None;
-                }
+                self.pages.remove(&view_id);
                 self.surfaces.remove(&view_id);
                 self.gpu.fallback_views.remove(&view_id);
                 self.find_zoom.zoom_by_view.remove(&view_id);
@@ -768,17 +776,10 @@ impl State {
                     self.page_buttons = MouseButtons::default();
                     self.page_pointer_view = None;
                 }
+                self.pages.remove(&view_id);
                 self.surfaces.remove(&view_id);
                 self.gpu.fallback_views.remove(&view_id);
                 self.find_zoom.zoom_by_view.remove(&view_id);
-                if self
-                    .find_zoom
-                    .context_menu
-                    .as_ref()
-                    .is_some_and(|menu| menu.view_id == view_id)
-                {
-                    self.find_zoom.context_menu = None;
-                }
                 self.view_visible.remove(&view_id);
                 self.view_focus.remove(&view_id);
                 self.view_viewports.remove(&view_id);
@@ -813,7 +814,7 @@ impl State {
             } => self.on_popup_requested(popup_id, opener, url, activate, is_popup),
             EngineEvent::CursorChanged { view_id, cursor } => {
                 let mapped = input_map::cursor_from_engine(cursor);
-                let active = self.active_view() == Some(view_id)
+                let active = self.visible_views().contains(&view_id)
                     || self.extensions.focused_aux_view == Some(view_id);
                 let changed = active && self.view_cursors.get(&view_id) != Some(&mapped);
                 self.view_cursors.insert(view_id, mapped);
@@ -843,13 +844,9 @@ impl State {
             EngineEvent::ClipboardReadRequested { read_id, view_id } => {
                 self.on_clipboard_read_requested(read_id, view_id)
             }
-            EngineEvent::FindInPageResult {
-                view_id,
-                current_match,
-                total_matches,
-            } => self.on_find_in_page_result(view_id, current_match, total_matches),
+            // `parts::tools` has seen these.
+            EngineEvent::FindInPageResult { .. } | EngineEvent::ContextMenuRequested(_) => false,
             EngineEvent::ZoomChanged { view_id, zoom } => self.on_zoom_changed(view_id, zoom),
-            EngineEvent::ContextMenuRequested(request) => self.on_context_menu_requested(request),
             EngineEvent::PermissionRequested(request) => self.on_permission_requested(request),
             EngineEvent::PermissionCancelled {
                 permission_id,
@@ -861,18 +858,18 @@ impl State {
             EngineEvent::AuthenticationCancelled { auth_id, view_id } => {
                 self.on_authentication_cancelled(auth_id, view_id)
             }
-            EngineEvent::FilePickerRequested(request) => self.on_file_picker_requested(request),
+            EngineEvent::FilePickerRequested(request) => {
+                crate::parts::downloads::ask_files(self, request)
+            }
             EngineEvent::DownloadPathRequested {
                 path_id,
                 suggested_path,
-            } => self.on_download_path_requested(path_id, suggested_path),
+            } => crate::parts::downloads::ask_path(self, path_id, suggested_path),
             EngineEvent::DownloadChanged { change, download } => {
                 self.on_download_changed(change, download)
             }
-            EngineEvent::HistoryListResult {
-                request_id,
-                entries,
-            } => self.on_history_list_result(request_id, entries),
+            // The history on screen comes from Solene's own store.
+            EngineEvent::HistoryListResult { .. } => false,
             EngineEvent::AutocompleteResults {
                 request_id,
                 entries,
@@ -894,6 +891,40 @@ impl State {
             EngineEvent::ExtensionWindowRequest { request_id, json } => {
                 self.on_extension_window_request(request_id, json)
             }
+            other @ (EngineEvent::VideoWindowOpened { .. }
+            | EngineEvent::VideoWindowResized { .. }) => self.on_video_event(other),
+            other @ (EngineEvent::FaviconChanged { .. }
+            | EngineEvent::IndicatorsChanged { .. }
+            | EngineEvent::MediaChanged(_)
+            | EngineEvent::LinkHovered { .. }
+            | EngineEvent::TooltipChanged { .. }
+            | EngineEvent::ThemeColorChanged { .. }
+            | EngineEvent::FullscreenChanged { .. }
+            | EngineEvent::SelectRequested(_)
+            | EngineEvent::ColorRequested { .. }
+            | EngineEvent::DateRequested(_)
+            | EngineEvent::PickerClosed { .. }
+            | EngineEvent::LocationRequested
+            | EngineEvent::NotificationShown(_)
+            | EngineEvent::NotificationClosed { .. }
+            | EngineEvent::ExternalLinkRequested { .. }
+            | EngineEvent::LoginFieldFocused(_)
+            | EngineEvent::LoginFieldBlurred { .. }
+            | EngineEvent::LoginSubmitted(_)
+            | EngineEvent::PageBlockedChanged { .. }
+            | EngineEvent::RequestsBlocked { .. }) => self.on_page_event(other),
+            // Answers that nobody waits for any more.
+            EngineEvent::ScreenshotReady { .. }
+            | EngineEvent::ThumbnailReady { .. }
+            | EngineEvent::PageSource { .. }
+            | EngineEvent::ScriptResult { .. }
+            | EngineEvent::ViewHistory { .. }
+            | EngineEvent::ViewSnapshot { .. }
+            | EngineEvent::SiteInfoResult { .. }
+            | EngineEvent::SiteDataResult { .. }
+            | EngineEvent::Fetched { .. }
+            | EngineEvent::Processes { .. }
+            | EngineEvent::DevTools { .. } => false,
             EngineEvent::ShutdownRequested => {
                 self.send_closing_extension_window_report();
                 self.shutdown_requested = true;
@@ -940,7 +971,7 @@ impl State {
                         });
                         return false;
                     }
-                    entry.map(|create| create.viewport)
+                    entry.map(|create| (create.viewport, create.traverse))
                 } else {
                     None
                 };
@@ -963,9 +994,17 @@ impl State {
                     });
                 }
                 let changed = self.browser.set_view(pending.tab, Some(view_id));
-                if let Some(viewport) = created_viewport {
+                if let Some((viewport, delta)) = created_viewport {
                     self.view_viewports.insert(view_id, viewport);
+                    if delta != 0 {
+                        self.tell(|request_id| EngineCommand::Traverse {
+                            request_id,
+                            view_id,
+                            delta,
+                        });
+                    }
                 }
+                self.on_view_created(pending.tab, view_id);
                 self.sync_view_state();
                 self.maybe_send_extension_window_report();
                 changed
@@ -1066,47 +1105,14 @@ impl State {
         match observed {
             Some(key) => {
                 if self.focused_key.as_deref() != Some(key.as_str()) {
-                    let was_address = self.address_focused;
-                    let now_address = key == "address-input";
                     self.focused_key = Some(key);
-                    if now_address && !was_address {
-                        self.address_focused = true;
-                        self.suggestions_open = false;
-                        self.selected_suggestion = 0;
-                        self.menu = None;
-                        self.address_edit.text = self.full_address_for_active();
-                        let len = self.address_edit.text.len();
-                        self.address_edit.set_selection(0, len);
-                        self.last_address_sig = Some(self.current_address_sig());
-                    } else if !now_address && was_address {
-                        self.address_focused = false;
-                        self.suggestions_open = false;
-                        let text = self.display_address_for_active();
-                        self.address_edit.text = text;
-                        let len = self.address_edit.text.len();
-                        self.address_edit.set_caret(len);
-                        self.last_address_sig = Some(self.current_address_sig());
-                    } else if now_address && was_address {
-                        // Focus arrived after a scene or shortcut already prepared the field.
-                        self.last_address_sig = Some(self.current_address_sig());
-                    }
                     changed = true;
                 }
             }
-            None => {
-                if let Some(previous) = self.focused_key.take() {
-                    if previous == "address-input" || self.address_focused {
-                        self.address_focused = false;
-                        self.suggestions_open = false;
-                        let text = self.display_address_for_active();
-                        self.address_edit.text = text;
-                        let len = self.address_edit.text.len();
-                        self.address_edit.set_caret(len);
-                        self.last_address_sig = Some(self.current_address_sig());
-                    }
-                    changed = true;
-                }
-            }
+            None => changed = self.focused_key.take().is_some(),
+        }
+        if changed {
+            self.on_address_focus(self.focused_key.as_deref() == Some("address-input"), tx);
         }
         let page_focused = self.focused_key.as_deref() == Some("page-surface");
         if self.set_page_focused(page_focused) {
@@ -1114,16 +1120,6 @@ impl State {
         }
         if self.sync_extension_aux_focus() {
             changed = true;
-        }
-        if self.focused_key.as_deref() == Some(EXTENSION_INSTALL_PATH_KEY) {
-            self.extensions.install_focus = true;
-        } else if self.extensions.install_focus
-            && self
-                .focused_key
-                .as_deref()
-                .is_some_and(|key| key != EXTENSION_INSTALL_PATH_KEY)
-        {
-            self.extensions.install_focus = false;
         }
         changed
     }
@@ -1154,22 +1150,22 @@ impl State {
             tx.set_color_scheme(desired_color_scheme(&self.config));
             changed = true;
         }
-        if let Some(deadline) = self.frameless_hide_at
-            && t >= deadline
-        {
-            self.frameless_hide_at = None;
-            if self.config.layout.frameless {
-                self.frameless_revealed = false;
-                changed = true;
-            }
-        }
         if t >= self.next_config_check {
             self.next_config_check = t + CONFIG_POLL_INTERVAL;
             let result = self.config_store.reload_if_changed();
             changed |= self.apply_config_reload(result);
-            tx.wake_after(Duration::from_secs_f64(CONFIG_POLL_INTERVAL));
+            // A hidden window looks again when it comes back.
+            if self.window_visible {
+                tx.wake_after(Duration::from_secs_f64(CONFIG_POLL_INTERVAL));
+            }
         }
+        if let Some(full) = self.window_fullscreen_wanted.take() {
+            tx.set_full_screen(self.window_full_for_page(full));
+        }
+        changed |= self.sync_transparency(tx);
         changed |= self.session_tick(t);
+        changed |= self.poll_notices(t, tx);
+        changed |= crate::parts::poll(self, t, tx);
         changed |= self.extensions_poll();
         changed
     }
@@ -1181,5 +1177,12 @@ impl State {
             self.sidebar_width_override
                 .unwrap_or(clamp_sidebar_width(self.config.layout.sidebar_width as f32))
         }
+    }
+
+    /// What the sidebar looks like now. The layout keeps
+    /// [`State::effective_sidebar_width`] until the grip is let go.
+    pub(crate) fn drawn_sidebar_width(&self) -> f32 {
+        let live = self.parts.tabs.live_width;
+        live.unwrap_or_else(|| self.effective_sidebar_width())
     }
 }

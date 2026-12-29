@@ -1,0 +1,1886 @@
+diff --git a/Libraries/LibRequests/CMakeLists.txt b/Libraries/LibRequests/CMakeLists.txt
+index 0b901616..0376b6d1 100644
+--- a/Libraries/LibRequests/CMakeLists.txt
++++ b/Libraries/LibRequests/CMakeLists.txt
+@@ -7,6 +7,7 @@ set(SOURCES
+     RequestControlClient.cpp
+     ExportedRequest.cpp
+     RequestTimingInfo.cpp
++    TLSConnectionInfo.cpp
+     WebSocket.cpp
+ )
+ 
+diff --git a/Libraries/LibRequests/Forward.h b/Libraries/LibRequests/Forward.h
+index ec5c95ab..e6cf6865 100644
+--- a/Libraries/LibRequests/Forward.h
++++ b/Libraries/LibRequests/Forward.h
+@@ -14,5 +14,6 @@ class RequestControlClient;
+ class ResponseData;
+ class WebSocket;
+ struct RequestTimingInfo;
++struct TLSConnectionInfo;
+ 
+ }
+diff --git a/Libraries/LibRequests/NetworkError.h b/Libraries/LibRequests/NetworkError.h
+index 6b58ecc6..fe42f244 100644
+--- a/Libraries/LibRequests/NetworkError.h
++++ b/Libraries/LibRequests/NetworkError.h
+@@ -12,6 +12,7 @@ namespace Requests {
+ 
+ enum class NetworkError {
+     UnableToResolveProxy,
++    UnableToConnectToProxy,
+     UnableToResolveHost,
+     UnableToConnect,
+     TimeoutReached,
+@@ -39,6 +40,8 @@ constexpr StringView network_error_to_string(NetworkError network_error)
+     switch (network_error) {
+     case NetworkError::UnableToResolveProxy:
+         return "Unable to resolve proxy"sv;
++    case NetworkError::UnableToConnectToProxy:
++        return "Unable to connect through the proxy"sv;
+     case NetworkError::UnableToResolveHost:
+         return "Unable to resolve host"sv;
+     case NetworkError::UnableToConnect:
+diff --git a/Libraries/LibRequests/Request.cpp b/Libraries/LibRequests/Request.cpp
+index 333e9409..cc6f2323 100644
+--- a/Libraries/LibRequests/Request.cpp
++++ b/Libraries/LibRequests/Request.cpp
+@@ -344,6 +344,7 @@ void Request::did_receive_headers(Badge<RequestClient>, URL::URL url, NonnullRef
+ {
+     m_response_url = move(url);
+     m_http_version = move(http_version);
++    m_cache_state = cache_state;
+     CallbackScope scope { *this };
+     if (on_headers_received)
+         on_headers_received(move(response_headers), response_code, reason_phrase, cache_state);
+diff --git a/Libraries/LibRequests/Request.h b/Libraries/LibRequests/Request.h
+index 0d8899ef..d87931c9 100644
+--- a/Libraries/LibRequests/Request.h
++++ b/Libraries/LibRequests/Request.h
+@@ -22,6 +22,7 @@
+ #include <LibRequests/NetworkError.h>
+ #include <LibRequests/RequestTimingInfo.h>
+ #include <LibRequests/RequestTransferLease.h>
++#include <LibRequests/TLSConnectionInfo.h>
+ #include <LibURL/URL.h>
+ 
+ namespace Requests {
+@@ -106,6 +107,10 @@ public:
+     // The URL that RequestServer requested, which is the response's URL, as RequestServer follows no redirects. It is
+     // known once the response's headers have been received.
+     Optional<URL::URL> const& response_url() const { return m_response_url; }
++    // Known once the response's headers have been received.
++    CacheState cache_state() const { return m_cache_state; }
++    // Only known for a top-level navigation whose response, or whose revalidation of a cached one, arrived over TLS.
++    Optional<TLSConnectionInfo> const& tls_connection_info() const { return m_tls_connection_info; }
+     bool stop(StopReason = StopReason::Stopped);
+     void set_body_delivery_paused(bool);
+     void resume_body_delivery();
+@@ -148,6 +153,7 @@ public:
+     Function<void(TeardownReason)> on_teardown;
+ 
+     void did_finish(Badge<RequestClient>, u64 total_size, RequestTimingInfo const& timing_info, Optional<NetworkError> const& network_error);
++    void did_receive_connection_info(Badge<RequestClient>, TLSConnectionInfo info) { m_tls_connection_info = move(info); }
+     void did_receive_headers(Badge<RequestClient>, URL::URL url, NonnullRefPtr<HTTP::HeaderList> response_headers, Optional<u32> response_code, Optional<String> const& reason_phrase, CacheState cache_state, ByteString http_version);
+     void did_transfer(Badge<RequestClient>);
+ 
+@@ -234,6 +240,8 @@ private:
+     bool m_teardown_pending { false };
+     ByteString m_http_version;
+     Optional<URL::URL> m_response_url;
++    CacheState m_cache_state { CacheState::NotCached };
++    Optional<TLSConnectionInfo> m_tls_connection_info;
+ };
+ 
+ }
+diff --git a/Libraries/LibRequests/RequestClient.cpp b/Libraries/LibRequests/RequestClient.cpp
+index 4640c63d..8a589558 100644
+--- a/Libraries/LibRequests/RequestClient.cpp
++++ b/Libraries/LibRequests/RequestClient.cpp
+@@ -328,6 +328,13 @@ void RequestClient::request_finished(u64 request_id, u64 total_size, RequestTimi
+         m_requests.remove(request_id);
+ }
+ 
++void RequestClient::request_connection_info(u64 request_id, TLSConnectionInfo info)
++{
++    RefPtr<Request> request = m_requests.get(request_id).value_or(nullptr);
++    if (request)
++        request->did_receive_connection_info({}, move(info));
++}
++
+ void RequestClient::headers_became_available(u64 request_id, URL::URL url, Vector<HTTP::Header> response_headers, Optional<u32> status_code, Optional<String> reason_phrase, CacheState cache_state, ByteString http_version)
+ {
+     RefPtr<Request> request = m_requests.get(request_id).value_or(nullptr);
+diff --git a/Libraries/LibRequests/RequestClient.h b/Libraries/LibRequests/RequestClient.h
+index fcc50b31..c868fd8d 100644
+--- a/Libraries/LibRequests/RequestClient.h
++++ b/Libraries/LibRequests/RequestClient.h
+@@ -103,6 +103,7 @@ private:
+     virtual void request_body_file_available(u64 request_id, IPC::File, u64 offset, u64 size) override;
+     virtual void request_cached_body_file_available(u64 request_id, IPC::File, u64 offset, u64 size) override;
+     virtual void request_finished(u64 request_id, u64, RequestTimingInfo, Optional<NetworkError>) override;
++    virtual void request_connection_info(u64 request_id, TLSConnectionInfo) override;
+     virtual void headers_became_available(u64 request_id, URL::URL, Vector<HTTP::Header>, Optional<u32>, Optional<String>, CacheState, ByteString http_version) override;
+     virtual void request_transferred(u64 request_id) override;
+     virtual void host_resolved(u64 lookup_id, Vector<ByteString> addresses, ByteString canonical_name) override;
+diff --git a/Libraries/LibRequests/TLSConnectionInfo.cpp b/Libraries/LibRequests/TLSConnectionInfo.cpp
+new file mode 100644
+index 00000000..f087dfbc
+--- /dev/null
++++ b/Libraries/LibRequests/TLSConnectionInfo.cpp
+@@ -0,0 +1,50 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <LibIPC/Decoder.h>
++#include <LibIPC/Encoder.h>
++#include <LibRequests/TLSConnectionInfo.h>
++
++namespace IPC {
++
++template<>
++ErrorOr<void> encode(Encoder& encoder, Requests::TLSConnectionInfo const& info)
++{
++    TRY(encoder.encode(info.protocol_version));
++    TRY(encoder.encode(info.cipher));
++    TRY(encoder.encode(info.subject_common_name));
++    TRY(encoder.encode(info.subject_organization));
++    TRY(encoder.encode(info.subject_alternative_names));
++    TRY(encoder.encode(info.has_more_subject_alternative_names));
++    TRY(encoder.encode(info.issuer_common_name));
++    TRY(encoder.encode(info.issuer_organization));
++    TRY(encoder.encode(info.not_before));
++    TRY(encoder.encode(info.not_after));
++    TRY(encoder.encode(info.sha256_fingerprint));
++    TRY(encoder.encode(info.may_rely_on_certificate_exception));
++    return {};
++}
++
++template<>
++ErrorOr<Requests::TLSConnectionInfo> decode(Decoder& decoder)
++{
++    Requests::TLSConnectionInfo info;
++    info.protocol_version = TRY(decoder.decode<String>());
++    info.cipher = TRY(decoder.decode<String>());
++    info.subject_common_name = TRY(decoder.decode<String>());
++    info.subject_organization = TRY(decoder.decode<String>());
++    info.subject_alternative_names = TRY(decoder.decode<Vector<String>>());
++    info.has_more_subject_alternative_names = TRY(decoder.decode<bool>());
++    info.issuer_common_name = TRY(decoder.decode<String>());
++    info.issuer_organization = TRY(decoder.decode<String>());
++    info.not_before = TRY(decoder.decode<UnixDateTime>());
++    info.not_after = TRY(decoder.decode<UnixDateTime>());
++    info.sha256_fingerprint = TRY(decoder.decode<String>());
++    info.may_rely_on_certificate_exception = TRY(decoder.decode<bool>());
++    return info;
++}
++
++}
+diff --git a/Libraries/LibRequests/TLSConnectionInfo.h b/Libraries/LibRequests/TLSConnectionInfo.h
+new file mode 100644
+index 00000000..3c11c8de
+--- /dev/null
++++ b/Libraries/LibRequests/TLSConnectionInfo.h
+@@ -0,0 +1,49 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <AK/String.h>
++#include <AK/Time.h>
++#include <AK/Vector.h>
++#include <LibIPC/Forward.h>
++
++namespace Requests {
++
++// The TLS connection that a response arrived through, and the certificate that the server showed. Whoever made the
++// certificate chose its texts, which RequestServer caps and strips of control characters.
++struct TLSConnectionInfo {
++    // As OpenSSL names them, such as "TLSv1.3" and "TLS_AES_128_GCM_SHA256".
++    String protocol_version;
++    String cipher;
++
++    String subject_common_name;
++    String subject_organization;
++    // DNS names and IP addresses.
++    Vector<String> subject_alternative_names;
++    bool has_more_subject_alternative_names { false };
++    String issuer_common_name;
++    String issuer_organization;
++    UnixDateTime not_before;
++    UnixDateTime not_after;
++    // In lowercase hexadecimal digits.
++    String sha256_fingerprint;
++
++    // Whether the user accepted a certificate with errors for the host and port, so this one may not be trusted.
++    bool may_rely_on_certificate_exception { false };
++};
++
++}
++
++namespace IPC {
++
++template<>
++ErrorOr<void> encode(Encoder&, Requests::TLSConnectionInfo const&);
++
++template<>
++ErrorOr<Requests::TLSConnectionInfo> decode(Decoder&);
++
++}
+diff --git a/Libraries/LibWebView/Application.cpp b/Libraries/LibWebView/Application.cpp
+index 0f21af47..0ff19ec9 100644
+--- a/Libraries/LibWebView/Application.cpp
++++ b/Libraries/LibWebView/Application.cpp
+@@ -93,6 +93,7 @@
+ #include <LibWebView/PictureInPictureManager.h>
+ #include <LibWebView/PictureInPictureWindow.h>
+ #include <LibWebView/ProcessType.h>
++#include <LibWebView/ProxySettings.h>
+ #include <LibWebView/ReportSubmission.h>
+ #include <LibWebView/RequestServerManager.h>
+ #include <LibWebView/ServiceWorkerCacheStore.h>
+@@ -759,6 +760,7 @@ ErrorOr<void> BrowserArguments::build_options(BrowserOptions& browser_options, R
+         .http_disk_cache_mode = http_disk_cache_mode,
+         .resource_substitution_map_path = resource_substitution_map_path.has_value() ? Optional<ByteString> { *resource_substitution_map_path } : OptionalNone {},
+         .proxy_configuration = HTTP::ProxyConfiguration::from_environment(),
++        .private_proxy_configuration = HTTP::ProxyConfiguration::from_environment(),
+         .maximum_site_request_servers = maximum_site_request_servers.value_or(RequestServerOptions {}.maximum_site_request_servers),
+     };
+ 
+@@ -2934,6 +2936,30 @@ static void notify_devtools_of_storage_change(StorageJar& jar, StorageChange con
+     });
+ }
+ 
++ErrorOr<void> Application::set_proxy_settings(IsPrivate is_private, ProxySettings const& settings)
++{
++    auto configuration = TRY(settings.to_configuration());
++    auto& current_configuration = is_private == IsPrivate::Yes ? m_request_server_options.private_proxy_configuration : m_request_server_options.proxy_configuration;
++    auto changes_webrtc_network_access = current_configuration.is_empty() != configuration.is_empty();
++    current_configuration = move(configuration);
++
++    if (m_request_server_manager)
++        m_request_server_manager->proxy_configuration_changed(is_private);
++
++    // NB: Whether a WebRTC helper has network access is settled as it launches. A renderer that lost its helper asks
++    //     for another one once it needs it.
++    if (changes_webrtc_network_access) {
++        Vector<u64> webrtc_helpers;
++        process_manager().for_each_process([&](Process& process) {
++            if (process.type() == ProcessType::WebRTCClient && process.is_private() == is_private)
++                webrtc_helpers.append(process.child_id());
++        });
++        for (auto child_id : webrtc_helpers)
++            (void)process_manager().terminate_child(child_id, Core::Process::TerminationMode::Forceful);
++    }
++    return {};
++}
++
+ ErrorOr<void> Application::launch_services()
+ {
+     m_default_session = BrowsingSession::create(IsPrivate::No);
+diff --git a/Libraries/LibWebView/Application.h b/Libraries/LibWebView/Application.h
+index addcdfe8..4e093451 100644
+--- a/Libraries/LibWebView/Application.h
++++ b/Libraries/LibWebView/Application.h
+@@ -113,6 +113,15 @@ public:
+     static RequestServerOptions const& request_server_options() { return the().m_request_server_options; }
+     static WebContentOptions& web_content_options() { return the().m_web_content_options; }
+ 
++    static HTTP::ProxyConfiguration const& proxy_configuration(IsPrivate is_private)
++    {
++        auto const& options = request_server_options();
++        return is_private == IsPrivate::Yes ? options.private_proxy_configuration : options.proxy_configuration;
++    }
++    // Has the ordinary session, or all private ones, use other proxies from now on. What is under way through another
++    // proxy, or directly when it no longer may, fails. Nothing changes if the settings are invalid.
++    ErrorOr<void> set_proxy_settings(IsPrivate, ProxySettings const&);
++
+     struct HelperProcessPaths {
+         Vector<ByteString> paths;
+         Optional<int> first_path_fd;
+diff --git a/Libraries/LibWebView/CMakeLists.txt b/Libraries/LibWebView/CMakeLists.txt
+index ebd584d3..05a21790 100644
+--- a/Libraries/LibWebView/CMakeLists.txt
++++ b/Libraries/LibWebView/CMakeLists.txt
+@@ -101,6 +101,7 @@ set(SOURCES
+     TabPerformanceMonitor.cpp
+     ProcessMonitor.cpp
+     Profile.cpp
++    ProxySettings.cpp
+     RecentLossCounter.cpp
+     ReportSubmission.cpp
+     RecordingNotificationBackend.cpp
+diff --git a/Libraries/LibWebView/CanonicalDocument.h b/Libraries/LibWebView/CanonicalDocument.h
+index 70a04818..bbcf40f9 100644
+--- a/Libraries/LibWebView/CanonicalDocument.h
++++ b/Libraries/LibWebView/CanonicalDocument.h
+@@ -20,6 +20,7 @@
+ #include <LibWebCommon/HTML/SandboxingFlagSet.h>
+ #include <LibWebCommon/PermissionsPolicy/PermissionsPolicy.h>
+ #include <LibWebCommon/ReferrerPolicy/ReferrerPolicy.h>
++#include <LibWebView/ConnectionInfo.h>
+ #include <LibWebView/Export.h>
+ #include <LibWebView/Forward.h>
+ #include <LibWebView/PageCoverHold.h>
+@@ -48,6 +49,10 @@ public:
+     Vector<URL::URL> const& favicon_redirect_sources() const { return m_favicon_redirect_sources; }
+     void set_favicon_redirect_sources(Vector<URL::URL> sources) { m_favicon_redirect_sources = move(sources); }
+ 
++    // Nothing for a document that is not a top-level one, or that no HTTP response was made for.
++    Optional<ConnectionInfo> const& connection_info() const { return m_connection_info; }
++    void set_connection_info(Optional<ConnectionInfo> connection_info) { m_connection_info = move(connection_info); }
++
+     // https://dom.spec.whatwg.org/#concept-document-origin
+     URL::Origin const& origin() const { return m_origin; }
+     void set_origin_for_testing(URL::Origin origin) { m_origin = move(origin); }
+@@ -179,6 +184,7 @@ private:
+     Web::HTML::CrossProcessId m_id;
+     URL::URL m_creation_url;
+     Vector<URL::URL> m_favicon_redirect_sources;
++    Optional<ConnectionInfo> m_connection_info;
+     URL::Origin m_origin;
+     NonnullRefPtr<CanonicalBrowsingContext> m_browsing_context;
+     NonnullRefPtr<CanonicalWindow> m_relevant_global_object;
+diff --git a/Libraries/LibWebView/ConnectionInfo.h b/Libraries/LibWebView/ConnectionInfo.h
+new file mode 100644
+index 00000000..6a000969
+--- /dev/null
++++ b/Libraries/LibWebView/ConnectionInfo.h
+@@ -0,0 +1,39 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <AK/ByteString.h>
++#include <AK/Optional.h>
++#include <AK/Types.h>
++#include <LibRequests/TLSConnectionInfo.h>
++#include <LibURL/URL.h>
++
++namespace WebView {
++
++// How the response that a top-level document was made from reached the browser. It comes from RequestServer, not from
++// the process that renders the document.
++struct ConnectionInfo {
++    enum class Source : u8 {
++        Network,
++        // A response in the disk cache that the server confirmed over the connection described here.
++        RevalidatedCache,
++        // The connection that the response once arrived through is not known.
++        Cache,
++        // The page's own service worker made the response, or fetched it.
++        ServiceWorker,
++    };
++
++    // The URL that the response is from, after redirects.
++    URL::URL url;
++    bool is_https { false };
++    Source source { Source::Network };
++    // Such as "http/1.1" or "http/2". Empty if the response came from the cache alone, or from a service worker.
++    ByteString http_version;
++    Optional<Requests::TLSConnectionInfo> tls;
++};
++
++}
+diff --git a/Libraries/LibWebView/ExtensionWebRequests.cpp b/Libraries/LibWebView/ExtensionWebRequests.cpp
+index 4440d670..5fc01aa6 100644
+--- a/Libraries/LibWebView/ExtensionWebRequests.cpp
++++ b/Libraries/LibWebView/ExtensionWebRequests.cpp
+@@ -689,6 +689,7 @@ static StringView error_name(Requests::NetworkError network_error)
+ {
+     switch (network_error) {
+     case Requests::NetworkError::UnableToResolveProxy:
++    case Requests::NetworkError::UnableToConnectToProxy:
+         return "net::ERR_PROXY_CONNECTION_FAILED"sv;
+     case Requests::NetworkError::UnableToResolveHost:
+         return "net::ERR_NAME_NOT_RESOLVED"sv;
+diff --git a/Libraries/LibWebView/Forward.h b/Libraries/LibWebView/Forward.h
+index aa9522ee..44004927 100644
+--- a/Libraries/LibWebView/Forward.h
++++ b/Libraries/LibWebView/Forward.h
+@@ -106,7 +106,9 @@ struct BrowserOptions;
+ struct NavigationFrame;
+ struct NavigationParams;
+ struct NavigationPopulationResult;
++struct ProxySettings;
+ struct ChangingNavigable;
++struct ConnectionInfo;
+ struct CookieStorageKey;
+ struct HistoryEntry;
+ struct HistoryOperation;
+diff --git a/Libraries/LibWebView/HelperProcess.cpp b/Libraries/LibWebView/HelperProcess.cpp
+index 4acd879d..159d9f8c 100644
+--- a/Libraries/LibWebView/HelperProcess.cpp
++++ b/Libraries/LibWebView/HelperProcess.cpp
+@@ -483,7 +483,7 @@ ErrorOr<IPC::TransportHandle> launch_webrtc_client_process(WebContentClient& cli
+     // None of WebRTC's traffic could go through a proxy, so with one configured the helper gets no network access at
+     // all rather than reveal the user's address.
+     auto network_access = WebRTCClient::NetworkAccess::Allowed;
+-    if (!Application::request_server_options().proxy_configuration.is_empty() || Application::web_content_options().proxy_autoconfig_url.has_value()) {
++    if (!Application::proxy_configuration(client.is_private()).is_empty() || Application::web_content_options().proxy_autoconfig_url.has_value()) {
+         arguments.append("--disable-network"sv);
+         network_access = WebRTCClient::NetworkAccess::Denied;
+     }
+@@ -739,7 +739,7 @@ ErrorOr<NonnullRefPtr<Requests::RequestControlClient>> launch_request_server_pro
+     client->async_set_disk_cache_settings(Application::settings().disk_cache_settings());
+     auto observed_events = ExtensionWebRequests::observed_events(is_private);
+     client->async_set_web_request_interception(observed_events.before_request, observed_events.before_send_headers, observed_events.headers_received, observed_events.finished, observed_events.request_body_url_patterns);
+-    client->async_set_proxy_configuration(request_server_options.proxy_configuration);
++    client->async_set_proxy_configuration(Application::proxy_configuration(is_private));
+     if (!Application::settings().dns_settings().has<SystemDNS>())
+         apply_dns_settings(*client);
+ 
+diff --git a/Libraries/LibWebView/NavigationLoader.cpp b/Libraries/LibWebView/NavigationLoader.cpp
+index 99456877..f2b1ef19 100644
+--- a/Libraries/LibWebView/NavigationLoader.cpp
++++ b/Libraries/LibWebView/NavigationLoader.cpp
+@@ -259,6 +259,40 @@ bool NavigationLoader::attempt_to_populate_the_history_entrys_document(Canonical
+     return true;
+ }
+ 
++static Optional<ConnectionInfo> connection_info_for(NavigationPopulationResult const& result, RefPtr<Requests::Request> const& request)
++{
++    auto const* navigation_params = result.navigation_params.get_pointer<NavigationParams>();
++    if (!navigation_params)
++        return {};
++
++    ConnectionInfo info;
++    if (navigation_params->service_worker_response_body) {
++        if (!result.history_entry_updates.url.has_value())
++            return {};
++        info.url = *result.history_entry_updates.url;
++        info.source = ConnectionInfo::Source::ServiceWorker;
++    } else {
++        if (!request || !request->response_url().has_value())
++            return {};
++        info.url = *request->response_url();
++        info.http_version = request->http_version();
++        info.tls = request->tls_connection_info();
++        switch (request->cache_state()) {
++        case Requests::CacheState::NotCached:
++            info.source = ConnectionInfo::Source::Network;
++            break;
++        case Requests::CacheState::Local:
++            info.source = ConnectionInfo::Source::Cache;
++            break;
++        case Requests::CacheState::Validated:
++            info.source = ConnectionInfo::Source::RevalidatedCache;
++            break;
++        }
++    }
++    info.is_https = info.url.scheme() == "https"sv;
++    return info;
++}
++
+ void NavigationLoader::did_create_navigation_params(NavigationPopulationResult result)
+ {
+     if (!m_navigation_params_creation || !m_navigable)
+@@ -270,6 +304,9 @@ void NavigationLoader::did_create_navigation_params(NavigationPopulationResult r
+     m_request.history_entry = creation->take_history_entry();
+     m_page_cover_hold = creation->take_page_cover_hold();
+     did_finish_navigation_params_creation(move(result), WebDriverBiDi::navigable_id(navigable));
++    // NB: The loader can let go of the request before it has a document to give this to.
++    if (navigable.is_top_level_traversable())
++        m_connection_info = connection_info_for(*m_result, creation->response_body_request());
+ 
+     if (!acquire_response_body_fetched_through(creation->response_body_client(), creation->response_body_request(), creation->same_site_context())) {
+         complete_population(nullptr);
+@@ -592,6 +629,9 @@ void NavigationLoader::populate_document(Web::HTML::NavigationDocumentContent co
+         auto const& response = m_result->navigation_params.get<NavigationParams>().response;
+         placed.document->set_favicon_redirect_sources(favicon_redirect_sources(m_requested_url, response->url_list()));
+     }
++    // NB: The PDF viewer shows what the response is, while an error page stands in for a response that was refused.
++    if (placed.document->is_top_level() && !m_document_content->has<Web::HTML::NavigationErrorPage>())
++        placed.document->set_connection_info(move(m_connection_info));
+     did_place_document(placed.document, move(placed.initialization));
+     choose_page_to_populate(placed.host);
+     hand_response_body_to_document_host();
+diff --git a/Libraries/LibWebView/NavigationLoader.h b/Libraries/LibWebView/NavigationLoader.h
+index 3b68fb9b..ad01c3e1 100644
+--- a/Libraries/LibWebView/NavigationLoader.h
++++ b/Libraries/LibWebView/NavigationLoader.h
+@@ -28,6 +28,7 @@
+ #include <LibWebCommon/ContentSecurityPolicy/Policy.h>
+ #include <LibWebCommon/HTML/NavigationPopulationRequest.h>
+ #include <LibWebCommon/HTML/Scripting/EnvironmentId.h>
++#include <LibWebView/ConnectionInfo.h>
+ #include <LibWebView/Export.h>
+ #include <LibWebView/Forward.h>
+ #include <LibWebView/NavigationParams.h>
+@@ -171,6 +172,7 @@ private:
+     Optional<Web::HTML::DocumentInitialization> m_document_initialization;
+     Optional<WebDriverBiDiResponseEnd> m_webdriver_bidi_response_end;
+     Optional<WebDriverBiDiResponseEnd> m_handed_off_webdriver_bidi_response_end;
++    Optional<ConnectionInfo> m_connection_info;
+     RefPtr<Requests::Request> m_response_body_request;
+     RefPtr<PartitionedRequestServerClient> m_response_body_client;
+     RefPtr<RequestServerInstance> m_response_body_request_server;
+diff --git a/Libraries/LibWebView/Options.h b/Libraries/LibWebView/Options.h
+index 830d1b91..f8bd0408 100644
+--- a/Libraries/LibWebView/Options.h
++++ b/Libraries/LibWebView/Options.h
+@@ -143,7 +143,9 @@ struct RequestServerOptions {
+     ByteString cache_path;
+     HTTPDiskCacheMode http_disk_cache_mode { HTTPDiskCacheMode::Disabled };
+     Optional<ByteString> resource_substitution_map_path;
++    // The proxies of the ordinary session and of private ones, which Application::set_proxy_settings() changes.
+     HTTP::ProxyConfiguration proxy_configuration;
++    HTTP::ProxyConfiguration private_proxy_configuration;
+     // Per-session limit, excluding the RequestServer with no site. Sites beyond the limit share that server;
+     // zero makes every process share it.
+     size_t maximum_site_request_servers { NumericLimits<size_t>::max() };
+diff --git a/Libraries/LibWebView/ProxySettings.cpp b/Libraries/LibWebView/ProxySettings.cpp
+new file mode 100644
+index 00000000..945e87e5
+--- /dev/null
++++ b/Libraries/LibWebView/ProxySettings.cpp
+@@ -0,0 +1,102 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <AK/CharacterTypes.h>
++#include <AK/IPv6Address.h>
++#include <AK/String.h>
++#include <AK/StringView.h>
++#include <AK/Utf8View.h>
++#include <LibURL/URL.h>
++#include <LibWebView/ProxySettings.h>
++
++namespace WebView {
++
++static ErrorOr<ByteString> parse_proxy_host(StringView host)
++{
++    host = host.trim_whitespace();
++    if (host.starts_with('[') && host.ends_with(']'))
++        host = host.substring_view(1, host.length() - 2);
++    if (host.is_empty())
++        return Error::from_string_literal("The proxy has no host");
++
++    if (host.contains(':')) {
++        if (!IPv6Address::from_string(host).has_value())
++            return Error::from_string_literal("The proxy's host is not a valid address");
++        return host.to_byte_string().to_lowercase();
++    }
++
++    // NB: The host becomes a part of the URL that libcurl gets, so it must not have a character that ends it there.
++    for (auto c : host) {
++        if (!is_ascii_alphanumeric(c) && c != '-' && c != '.' && c != '_')
++            return Error::from_string_literal("The proxy's host has an invalid character");
++    }
++    return host.to_byte_string().to_lowercase();
++}
++
++static ErrorOr<String> encode_credential(ByteString const& credential)
++{
++    // SOCKS5 has a single byte for the length of each.
++    if (credential.length() > 255)
++        return Error::from_string_literal("The proxy's user name or password is too long");
++    if (credential.contains('\0') || !Utf8View { credential.view() }.validate())
++        return Error::from_string_literal("The proxy's user name or password is not valid text");
++    return URL::percent_encode(credential.view(), URL::PercentEncodeSet::Component);
++}
++
++static ErrorOr<HTTP::Proxy> parse_manual_proxy(ProxySettings const& settings)
++{
++    if (settings.port == 0)
++        return Error::from_string_literal("The proxy has no port");
++
++    HTTP::Proxy proxy;
++    proxy.type = settings.type;
++    proxy.host = TRY(parse_proxy_host(settings.host));
++    proxy.port = settings.port;
++    if (!settings.username.is_empty() || !settings.password.is_empty())
++        proxy.userinfo = ByteString::formatted("{}:{}", TRY(encode_credential(settings.username)), TRY(encode_credential(settings.password)));
++    return proxy;
++}
++
++ErrorOr<HTTP::ProxyConfiguration> ProxySettings::to_configuration() const
++{
++    Optional<HTTP::Proxy> http_proxy;
++    Optional<HTTP::Proxy> https_proxy;
++    Vector<ByteString> no_proxy;
++
++    switch (mode) {
++    case Mode::Direct:
++        return HTTP::ProxyConfiguration {};
++    case Mode::System: {
++        auto environment = HTTP::ProxyConfiguration::from_environment();
++        http_proxy = environment.http_proxy();
++        https_proxy = environment.https_proxy();
++        no_proxy = environment.no_proxy();
++        break;
++    }
++    case Mode::Manual:
++        http_proxy = TRY(parse_manual_proxy(*this));
++        https_proxy = http_proxy;
++        break;
++    }
++
++    if (bypass_localhost) {
++        no_proxy.append("localhost"sv);
++        no_proxy.append("127.0.0.0/8"sv);
++        no_proxy.append("::1"sv);
++    }
++    for (auto const& entry : bypass) {
++        auto pattern = entry.view().trim_whitespace();
++        // The configuration has a name cover every name below it.
++        if (pattern.starts_with("*."sv))
++            pattern = pattern.substring_view(2);
++        if (!pattern.is_empty())
++            no_proxy.append(pattern.to_byte_string().to_lowercase());
++    }
++
++    return HTTP::ProxyConfiguration { move(http_proxy), move(https_proxy), move(no_proxy) };
++}
++
++}
+diff --git a/Libraries/LibWebView/ProxySettings.h b/Libraries/LibWebView/ProxySettings.h
+new file mode 100644
+index 00000000..d6ebdb97
+--- /dev/null
++++ b/Libraries/LibWebView/ProxySettings.h
+@@ -0,0 +1,45 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <AK/ByteString.h>
++#include <AK/Error.h>
++#include <AK/Types.h>
++#include <AK/Vector.h>
++#include <LibHTTP/Proxy.h>
++#include <LibWebView/Export.h>
++
++namespace WebView {
++
++// How the user wants the network to be reached. See Application::set_proxy_settings().
++struct WEBVIEW_API ProxySettings {
++    enum class Mode : u8 {
++        Direct,
++        // The proxies that the environment variables name, such as https_proxy and no_proxy.
++        System,
++        Manual,
++    };
++
++    Mode mode { Mode::System };
++
++    // The one server that Mode::Manual uses for every request. SOCKS5Hostname leaves looking up names to the proxy.
++    HTTP::Proxy::Type type { HTTP::Proxy::Type::HTTP };
++    ByteString host;
++    u16 port { 0 };
++    ByteString username;
++    ByteString password;
++
++    // Hosts to connect to directly: "example.com" or "*.example.com", which both cover the domain and every name below
++    // it, an address, a CIDR range, or "*" for all.
++    Vector<ByteString> bypass;
++    bool bypass_localhost { true };
++
++    // Fails if the settings do not name a usable proxy.
++    ErrorOr<HTTP::ProxyConfiguration> to_configuration() const;
++};
++
++}
+diff --git a/Libraries/LibWebView/RequestServerManager.cpp b/Libraries/LibWebView/RequestServerManager.cpp
+index 8f86afe3..145c0d2e 100644
+--- a/Libraries/LibWebView/RequestServerManager.cpp
++++ b/Libraries/LibWebView/RequestServerManager.cpp
+@@ -418,6 +418,15 @@ void RequestServerManager::dns_settings_changed()
+         apply_dns_settings(instance->control_client());
+ }
+ 
++void RequestServerManager::proxy_configuration_changed(IsPrivate is_private)
++{
++    auto const& configuration = Application::proxy_configuration(is_private);
++    for (auto& instance : m_instances) {
++        if (instance->session().is_private() == is_private)
++            (void)send_sync_to_helper<Messages::RequestServerControl::ChangeProxyConfiguration>(instance->control_client(), configuration);
++    }
++}
++
+ ByteString RequestServerManager::sites_directory() const
+ {
+     return LexicalPath::join(Application::request_server_options().cache_path, "RequestServer"sv, "Sites"sv).string();
+diff --git a/Libraries/LibWebView/RequestServerManager.h b/Libraries/LibWebView/RequestServerManager.h
+index 6b732f65..df1aaa3e 100644
+--- a/Libraries/LibWebView/RequestServerManager.h
++++ b/Libraries/LibWebView/RequestServerManager.h
+@@ -140,6 +140,8 @@ public:
+ 
+     void disk_cache_settings_changed();
+     void dns_settings_changed();
++    // Has the RequestServers of the ordinary session, or of private ones, use the proxies that the application has now.
++    void proxy_configuration_changed(IsPrivate);
+     // Tells each RequestServer whether to ask the Hub about requests that extensions may see.
+     void web_request_interception_changed();
+ 
+diff --git a/Libraries/LibWebView/ViewImplementation.cpp b/Libraries/LibWebView/ViewImplementation.cpp
+index 63c5748b..4b9b414b 100644
+--- a/Libraries/LibWebView/ViewImplementation.cpp
++++ b/Libraries/LibWebView/ViewImplementation.cpp
+@@ -275,6 +275,13 @@ URL::URL ViewImplementation::url() const
+     return m_top_level_traversable->active_document_url();
+ }
+ 
++Optional<ConnectionInfo> ViewImplementation::connection_info() const
++{
++    if (!m_top_level_traversable)
++        return {};
++    return m_top_level_traversable->active_document().connection_info();
++}
++
+ void ViewImplementation::did_update_url()
+ {
+     // The source arrives as an about:srcdoc document, after the about:blank of a new tab; any other URL means the view
+diff --git a/Libraries/LibWebView/ViewImplementation.h b/Libraries/LibWebView/ViewImplementation.h
+index f72fd6fe..f9a449d8 100644
+--- a/Libraries/LibWebView/ViewImplementation.h
++++ b/Libraries/LibWebView/ViewImplementation.h
+@@ -79,6 +79,7 @@
+ #include <LibWebView/BrowsingSession.h>
+ #include <LibWebView/CanonicalTraversable.h>
+ #include <LibWebView/CaptureAuthorizer.h>
++#include <LibWebView/ConnectionInfo.h>
+ #include <LibWebView/ContentBlocking.h>
+ #include <LibWebView/ContextMenuRequest.h>
+ #include <LibWebView/DiscardBlockers.h>
+@@ -245,6 +246,9 @@ public:
+     void set_text_fragment_indication_visibility(Badge<WebContentPage>, bool);
+     // The URL of the tab's active document.
+     URL::URL url() const;
++    // How the tab's active document reached the browser, or nothing if it is none that HTTP or HTTPS delivered. A new
++    // document's is there before on_url_change and on_top_level_navigation_commit are called for it.
++    Optional<ConnectionInfo> connection_info() const;
+     URL::URL const& displayed_url() const { return m_displayed_url; }
+ 
+     void set_title(Badge<WebContentPage>, Utf16String title) { set_title(move(title)); }
+diff --git a/Services/RequestServer/RequestClient.ipc b/Services/RequestServer/RequestClient.ipc
+index 2a348907..fc61918b 100644
+--- a/Services/RequestServer/RequestClient.ipc
++++ b/Services/RequestServer/RequestClient.ipc
+@@ -3,6 +3,7 @@
+ #include <LibRequests/NetworkError.h>
+ #include <LibRequests/CacheState.h>
+ #include <LibRequests/RequestTimingInfo.h>
++#include <LibRequests/TLSConnectionInfo.h>
+ #include <LibURL/URL.h>
+ #include <RequestServer/RequestType.h>
+ 
+@@ -14,6 +15,8 @@ endpoint RequestClient
+     request_body_file_available(u64 request_id, IPC::File fd, u64 offset, u64 size) =|
+     request_cached_body_file_available(u64 request_id, IPC::File fd, u64 offset, u64 size) =|
+     request_finished(u64 request_id, u64 total_size, Requests::RequestTimingInfo timing_info, Optional<Requests::NetworkError> network_error) =|
++    // Sent right before the headers of a response to a top-level navigation that arrived over TLS.
++    request_connection_info(u64 request_id, Requests::TLSConnectionInfo info) =|
+     headers_became_available(u64 request_id, URL::URL url, Vector<HTTP::Header> response_headers, Optional<u32> status_code, Optional<String> reason_phrase, Requests::CacheState cache_state, ByteString http_version) =|
+     request_transferred(u64 request_id) =|
+     host_resolved(u64 lookup_id, Vector<ByteString> addresses, ByteString canonical_name) =|
+diff --git a/Services/RequestServer/RequestServerControl.ipc b/Services/RequestServer/RequestServerControl.ipc
+index e2f1b2c6..7f5c8216 100644
+--- a/Services/RequestServer/RequestServerControl.ipc
++++ b/Services/RequestServer/RequestServerControl.ipc
+@@ -43,6 +43,9 @@ endpoint RequestServerControl
+     detect_dns_server(u64 detection_id, ByteString host, u16 port) =|
+ 
+     set_proxy_configuration(HTTP::ProxyConfiguration proxy_configuration) =|
++    // Replaces the proxies of a RequestServer that is in use. Synchronous so that nothing that a client asks for
++    // afterwards goes out through the previous ones.
++    change_proxy_configuration(HTTP::ProxyConfiguration proxy_configuration) => ()
+ 
+     // Synchronous so the exception applies before the UI process reloads.
+     trust_certificate(ByteString host, u16 port, ByteString fingerprint, Requests::CertificateError errors, ByteString error_details) => ()
+diff --git a/Services/RequestServer/Rust/src/client.rs b/Services/RequestServer/Rust/src/client.rs
+index 2c63a051..d9761c75 100644
+--- a/Services/RequestServer/Rust/src/client.rs
++++ b/Services/RequestServer/Rust/src/client.rs
+@@ -644,6 +644,10 @@ impl Client {
+             let Some(client) = this.upgrade() else {
+                 return;
+             };
++            // The proxy configuration can change while the lookups are pending.
++            if server.proxy_for(&pending.url) != proxy {
++                return client.connect_websocket(&server, websocket_id, pending);
++            }
+             // Don't connect the WebSocket if the client closed it before the lookups completed.
+             if !client.take_pending_websocket(websocket_id) {
+                 return report_stopped_websocket(&server, client.id, &mut pending);
+@@ -733,7 +737,13 @@ impl Client {
+ 
+         let (this, server) = (self.this.clone(), server.clone());
+         tokio::task::spawn_local(async move {
+-            let prepared = Self::prepare_aia_fetch(&this, &server, &url).await;
++            // The proxy configuration can change while the lookups are pending.
++            let prepared = Self::prepare_aia_fetch(&this, &server, &url)
++                .await
++                .filter(|(fetch_url, proxy, _)| {
++                    liburl_rust::basic_parse(fetch_url.as_str(), BasicParseOptions::new())
++                        .is_some_and(|fetch_url| server.proxy_for(&fetch_url) == *proxy)
++                });
+             let Some(this) = this.upgrade() else {
+                 return;
+             };
+@@ -867,7 +877,9 @@ impl Client {
+         easy.set_long(CURLOPT_TIMEOUT, AIA_FETCH_TIMEOUT_IN_SECONDS);
+         easy.set_offset(CURLOPT_MAXFILESIZE_LARGE, MAX_AIA_RESPONSE_SIZE as curl_off_t);
+         easy.set_long(CURLOPT_NOSIGNAL, 1);
+-        easy.set_string(CURLOPT_PROXY, &proxy.map(Proxy::to_curl_url).unwrap_or_default());
++        if easy.set_proxy(proxy) != CURLE_OK {
++            return self.retry_requests_after_aia(&waiting);
++        }
+         easy.set_list(CURLOPT_RESOLVE, resolve_list);
+         // SAFETY: The callback takes the body, which the fetch keeps where it is for as long as it has the handle.
+         unsafe { easy.set_body_callback(on_aia_body_received, (&raw const *body).cast()) };
+@@ -927,6 +939,29 @@ impl Client {
+         self.retry_requests_after_aia(&fetch.request_ids);
+     }
+ 
++    /// Ends what does not go through the proxy that it should go through now, and keeps open connections from being
++    /// used again.
++    pub fn proxy_configuration_changed(&self, server: &Server) {
++        self.local_connections.stop_reusing_open_connections();
++        self.websocket_multi.stop_reusing_open_connections();
++
++        let mut requests: Vec<RequestRef> = self.requests.borrow().values().cloned().collect();
++        requests.extend(self.revalidation_requests.borrow().values().cloned());
++        for request in requests {
++            request.borrow_mut().proxy_configuration_changed();
++        }
++        let websockets: Vec<_> = self.websockets.borrow().values().cloned().collect();
++        for websocket in websockets {
++            websocket.proxy_configuration_changed();
++        }
++        // The requests that wait for an intermediate certificate go on without it.
++        let aia_fetches = std::mem::take(&mut *self.aia_fetches.borrow_mut());
++        for fetch in aia_fetches.values() {
++            self.free_aia_fetch(server, fetch);
++            self.retry_requests_after_aia(&fetch.request_ids);
++        }
++    }
++
+     /// Gives up on the fetches of intermediate certificates, which nothing waits for once the client is gone.
+     pub fn cancel_aia_fetches(&self, server: &Server) {
+         let fetches = std::mem::take(&mut *self.aia_fetches.borrow_mut());
+diff --git a/Services/RequestServer/Rust/src/connection_info.rs b/Services/RequestServer/Rust/src/connection_info.rs
+new file mode 100644
+index 00000000..53c9cd8d
+--- /dev/null
++++ b/Services/RequestServer/Rust/src/connection_info.rs
+@@ -0,0 +1,203 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++//! What the browser tells the user about the connection that a page arrived through.
++
++use core::ffi::{CStr, c_char, c_int};
++use std::net::{Ipv4Addr, Ipv6Addr};
++
++use ak::time::UnixDateTime;
++use libipc_rust::wire::Utf8String;
++
++use crate::curl::Easy;
++use crate::ipc_types::Requests_TLSConnectionInfo;
++use crate::openssl::{CertificateRef, clear_errors};
++use crate::openssl_sys::*;
++use crate::tls::curl_uses_openssl;
++
++const MAXIMUM_SUBJECT_ALTERNATIVE_NAMES: usize = 100;
++const MAXIMUM_TEXT_LENGTH: usize = 256;
++
++/// Text of a certificate, which anyone can put anything in, made fit to be shown.
++fn text_to_show(bytes: &[u8]) -> Utf8String {
++    let text: String = String::from_utf8_lossy(bytes)
++        .chars()
++        .take(MAXIMUM_TEXT_LENGTH)
++        .map(|character| match character {
++            // These would change the direction of the text around them.
++            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => char::REPLACEMENT_CHARACTER,
++            _ if character.is_control() => char::REPLACEMENT_CHARACTER,
++            _ => character,
++        })
++        .collect();
++    text.into()
++}
++
++fn address_to_show(octets: &[u8]) -> Option<Utf8String> {
++    if let Ok(octets) = <[u8; 4]>::try_from(octets) {
++        return Some(Ipv4Addr::from(octets).to_string().into());
++    }
++    let octets = <[u8; 16]>::try_from(octets).ok()?;
++    Some(Ipv6Addr::from(octets).to_string().into())
++}
++
++/// # Safety
++/// `string` must be null, or a string that ends with a NUL.
++unsafe fn string_to_show(string: *const c_char) -> Utf8String {
++    if string.is_null() {
++        return "".into();
++    }
++    // SAFETY: The caller gave a string that ends with a NUL.
++    text_to_show(unsafe { CStr::from_ptr(string) }.to_bytes())
++}
++
++/// The first field of a kind in a name, or an empty string if it has none.
++///
++/// # Safety
++/// `name` must point to a live name.
++unsafe fn name_field(name: *const X509_NAME, nid: c_int) -> Utf8String {
++    // SAFETY: The caller gave a live name, which has an entry at the index that is found, and the entry has a value.
++    //         That value is converted into memory that OpenSSL allocates and that is freed here, once it is copied.
++    unsafe {
++        let index = X509_NAME_get_index_by_NID(name, nid, -1);
++        if index < 0 {
++            return "".into();
++        }
++        let mut utf8 = std::ptr::null_mut();
++        let length = ASN1_STRING_to_UTF8(&raw mut utf8, X509_NAME_ENTRY_get_data(X509_NAME_get_entry(name, index)));
++        let Ok(length) = usize::try_from(length) else {
++            clear_errors();
++            return "".into();
++        };
++        let text = text_to_show(ak::slice_from_raw_parts(utf8.cast_const(), length));
++        CRYPTO_free(utf8.cast(), c"".as_ptr(), 0);
++        text
++    }
++}
++
++/// The DNS names and IP addresses that the certificate is for, and whether there are more than are returned.
++///
++/// # Safety
++/// `certificate` must point to a live certificate.
++unsafe fn subject_alternative_names(certificate: *const X509) -> (Vec<Utf8String>, bool) {
++    let mut texts = Vec::new();
++    let mut has_more = false;
++    // SAFETY: The caller gave a live certificate. This extension decodes to a stack of general names, which the caller
++    //         of the decoder owns and which is freed here. A certificate without the extension gives a null stack,
++    //         which has no entries and is fine to free. A name of either type read here holds a string in its union.
++    unsafe {
++        let names: *mut OPENSSL_STACK = X509_get_ext_d2i(
++            certificate,
++            NID_subject_alt_name,
++            std::ptr::null_mut(),
++            std::ptr::null_mut(),
++        )
++        .cast();
++        for i in 0..stack_length(names) {
++            let name = OPENSSL_sk_value(names, i).cast::<GENERAL_NAME>();
++            let name_type = (*name).type_;
++            if name_type != GEN_DNS && name_type != GEN_IPADD {
++                continue;
++            }
++            if texts.len() == MAXIMUM_SUBJECT_ALTERNATIVE_NAMES {
++                has_more = true;
++                break;
++            }
++            let value = (*name).d;
++            let length = usize::try_from(ASN1_STRING_length(value)).unwrap_or(0);
++            let bytes = ak::slice_from_raw_parts(ASN1_STRING_get0_data(value), length);
++            if name_type == GEN_DNS {
++                texts.push(text_to_show(bytes));
++            } else if let Some(address) = address_to_show(bytes) {
++                texts.push(address);
++            }
++        }
++        GENERAL_NAMES_free(names);
++    }
++    clear_errors();
++    (texts, has_more)
++}
++
++/// # Safety
++/// `time` must point to a live time.
++unsafe fn to_unix_date_time(time: *const ASN1_TIME) -> UnixDateTime {
++    let (mut days, mut seconds): (c_int, c_int) = (0, 0);
++    // SAFETY: The caller gave a live time. The epoch is made here, and freed here, which is fine if it is null.
++    let succeeded = unsafe {
++        let epoch = ASN1_TIME_set(std::ptr::null_mut(), 0);
++        let succeeded = !epoch.is_null() && ASN1_TIME_diff(&raw mut days, &raw mut seconds, epoch, time) == 1;
++        ASN1_TIME_free(epoch);
++        succeeded
++    };
++    if !succeeded {
++        clear_errors();
++        return UnixDateTime::epoch();
++    }
++    UnixDateTime::from_seconds_since_epoch(i64::from(days) * 24 * 60 * 60 + i64::from(seconds))
++}
++
++/// Describes the TLS connection that the handle's transfer goes over now, and the certificate of the server. Returns
++/// `None` for a connection without TLS, or if libcurl does not use the OpenSSL that is linked here.
++pub fn tls_connection_info(easy: &Easy, may_rely_on_certificate_exception: bool) -> Option<Requests_TLSConnectionInfo> {
++    if !curl_uses_openssl() {
++        return None;
++    }
++    let connection: *const SSL = easy.openssl_connection()?.as_ptr().cast_const().cast();
++
++    // SAFETY: libcurl uses the OpenSSL that is linked here, so this is a live SSL of it. It keeps the server's
++    //         certificate alive, and that keeps its names and times alive, for longer than this reads them. OpenSSL's
++    //         names of versions and ciphers live forever, and a null cipher has one as well.
++    unsafe {
++        let certificate = SSL_get0_peer_certificate(connection);
++        let fingerprint = CertificateRef::from_ptr(certificate)?.fingerprint();
++        let subject = X509_get_subject_name(certificate);
++        let issuer = X509_get_issuer_name(certificate);
++        let (names, has_more_names) = subject_alternative_names(certificate);
++        Some(Requests_TLSConnectionInfo {
++            protocol_version: string_to_show(SSL_get_version(connection)),
++            cipher: string_to_show(SSL_CIPHER_get_name(SSL_get_current_cipher(connection))),
++            subject_common_name: name_field(subject, NID_commonName),
++            subject_organization: name_field(subject, NID_organizationName),
++            subject_alternative_names: names,
++            has_more_subject_alternative_names: has_more_names,
++            issuer_common_name: name_field(issuer, NID_commonName),
++            issuer_organization: name_field(issuer, NID_organizationName),
++            not_before: to_unix_date_time(X509_get0_notBefore(certificate)),
++            not_after: to_unix_date_time(X509_get0_notAfter(certificate)),
++            sha256_fingerprint: fingerprint.into(),
++            may_rely_on_certificate_exception,
++        })
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn text_of_certificates_is_fit_to_be_shown() {
++        assert_eq!(text_to_show(b"example.com"), "example.com".into());
++        assert_eq!(
++            text_to_show("a\0b\n\u{202e}\u{e9}".as_bytes()),
++            "a\u{fffd}b\u{fffd}\u{fffd}\u{e9}".into()
++        );
++        assert_eq!(text_to_show(&[b'a'; 300]).as_bytes().len(), MAXIMUM_TEXT_LENGTH);
++        assert_eq!(address_to_show(&[127, 0, 0, 1]), Some("127.0.0.1".into()));
++        assert_eq!(address_to_show(&[1, 2, 3]), None);
++    }
++
++    #[test]
++    fn times_of_certificates() {
++        // SAFETY: The time is made here, and freed once it is read.
++        let time = unsafe {
++            let time = ASN1_TIME_set(std::ptr::null_mut(), 1_700_000_001);
++            let unix_time = to_unix_date_time(time);
++            ASN1_TIME_free(time);
++            unix_time
++        };
++        assert_eq!(time.seconds_since_epoch(), 1_700_000_001);
++    }
++}
+diff --git a/Services/RequestServer/Rust/src/curl.rs b/Services/RequestServer/Rust/src/curl.rs
+index f09aef0a..66acda0a 100644
+--- a/Services/RequestServer/Rust/src/curl.rs
++++ b/Services/RequestServer/Rust/src/curl.rs
+@@ -16,6 +16,7 @@ use std::ptr::NonNull;
+ use std::rc::{Rc, Weak};
+ use std::time::Duration;
+ 
++use libhttp_rust::proxy::Proxy;
+ use tokio::io::Interest;
+ use tokio::sync::Notify;
+ use tokio::task::JoinHandle;
+@@ -180,6 +181,17 @@ impl Easy {
+         unsafe { curl_easy_setopt(self.as_ptr(), option.number(), string.as_ptr()) }
+     }
+ 
++    /// Has the handle connect through a proxy, or directly if there is none, whatever the environment says.
++    pub fn set_proxy(&self, proxy: Option<&Proxy>) -> c_int {
++        // NB: Without a list of its own, libcurl reads the environment's no_proxy even if it is given a proxy, and
++        //     connects directly to the hosts in it. The proxy configuration has decided on those already.
++        let result = self.set_string(CURLOPT_NOPROXY, b"");
++        if result != CURLE_OK {
++            return result;
++        }
++        self.set_string(CURLOPT_PROXY, &proxy.map(Proxy::to_curl_url).unwrap_or_default())
++    }
++
+     /// Sets an option to a string that is a secret, and zeroes the copy that it makes for libcurl.
+     pub fn set_secret_string(&self, option: StringOption, string: &[u8]) -> c_int {
+         if string.contains(&0) {
+@@ -322,6 +334,21 @@ impl Easy {
+         (result == CURLE_OK && socket != CURL_SOCKET_BAD).then_some(socket)
+     }
+ 
++    /// The OpenSSL connection, an `SSL`, that the handle's transfer goes over now. It is gone once the transfer is.
++    pub fn openssl_connection(&self) -> Option<NonNull<c_void>> {
++        let mut session: *const curl_tlssessioninfo = std::ptr::null();
++        // SAFETY: The handle is alive, and the info is written as a pointer to a description that libcurl owns.
++        let result = unsafe { curl_easy_getinfo(self.as_ptr(), CURLINFO_TLS_SSL_PTR, &raw mut session) };
++        if result != CURLE_OK || session.is_null() {
++            return None;
++        }
++        // SAFETY: The description is read before the handle is used again.
++        let session = unsafe { &*session };
++        (session.backend == CURLSSLBACKEND_OPENSSL)
++            .then(|| NonNull::new(session.internals))
++            .flatten()
++    }
++
+     /// Lets a paused transfer carry on.
+     pub fn unpause(&self) {
+         // SAFETY: The handle is alive.
+@@ -482,6 +509,17 @@ impl Multi {
+         self.update_watches();
+     }
+ 
++    /// Has no transfer that starts from now on reuse a connection that is open already.
++    // NB: The pinned addresses in libcurl's DNS cache stay, as a transfer that waits for a connection needs them.
++    pub fn stop_reusing_open_connections(&self) {
++        // NB: Only curl 8.16 and later know the option. An earlier one keeps idle connections open for longer, but
++        //     never gives a transfer one that goes through another proxy than its own.
++        // SAFETY: The handle is alive, and the option takes a long.
++        unsafe { curl_multi_setopt(self.handle, CURLMOPT_NETWORK_CHANGED, CURLMNWC_CLEAR_CONNS) };
++        self.callback_state.http2_connections.borrow_mut().clear();
++        self.update_watches();
++    }
++
+     /// Notes that the transfer of an easy handle in this multi handle is over an HTTP/2 connection to an origin.
+     pub fn note_http2_connection(&self, easy: &Easy, host: &str, port: u16) {
+         let Some(socket) = easy.active_socket() else {
+diff --git a/Services/RequestServer/Rust/src/curl_sys.rs b/Services/RequestServer/Rust/src/curl_sys.rs
+index f76172ff..42e82c1a 100644
+--- a/Services/RequestServer/Rust/src/curl_sys.rs
++++ b/Services/RequestServer/Rust/src/curl_sys.rs
+@@ -24,6 +24,12 @@ pub struct curl_slist {
+     pub next: *mut curl_slist,
+ }
+ 
++#[repr(C)]
++pub struct curl_tlssessioninfo {
++    pub backend: c_int,
++    pub internals: *mut c_void,
++}
++
+ #[repr(C)]
+ pub union CURLMsgData {
+     pub whatever: *mut c_void,
+@@ -104,6 +110,7 @@ pub const CURLE_COULDNT_CONNECT: c_int = 7;
+ pub const CURLE_PARTIAL_FILE: c_int = 18;
+ pub const CURLE_BAD_FUNCTION_ARGUMENT: c_int = 43;
+ pub const CURLE_AGAIN: c_int = 81;
++pub const CURLE_PROXY: c_int = 97;
+ pub const CURLE_OPERATION_TIMEDOUT: c_int = 28;
+ pub const CURLE_SSL_CONNECT_ERROR: c_int = 35;
+ pub const CURLE_TOO_MANY_REDIRECTS: c_int = 47;
+@@ -126,6 +133,8 @@ pub const CURLWS_RAW_MODE: c_long = 1 << 0;
+ pub const CURLOPT_CONNECT_TO: ListOption = ListOption(10243);
+ pub const CURLOPT_MAXFILESIZE_LARGE: OffsetOption = OffsetOption(30117);
+ pub const CURLOPT_PROXY: StringOption = StringOption(10004);
++pub const CURLOPT_NOPROXY: StringOption = StringOption(10177);
++pub const CURLOPT_PROXY_CAINFO: StringOption = StringOption(10246);
+ pub const CURLOPT_POSTFIELDS: c_int = 10015;
+ pub const CURLOPT_HTTPHEADER: ListOption = ListOption(10023);
+ pub const CURLOPT_HEADERDATA: c_int = 10029;
+@@ -168,8 +177,12 @@ pub const CURLOPT_SSL_OPTIONS: LongOption = LongOption(216);
+ pub const CURLOPT_SSL_ENABLE_ALPN: LongOption = LongOption(226);
+ pub const CURLSSLOPT_NATIVE_CA: c_long = 1 << 4;
+ 
++pub const CURLSSLBACKEND_OPENSSL: c_int = 1;
++
++pub const CURLINFO_TLS_SSL_PTR: c_int = 0x40_002d;
+ pub const CURLINFO_ACTIVESOCKET: c_int = 0x50_002c;
+ pub const CURLINFO_RESPONSE_CODE: LongInfo = LongInfo(0x20_0002);
++pub const CURLINFO_HTTP_CONNECTCODE: LongInfo = LongInfo(0x20_0016);
+ pub const CURLINFO_PRIMARY_IP: StringInfo = StringInfo(0x10_0020);
+ pub const CURLINFO_HTTP_VERSION: LongInfo = LongInfo(0x20_002e);
+ pub const CURLINFO_SIZE_UPLOAD_T: OffsetInfo = OffsetInfo(0x60_0007);
+@@ -196,6 +209,8 @@ pub const CURLMOPT_SOCKETDATA: c_int = 10002;
+ pub const CURLMOPT_TIMERFUNCTION: c_int = 20004;
+ pub const CURLMOPT_TIMERDATA: c_int = 10005;
+ pub const CURLMOPT_MAX_HOST_CONNECTIONS: c_int = 7;
++pub const CURLMOPT_NETWORK_CHANGED: c_int = 17;
++pub const CURLMNWC_CLEAR_CONNS: c_long = 1 << 1;
+ 
+ pub const CURL_POLL_IN: c_int = 1;
+ pub const CURL_POLL_OUT: c_int = 2;
+diff --git a/Services/RequestServer/Rust/src/ipc_types.rs b/Services/RequestServer/Rust/src/ipc_types.rs
+index 5073f998..97cf4585 100644
+--- a/Services/RequestServer/Rust/src/ipc_types.rs
++++ b/Services/RequestServer/Rust/src/ipc_types.rs
+@@ -433,10 +433,27 @@ impl Requests_CertificateError {
+     }
+ }
+ 
++#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
++pub struct Requests_TLSConnectionInfo {
++    pub protocol_version: Utf8String,
++    pub cipher: Utf8String,
++    pub subject_common_name: Utf8String,
++    pub subject_organization: Utf8String,
++    pub subject_alternative_names: Vec<Utf8String>,
++    pub has_more_subject_alternative_names: bool,
++    pub issuer_common_name: Utf8String,
++    pub issuer_organization: Utf8String,
++    pub not_before: UnixDateTime,
++    pub not_after: UnixDateTime,
++    pub sha256_fingerprint: Utf8String,
++    pub may_rely_on_certificate_exception: bool,
++}
++
+ #[repr(i32)]
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+ pub enum Requests_NetworkError {
+     UnableToResolveProxy,
++    UnableToConnectToProxy,
+     UnableToResolveHost,
+     UnableToConnect,
+     TimeoutReached,
+diff --git a/Services/RequestServer/Rust/src/lib.rs b/Services/RequestServer/Rust/src/lib.rs
+index 40ade028..f42dc840 100644
+--- a/Services/RequestServer/Rust/src/lib.rs
++++ b/Services/RequestServer/Rust/src/lib.rs
+@@ -22,6 +22,7 @@ mod alternative_services;
+ mod byte_queue;
+ mod certificate_exceptions;
+ mod client;
++mod connection_info;
+ mod curl;
+ mod curl_sys;
+ mod debug;
+diff --git a/Services/RequestServer/Rust/src/openssl_sys.rs b/Services/RequestServer/Rust/src/openssl_sys.rs
+index 6a619db4..6284e6ea 100644
+--- a/Services/RequestServer/Rust/src/openssl_sys.rs
++++ b/Services/RequestServer/Rust/src/openssl_sys.rs
+@@ -32,25 +32,23 @@ macro_rules! opaque_types {
+ opaque_types!(
+     ASN1_OBJECT,
+     ASN1_STRING,
++    ASN1_TIME,
+     BIO,
+     CRYPTO_EX_DATA,
+     EVP_MD,
+     OPENSSL_STACK,
++    SSL,
+     SSL_CIPHER,
+     SSL_CTX,
+     SSL_METHOD,
+     X509,
++    X509_NAME,
++    X509_NAME_ENTRY,
+     X509_STORE,
+     X509_STORE_CTX,
+     X509_VERIFY_PARAM,
+ );
+ 
+-#[cfg(target_os = "macos")]
+-opaque_types!(ASN1_TIME);
+-
+-#[cfg(test)]
+-opaque_types!(X509_NAME);
+-
+ /// `GENERAL_NAME`. Every member of the union `d` is a pointer, and the service only reads the names that are strings.
+ #[repr(C)]
+ pub struct GENERAL_NAME {
+@@ -107,8 +105,8 @@ pub const NID_pkcs7_signedAndEnveloped: c_int = 24;
+ pub const NID_subject_alt_name: c_int = 85;
+ pub const NID_info_access: c_int = 177;
+ pub const NID_ad_ca_issuers: c_int = 179;
+-#[cfg(test)]
+ pub const NID_commonName: c_int = 13;
++pub const NID_organizationName: c_int = 17;
+ 
+ pub const GEN_DNS: c_int = 2;
+ pub const GEN_URI: c_int = 6;
+@@ -162,6 +160,16 @@ unsafe extern "C" {
+     pub fn OBJ_obj2nid(object: *const ASN1_OBJECT) -> c_int;
+     pub fn ASN1_STRING_length(string: *const ASN1_STRING) -> c_int;
+     pub fn ASN1_STRING_get0_data(string: *const ASN1_STRING) -> *const c_uchar;
++    pub fn ASN1_STRING_to_UTF8(output: *mut *mut c_uchar, string: *const ASN1_STRING) -> c_int;
++    pub fn ASN1_TIME_set(time: *mut ASN1_TIME, seconds_since_epoch: libc::time_t) -> *mut ASN1_TIME;
++    pub fn ASN1_TIME_free(time: *mut ASN1_TIME);
++    pub fn ASN1_TIME_diff(
++        days: *mut c_int,
++        seconds: *mut c_int,
++        from: *const ASN1_TIME,
++        to: *const ASN1_TIME,
++    ) -> c_int;
++    pub fn CRYPTO_free(memory: *mut c_void, file: *const c_char, line: c_int);
+ 
+     pub fn BIO_new_mem_buf(buffer: *const c_void, length: c_int) -> *mut BIO;
+     pub fn BIO_free(bio: *mut BIO) -> c_int;
+@@ -200,8 +208,13 @@ unsafe extern "C" {
+     pub fn X509_check_ip_asc(certificate: *mut X509, address: *const c_char, flags: c_uint) -> c_int;
+     pub fn X509_verify_cert(context: *mut X509_STORE_CTX) -> c_int;
+     pub fn X509_verify_cert_error_string(error: c_long) -> *const c_char;
+-    #[cfg(test)]
++    pub fn X509_get0_notBefore(certificate: *const X509) -> *const ASN1_TIME;
++    pub fn X509_get0_notAfter(certificate: *const X509) -> *const ASN1_TIME;
++    pub fn X509_get_issuer_name(certificate: *const X509) -> *mut X509_NAME;
+     pub fn X509_get_subject_name(certificate: *const X509) -> *mut X509_NAME;
++    pub fn X509_NAME_get_index_by_NID(name: *const X509_NAME, nid: c_int, last_position: c_int) -> c_int;
++    pub fn X509_NAME_get_entry(name: *const X509_NAME, index: c_int) -> *mut X509_NAME_ENTRY;
++    pub fn X509_NAME_ENTRY_get_data(entry: *const X509_NAME_ENTRY) -> *mut ASN1_STRING;
+     #[cfg(test)]
+     pub fn X509_NAME_get_text_by_NID(name: *const X509_NAME, nid: c_int, buffer: *mut c_char, length: c_int) -> c_int;
+ 
+@@ -241,10 +254,7 @@ unsafe extern "C" {
+ #[cfg(target_os = "macos")]
+ unsafe extern "C" {
+     pub fn i2d_X509(certificate: *const X509, output: *mut *mut c_uchar) -> c_int;
+-    pub fn CRYPTO_free(memory: *mut c_void, file: *const c_char, line: c_int);
+     pub fn X509_cmp_current_time(time: *const ASN1_TIME) -> c_int;
+-    pub fn X509_get0_notBefore(certificate: *const X509) -> *const ASN1_TIME;
+-    pub fn X509_get0_notAfter(certificate: *const X509) -> *const ASN1_TIME;
+     pub fn X509_STORE_get0_objects(store: *const X509_STORE) -> *mut OPENSSL_STACK;
+     pub fn X509_STORE_up_ref(store: *mut X509_STORE) -> c_int;
+     pub fn X509_STORE_free(store: *mut X509_STORE);
+@@ -271,6 +281,9 @@ unsafe extern "C" {
+     pub fn SSL_CTX_ctrl(context: *mut SSL_CTX, command: c_int, long_argument: c_long, argument: *mut c_void) -> c_long;
+     pub fn SSL_CTX_set_options(context: *mut SSL_CTX, options: u64) -> u64;
+     pub fn SSL_CTX_get_ciphers(context: *const SSL_CTX) -> *mut OPENSSL_STACK;
++    pub fn SSL_get0_peer_certificate(connection: *const SSL) -> *mut X509;
++    pub fn SSL_get_current_cipher(connection: *const SSL) -> *const SSL_CIPHER;
++    pub fn SSL_get_version(connection: *const SSL) -> *const c_char;
+     pub fn SSL_CIPHER_get_name(cipher: *const SSL_CIPHER) -> *const c_char;
+     pub fn SSL_CTX_get_verify_mode(context: *const SSL_CTX) -> c_int;
+     pub fn SSL_CTX_get_verify_callback(context: *const SSL_CTX) -> Option<SSL_verify_cb>;
+diff --git a/Services/RequestServer/Rust/src/request.rs b/Services/RequestServer/Rust/src/request.rs
+index 6135e39e..9222be21 100644
+--- a/Services/RequestServer/Rust/src/request.rs
++++ b/Services/RequestServer/Rust/src/request.rs
+@@ -40,6 +40,7 @@ use crate::alternative_services::AlternativeService;
+ use crate::byte_queue::ByteQueue;
+ use crate::certificate_exceptions::has_any_certificate_exception;
+ use crate::client::Client;
++use crate::connection_info::tls_connection_info;
+ use crate::curl::{self, Easy, Multi, StringList};
+ use crate::curl_sys::*;
+ use crate::debug::{CURL_DEBUG, REQUESTSERVER_DEBUG, REQUESTSERVER_WIRE_DEBUG};
+@@ -48,8 +49,8 @@ use crate::ipc_types::{
+     HTTP_Cookie_IncludeCredentials, HTTP_Cookie_ParsedCookie, HTTP_Cookie_PartitionContext, HTTP_Cookie_SameSite,
+     HTTP_Cookie_SameSiteContext, HTTP_Cookie_SameSiteStatus, HTTP_HSTS_ParsedHSTSPolicy, HTTP_Header,
+     HTTP_NetworkIsolationKey, RequestServer_CacheLevel, Requests_ALPNHttpVersion, Requests_CacheState,
+-    Requests_ExportedRequest, Requests_ExportedRequestBody, Requests_NetworkError, Requests_RequestTimingInfo, URL_URL,
+-    file_to_send, request_client, request_server_control_client,
++    Requests_ExportedRequest, Requests_ExportedRequestBody, Requests_NetworkError, Requests_RequestTimingInfo,
++    Requests_TLSConnectionInfo, URL_URL, file_to_send, request_client, request_server_control_client,
+ };
+ use crate::pipe::{self, PipeEnd, Received, UnwatchedPipeEnd};
+ use crate::response_body_filter::{self, FilterFailure, ResponseBodyFilter};
+@@ -513,6 +514,8 @@ pub struct Request {
+     status_code: Option<u32>,
+     reason_phrase: Option<String>,
+     http_version: Vec<u8>,
++    /// What the UI process learns about the connection of a top-level navigation, until it is sent.
++    tls_connection_info: Option<Requests_TLSConnectionInfo>,
+     response_headers: HeaderList,
+     sent_response_headers_to_client: bool,
+ 
+@@ -777,6 +780,7 @@ pub fn build_curl_connect_to_entry(addresses: &[String], host: &str, port: u16,
+ pub fn curl_code_to_network_error(code: c_int) -> Requests_NetworkError {
+     match code {
+         CURLE_COULDNT_RESOLVE_PROXY => Requests_NetworkError::UnableToResolveProxy,
++        CURLE_PROXY => Requests_NetworkError::UnableToConnectToProxy,
+         CURLE_COULDNT_RESOLVE_HOST => Requests_NetworkError::UnableToResolveHost,
+         CURLE_COULDNT_CONNECT => Requests_NetworkError::UnableToConnect,
+         CURLE_OPERATION_TIMEDOUT => Requests_NetworkError::TimeoutReached,
+@@ -891,6 +895,7 @@ unsafe extern "C" fn on_header_received(
+             if request.http_version == b"http/2" {
+                 request.note_http2_connection();
+             }
++            request.note_tls_connection();
+ 
+             // We need to extract the HTTP reason phrase since it can be a custom value. Fetching infrastructure needs
+             // this value for setting the status message.
+@@ -1136,6 +1141,7 @@ impl Request {
+                 status_code: None,
+                 reason_phrase: None,
+                 http_version: Vec::new(),
++                tls_connection_info: None,
+                 response_headers: HeaderList::new(),
+                 sent_response_headers_to_client: false,
+                 response_buffer: ByteQueue::default(),
+@@ -2249,6 +2255,20 @@ impl Request {
+         false
+     }
+ 
++    /// Notes what the browser tells the user about the connection of a page, while the transfer still has it.
++    fn note_tls_connection(&mut self) {
++        if !self.same_site_context.is_top_level_navigation
++            || self.kind != RequestType::Fetch
++            || self.url.scheme() != "https"
++        {
++            return;
++        }
++        self.tls_connection_info = self
++            .easy
++            .as_ref()
++            .and_then(|easy| tls_connection_info(easy, self.may_rely_on_certificate_exception()));
++    }
++
+     /// Notes the connection of the request, which is an HTTP/2 connection, as one to the origin of the request, unless
+     /// it is to an alternative service or to a proxy.
+     fn note_http2_connection(&self) {
+@@ -2413,6 +2433,7 @@ impl Request {
+         self.response_headers.clear();
+         self.reason_phrase = None;
+         self.http_version.clear();
++        self.tls_connection_info = None;
+         self.web_request_ip = ByteString::default();
+         self.status_code = None;
+         self.response_storage_state = ResponseStorageState::NotStarted;
+@@ -3273,6 +3294,7 @@ impl Request {
+         self.web_request_client_headers = None;
+         self.response_headers.clear();
+         self.http_version.clear();
++        self.tls_connection_info = None;
+         self.web_request_ip = ByteString::default();
+         let mut body = match redirect {
+             WebRequestRedirect::Url(location) => {
+@@ -3438,6 +3460,7 @@ impl Request {
+         // Avoid leaking hostnames resolved by the proxy.
+         if self.proxy.as_ref().is_some_and(Proxy::resolves_hostnames) {
+             self.resolved_addresses = None;
++            self.alternative_service = None;
+             self.continue_after_dns_lookup();
+             return;
+         }
+@@ -3612,8 +3635,29 @@ impl Request {
+         Some(build_curl_resolve_list(self.resolved_addresses.as_ref()?, host, port))
+     }
+ 
+-    fn proxy_url(&self) -> Vec<u8> {
+-        self.proxy.as_ref().map(Proxy::to_curl_url).unwrap_or_default()
++    /// Fails the request if its transfer does not go through the proxy that it should go through now. A request that
++    /// has yet to start its transfer notices the change once it does.
++    pub fn proxy_configuration_changed(&mut self) {
++        if self.easy_is_in_multi
++            && self.curl_result_code.is_none()
++            && !self.is_complete()
++            && self.server.proxy_for(&self.url) != self.proxy
++        {
++            self.free_curl_structs();
++            self.fail_with(Requests_NetworkError::UnableToConnect);
++        }
++    }
++
++    /// Looks again for what to connect to if the proxy configuration changed since the request did, such as while it
++    /// waited for its cookies.
++    fn restarts_for_another_proxy(&mut self) -> bool {
++        if self.server.proxy_for(&self.url) == self.proxy {
++            return false;
++        }
++        self.resolved_addresses = None;
++        self.reset_for_retry();
++        self.transition_to_state(State::DnsLookup);
++        true
+     }
+ 
+     fn add_easy_handle_to_multi(&mut self) {
+@@ -3648,10 +3692,20 @@ impl Request {
+         self.set_string_option(CURLOPT_PROTOCOLS_STR, b"http,https");
+         self.set_string_option(CURLOPT_REDIR_PROTOCOLS_STR, b"http,https");
+         self.set_long_option(CURLOPT_CONNECTTIMEOUT, CONNECT_TIMEOUT_IN_SECONDS);
+-        self.set_string_option(CURLOPT_PROXY, &self.proxy_url());
++        if let Some(certificate_path) = &self.server.options.certificate_path {
++            self.set_string_option(CURLOPT_PROXY_CAINFO, certificate_path.to_bytes());
++        }
++        if let Some(easy) = &self.easy
++            && easy.set_proxy(self.proxy.as_ref()) != CURLE_OK
++        {
++            ak::warnln!("Request: Failed to set the proxy");
++        }
+     }
+ 
+     fn handle_connect_state(&mut self) {
++        if self.restarts_for_another_proxy() {
++            return;
++        }
+         if !self.create_easy_handle() || !self.configure_certificate_verification() {
+             return;
+         }
+@@ -3667,6 +3721,9 @@ impl Request {
+     }
+ 
+     fn handle_fetch_state(&mut self) {
++        if self.restarts_for_another_proxy() {
++            return;
++        }
+         // NB: The webRequest listeners of extensions see the request with the validators that the cache adds.
+         self.add_cache_validator_headers();
+         if self.waits_for_web_request_send_headers_decision() {
+@@ -3993,6 +4050,17 @@ impl Request {
+     fn network_error_for_failed_transfer(&self, curl_result_code: c_int) -> Requests_NetworkError {
+         let mut network_error = curl_code_to_network_error(curl_result_code);
+ 
++        // A proxy that is out of reach, or one that refuses to connect to the host, such as for lack of credentials.
++        let proxy_refused_to_connect = || {
++            self.easy
++                .as_ref()
++                .and_then(|easy| easy.long_info(CURLINFO_HTTP_CONNECTCODE))
++                .is_some_and(|code| code >= 300)
++        };
++        if self.proxy.is_some() && (curl_result_code == CURLE_COULDNT_CONNECT || proxy_refused_to_connect()) {
++            network_error = Requests_NetworkError::UnableToConnectToProxy;
++        }
++
+         if network_error == Requests_NetworkError::SSLVerificationFailed
+             && let Some(aia_collector) = &self.aia_collector
+         {
+@@ -4623,6 +4691,12 @@ impl Request {
+         // substitution, whose body never went out at all.
+         self.did_send_request_body_bytes(self.request_body.len() as u64);
+ 
++        if let Some(info) = self.tls_connection_info.take() {
++            self.client.post(request_client::messages::RequestConnectionInfo {
++                request_id: self.request_id,
++                info,
++            });
++        }
+         self.client.post(request_client::messages::HeadersBecameAvailable {
+             request_id: self.request_id,
+             url: self.wire_url.clone(),
+diff --git a/Services/RequestServer/Rust/src/server.rs b/Services/RequestServer/Rust/src/server.rs
+index 3973c235..38b5b2ef 100644
+--- a/Services/RequestServer/Rust/src/server.rs
++++ b/Services/RequestServer/Rust/src/server.rs
+@@ -39,10 +39,11 @@ use crate::debug::{REQUESTSERVER_DEBUG, REQUESTSERVER_WIRE_DEBUG};
+ use crate::dns::{self, DnsSettings, Resolver};
+ use crate::ipc_types::{
+     HTTP_Cookie_IncludeCredentials, HTTP_Cookie_PartitionContext, HTTP_Cookie_SameSiteContext,
+-    HTTP_Cookie_SameSiteStatus, HTTP_Header, HTTP_NetworkIsolationKey, HTTP_Proxy, HTTP_ProxyType, IPC_TransportHandle,
+-    RequestServer_IsPrivate, RequestServer_RequestType, RequestServer_SiteBinding, Requests_CacheAccessBucket,
+-    Requests_CacheSizes, Requests_ExportedRequest, Requests_NetworkError, Requests_RequestTimingInfo, URL_URL,
+-    request_client, request_server, request_server_control, request_server_control_client,
++    HTTP_Cookie_SameSiteStatus, HTTP_Header, HTTP_NetworkIsolationKey, HTTP_Proxy, HTTP_ProxyConfiguration,
++    HTTP_ProxyType, IPC_TransportHandle, RequestServer_IsPrivate, RequestServer_RequestType, RequestServer_SiteBinding,
++    Requests_CacheAccessBucket, Requests_CacheSizes, Requests_ExportedRequest, Requests_NetworkError,
++    Requests_RequestTimingInfo, URL_URL, request_client, request_server, request_server_control,
++    request_server_control_client,
+ };
+ use crate::network_usage::NetworkUsageMonitor;
+ use crate::request::{
+@@ -183,6 +184,13 @@ pub struct HttpConnections {
+     pub without_credentials: Rc<Multi>,
+ }
+ 
++impl HttpConnections {
++    pub fn stop_reusing_open_connections(&self) {
++        self.with_credentials.stop_reusing_open_connections();
++        self.without_credentials.stop_reusing_open_connections();
++    }
++}
++
+ pub struct Server {
+     control: Arc<Transport>,
+     is_control_open: Cell<bool>,
+@@ -572,7 +580,8 @@ impl Server {
+     fn handle_control_message(self: &Rc<Self>, message: request_server_control::Message) {
+         use request_server_control::Message;
+         use request_server_control::messages::{
+-            BindClientToSiteResponse, ConnectNewClientResponse, TrustCertificateResponse,
++            BindClientToSiteResponse, ChangeProxyConfigurationResponse, ConnectNewClientResponse,
++            TrustCertificateResponse,
+         };
+ 
+         match message {
+@@ -751,26 +760,10 @@ impl Server {
+                     websocket.notify_stored_cookies(stored.store_request_id);
+                 }
+             }
+-            Message::SetProxyConfiguration(message) => {
+-                let to_proxy = |proxy: HTTP_Proxy| Proxy {
+-                    kind: match proxy.kind {
+-                        HTTP_ProxyType::HTTP => ProxyType::Http,
+-                        HTTP_ProxyType::HTTPS => ProxyType::Https,
+-                        HTTP_ProxyType::SOCKS4 => ProxyType::Socks4,
+-                        HTTP_ProxyType::SOCKS4A => ProxyType::Socks4a,
+-                        HTTP_ProxyType::SOCKS5 => ProxyType::Socks5,
+-                        HTTP_ProxyType::SOCKS5Hostname => ProxyType::Socks5Hostname,
+-                    },
+-                    host: proxy.host.0,
+-                    port: proxy.port,
+-                    userinfo: proxy.userinfo.0,
+-                };
+-                let configuration = message.proxy_configuration;
+-                *self.proxy_configuration.borrow_mut() = ProxyConfiguration {
+-                    http_proxy: configuration.http_proxy.map(to_proxy),
+-                    https_proxy: configuration.https_proxy.map(to_proxy),
+-                    no_proxy: configuration.no_proxy.into_iter().map(|entry| entry.0).collect(),
+-                };
++            Message::SetProxyConfiguration(message) => self.set_proxy_configuration(message.proxy_configuration),
++            Message::ChangeProxyConfiguration(message) => {
++                self.set_proxy_configuration(message.proxy_configuration);
++                self.post_to_control(ChangeProxyConfigurationResponse);
+             }
+             Message::SetDnsServer(server) => {
+                 let mut settings = self.dns_settings.borrow().clone();
+@@ -1100,10 +1093,58 @@ impl Server {
+             // Only this side answers.
+             Message::ConnectNewClientResponse(_)
+             | Message::BindClientToSiteResponse(_)
++            | Message::ChangeProxyConfigurationResponse(_)
+             | Message::TrustCertificateResponse(_) => self.control_did_misbehave("Unexpected response"),
+         }
+     }
+ 
++    fn set_proxy_configuration(&self, configuration: HTTP_ProxyConfiguration) {
++        let to_proxy = |proxy: HTTP_Proxy| Proxy {
++            kind: match proxy.kind {
++                HTTP_ProxyType::HTTP => ProxyType::Http,
++                HTTP_ProxyType::HTTPS => ProxyType::Https,
++                HTTP_ProxyType::SOCKS4 => ProxyType::Socks4,
++                HTTP_ProxyType::SOCKS4A => ProxyType::Socks4a,
++                HTTP_ProxyType::SOCKS5 => ProxyType::Socks5,
++                HTTP_ProxyType::SOCKS5Hostname => ProxyType::Socks5Hostname,
++            },
++            host: proxy.host.0,
++            port: proxy.port,
++            userinfo: proxy.userinfo.0,
++        };
++        let configuration = ProxyConfiguration {
++            http_proxy: configuration.http_proxy.map(to_proxy),
++            https_proxy: configuration.https_proxy.map(to_proxy),
++            no_proxy: configuration.no_proxy.into_iter().map(|entry| entry.0).collect(),
++        };
++        if configuration == *self.proxy_configuration.borrow() {
++            return;
++        }
++        *self.proxy_configuration.borrow_mut() = configuration;
++
++        let site_connections: Vec<_> = self
++            .site_connections
++            .borrow()
++            .values()
++            .filter_map(Weak::upgrade)
++            .collect();
++        for connections in site_connections {
++            connections.stop_reusing_open_connections();
++        }
++        let clients: Vec<_> = self.clients.borrow().values().cloned().collect();
++        for client in clients {
++            client.proxy_configuration_changed(self);
++        }
++    }
++
++    /// The proxy that a URL is to be fetched through now, if any.
++    pub fn proxy_for(&self, url: &Url) -> Option<Proxy> {
++        self.proxy_configuration
++            .borrow()
++            .proxy_for(url.scheme(), url.serialized_host())
++            .cloned()
++    }
++
+     fn create_transfer_lease(&self, client: &Rc<Client>, request_id: u64) -> TransferLeaseKey {
+         let key = (client.id, request_id);
+         self.transfer_leases.borrow_mut().insert(
+diff --git a/Services/RequestServer/Rust/src/tests/proxy_host_resolution.rs b/Services/RequestServer/Rust/src/tests/proxy_host_resolution.rs
+index d3c4f4f9..eed61587 100644
+--- a/Services/RequestServer/Rust/src/tests/proxy_host_resolution.rs
++++ b/Services/RequestServer/Rust/src/tests/proxy_host_resolution.rs
+@@ -10,7 +10,7 @@ use libipc_rust::wire::ByteString;
+ use super::harness::{TestClient, TestHttpServer, TestService, default_options, run_test, start_request};
+ use crate::ipc_types::{
+     HTTP_CacheMode, HTTP_Cookie_IncludeCredentials, HTTP_Proxy, HTTP_ProxyConfiguration, HTTP_ProxyType,
+-    RequestServer_SiteBinding, request_server, request_server_control, request_server_control_client,
++    RequestServer_SiteBinding, Requests_NetworkError, request_server, request_server_control, request_server_control_client,
+ };
+ 
+ /// Sets the proxy of the service, and waits until the service uses it. The service reads what the UI process sends and
+@@ -135,3 +135,41 @@ fn proxy_given_by_name_is_pinned_to_the_addresses_found() {
+         assert_eq!(other_proxy.request_heads().len(), 1);
+     });
+ }
++
++#[test]
++fn request_never_goes_around_a_proxy() {
++    run_test(default_options(), async |mut service| {
++        let mut client = service.connect_client(RequestServer_SiteBinding::Unrestricted).await;
++        let origin = TestHttpServer::start("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await;
++        let request = |request_id: u64| request_server::messages::StartRequest {
++            cache_mode: HTTP_CacheMode(CacheMode::NoStore),
++            include_credentials: HTTP_Cookie_IncludeCredentials::No,
++            ..start_request(request_id, &format!("http://127.0.0.1:{}/", origin.port()))
++        };
++
++        set_http_proxy(&mut service, Some(("127.0.0.1", 2))).await;
++        client.post(request(1));
++        assert_eq!(
++            client.wait_for_request_finished(1).await.network_error,
++            Some(Requests_NetworkError::UnableToConnectToProxy)
++        );
++
++        // A request that is under way fails once it is to go through another proxy, or through none.
++        let silent_proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
++        set_http_proxy(&mut service, Some(("127.0.0.1", silent_proxy.local_addr().unwrap().port()))).await;
++        client.post(request(2));
++        let _connection = silent_proxy.accept().await.unwrap();
++        service.post(request_server_control::messages::ChangeProxyConfiguration {
++            proxy_configuration: HTTP_ProxyConfiguration::default(),
++        });
++        assert_eq!(
++            client.wait_for_request_finished(2).await.network_error,
++            Some(Requests_NetworkError::UnableToConnect)
++        );
++        assert!(origin.request_heads().is_empty());
++
++        client.post(request(3));
++        assert_eq!(client.wait_for_request_finished(3).await.network_error, None);
++        assert_eq!(origin.request_heads().len(), 1);
++    });
++}
+diff --git a/Services/RequestServer/Rust/src/tls.rs b/Services/RequestServer/Rust/src/tls.rs
+index c89ed42f..18b94827 100644
+--- a/Services/RequestServer/Rust/src/tls.rs
++++ b/Services/RequestServer/Rust/src/tls.rs
+@@ -172,7 +172,7 @@ fn openssl_version_used_by_curl() -> Option<&'static str> {
+ }
+ 
+ /// Our SSL context callbacks require OpenSSL's SSL_CTX.
+-fn curl_uses_openssl() -> bool {
++pub fn curl_uses_openssl() -> bool {
+     // Those callbacks change curl's SSL_CTX through the OpenSSL we link, which only holds when curl uses that same
+     // OpenSSL. A system curl can load another one, for instance once the system has moved on to a newer OpenSSL than
+     // the one Ladybird was built against. Both are then loaded, and the structures of one handed to the other corrupt
+diff --git a/Services/RequestServer/Rust/src/websocket.rs b/Services/RequestServer/Rust/src/websocket.rs
+index 1508b01c..d30dc54e 100644
+--- a/Services/RequestServer/Rust/src/websocket.rs
++++ b/Services/RequestServer/Rust/src/websocket.rs
+@@ -100,6 +100,9 @@ pub struct WebSocket {
+     /// The server's response to the opening handshake, up to the end of its headers.
+     handshake_response: RefCell<Vec<u8>>,
+     cookie_context: Option<CookieContext>,
++    url: Url,
++    /// The proxy that the connection goes through.
++    proxy: Option<Proxy>,
+     /// The request to store the cookies that the server's answer set, and the socket that the connection goes on with
+     /// once they are stored.
+     cookie_storage: RefCell<Option<(u64, Socket)>>,
+@@ -256,6 +259,8 @@ impl WebSocket {
+             has_more_to_write: Rc::default(),
+             handshake_response: RefCell::default(),
+             cookie_context,
++            url: url.clone(),
++            proxy: proxy.clone(),
+             cookie_storage: RefCell::default(),
+             io_task: RefCell::default(),
+             closing_handshake_timer: RefCell::default(),
+@@ -295,15 +300,13 @@ impl WebSocket {
+         set_string(CURLOPT_PROTOCOLS_STR, b"ws,wss");
+         set_long(CURLOPT_CONNECTTIMEOUT, CONNECT_TIMEOUT_IN_SECONDS);
+ 
+-        set_string(
+-            CURLOPT_PROXY,
+-            &proxy.as_ref().map(Proxy::to_curl_url).unwrap_or_default(),
+-        );
+-
+         if let Some(certificate_path) = &server.options.certificate_path {
+             set_string(CURLOPT_CAINFO, certificate_path.to_bytes());
++            set_string(CURLOPT_PROXY_CAINFO, certificate_path.to_bytes());
+         }
+-        if tls::configure_certificate_verification(&easy, &websocket.aia_collector) != CURLE_OK {
++        if easy.set_proxy(proxy.as_ref()) != CURLE_OK
++            || tls::configure_certificate_verification(&easy, &websocket.aia_collector) != CURLE_OK
++        {
+             websocket.fail_later();
+             return websocket;
+         }
+@@ -366,6 +369,14 @@ impl WebSocket {
+         self.pump();
+     }
+ 
++    /// Fails the connection if it does not go through the proxy that it should go through now.
++    pub fn proxy_configuration_changed(&self) {
++        if self.easy().is_some() && self.server.proxy_for(&self.url) != self.proxy {
++            self.report_web_request_finish(Some(Requests_NetworkError::UnableToConnect), false);
++            self.transport_failed();
++        }
++    }
++
+     pub fn ready_state(&self) -> ReadyState {
+         self.protocol.borrow().ready_state()
+     }
+diff --git a/Tests/LibWebView/CMakeLists.txt b/Tests/LibWebView/CMakeLists.txt
+index ace51a34..7b95300b 100644
+--- a/Tests/LibWebView/CMakeLists.txt
++++ b/Tests/LibWebView/CMakeLists.txt
+@@ -119,6 +119,7 @@ set(TEST_SOURCES
+     TestPictureInPictureWindow.cpp
+     TestPlatformFeatures.cpp
+     TestProfile.cpp
++    TestProxySettings.cpp
+     TestRecentLossCounter.cpp
+     TestScrollbarSettings.cpp
+     TestServiceWorkerCacheStorage.cpp
+diff --git a/Tests/LibWebView/TestProxySettings.cpp b/Tests/LibWebView/TestProxySettings.cpp
+new file mode 100644
+index 00000000..8b3f21c3
+--- /dev/null
++++ b/Tests/LibWebView/TestProxySettings.cpp
+@@ -0,0 +1,55 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <LibTest/TestCase.h>
++#include <LibWebView/ProxySettings.h>
++
++static WebView::ProxySettings manual_settings()
++{
++    WebView::ProxySettings settings;
++    settings.mode = WebView::ProxySettings::Mode::Manual;
++    settings.type = HTTP::Proxy::Type::SOCKS5Hostname;
++    settings.host = "Proxy.example";
++    settings.port = 1080;
++    return settings;
++}
++
++TEST_CASE(manual_proxy_serves_every_scheme_but_not_localhost)
++{
++    auto settings = manual_settings();
++    settings.username = "me@home";
++    settings.password = "a:b%/";
++    settings.bypass = Vector<ByteString> { "*.Intranet.example", " 10.0.0.0/8 ", "" };
++
++    auto configuration = TRY_OR_FAIL(settings.to_configuration());
++    EXPECT(configuration.http_proxy() == configuration.https_proxy());
++    EXPECT_EQ(configuration.http_proxy()->host, "proxy.example"sv);
++    EXPECT_EQ(configuration.http_proxy()->userinfo, "me%40home:a%3Ab%25%2F"sv);
++    EXPECT_EQ(configuration.no_proxy(), (Vector<ByteString> { "localhost", "127.0.0.0/8", "::1", "intranet.example", "10.0.0.0/8" }));
++
++    settings.bypass_localhost = false;
++    settings.bypass.clear();
++    EXPECT(TRY_OR_FAIL(settings.to_configuration()).no_proxy().is_empty());
++}
++
++TEST_CASE(unusable_manual_proxy_is_refused)
++{
++    for (auto host : { ""sv, "a/b"sv, "user@host"sv, "host:1"sv, "a b"sv }) {
++        auto settings = manual_settings();
++        settings.host = host;
++        EXPECT(settings.to_configuration().is_error());
++    }
++    auto settings = manual_settings();
++    settings.port = 0;
++    EXPECT(settings.to_configuration().is_error());
++}
++
++TEST_CASE(direct_uses_no_proxy)
++{
++    auto settings = manual_settings();
++    settings.mode = WebView::ProxySettings::Mode::Direct;
++    EXPECT(TRY_OR_FAIL(settings.to_configuration()).is_empty());
++}

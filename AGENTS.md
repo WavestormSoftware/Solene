@@ -8,7 +8,7 @@ A Rust web browser: Rune UI, Ladybird engine, Linux first. `plan.md` holds the d
 - Use only source references the lead gives you. Don't copy code from any other project without asking.
 - Never compile Ladybird on this machine without asking. Use `cargo xtask engine fetch`.
 - Read the real header or crate source before you use an API. Quote the file and line in your notes. If you can't find it, say so instead of guessing.
-- Keep Ladybird unpatched. If a patch seems needed, stop and explain why.
+- Ladybird patches live in `engine/patches/`, one feature per file, applied in name order. Prefer a host-side solution; patch only what LibWebView can't do. CI builds them.
 - `unsafe` only in `crates/solene-engine` and platform code. Each block gets a `// SAFETY:` comment.
 - Commit in small logical steps. Don't push unless asked.
 
@@ -32,6 +32,10 @@ How to split work:
 6. Read the diff yourself, run the full check once for the batch, then commit.
 
 Do it yourself when the task is small, touches one file, or needs back-and-forth debugging. Explaining it would take longer than doing it.
+
+## Two agent setups, one source
+
+`.opencode/` and `opencode.json` are the source. `.claude/skills` is a symlink. `.claude/agents/` and `.mcp.json` are generated: after a change, run `cargo xtask agents`. `cargo xtask check` fails when they differ.
 
 ## Save time
 

@@ -9,7 +9,6 @@ use solene_core::{RequestId, TabId, ViewId};
 use solene_engine::{EngineCommand, MouseButtons};
 
 pub(crate) const EXTENSIONS_URL: &str = "solene://extensions";
-pub(crate) const EXTENSION_INSTALL_PATH_KEY: &str = "extensions-install-path";
 pub(crate) const EXTENSION_POPUP_SURFACE_KEY: &str = "extension-popup-surface";
 pub(crate) const EXTENSION_SIDEBAR_SURFACE_KEY: &str = "extension-sidebar-surface";
 const MAX_INSTALL_PATH_LEN: usize = 4096;
@@ -160,12 +159,6 @@ pub(crate) struct ExtensionPermissionPrompt {
     pub(crate) groups: Vec<ExtensionPermissionGroup>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct ExtensionNotice {
-    pub(crate) title: String,
-    pub(crate) text: String,
-}
-
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct ParsedExtensionsState {
     pub(crate) allow_unsigned: bool,
@@ -235,9 +228,6 @@ pub(crate) struct ExtensionsUi {
     pub(crate) popup: Option<ExtensionPopupState>,
     pub(crate) install_prompt: Option<ExtensionInstallPrompt>,
     pub(crate) permission_prompt: Option<ExtensionPermissionPrompt>,
-    pub(crate) notice: Option<ExtensionNotice>,
-    pub(crate) install_path: TextEdit,
-    pub(crate) install_focus: bool,
     pub(crate) install_error: Option<String>,
     pub(crate) install_status: Option<String>,
     pub(crate) install_pending: bool,
@@ -839,7 +829,7 @@ pub(crate) fn normalize_shortcut(chord: &str) -> String {
 pub(crate) fn reserved_browser_shortcuts(config: &Config) -> Vec<String> {
     let mut chords = Vec::new();
     let mut seen = BTreeSet::new();
-    for chord in effective_binding_map(config).into_keys() {
+    for chord in solene_core::keys::bindings(config).into_keys() {
         let normalized = normalize_shortcut(&chord);
         if !normalized.is_empty() && seen.insert(normalized) {
             chords.push(chord);
@@ -1070,9 +1060,6 @@ impl State {
             popup: parsed.popup,
             install_prompt: previous.install_prompt,
             permission_prompt: previous.permission_prompt,
-            notice: previous.notice,
-            install_path: previous.install_path,
-            install_focus: previous.install_focus,
             install_error: previous.install_error,
             install_status: previous.install_status,
             install_pending: previous.install_pending,
@@ -1253,35 +1240,22 @@ impl State {
         }
     }
 
-    pub(crate) fn open_extensions_install(&mut self) {
-        self.open_extensions_page();
-        self.extensions.install_focus = true;
-        self.extensions.install_error = None;
-        self.pending_focus = Some(EXTENSION_INSTALL_PATH_KEY.to_string());
-    }
-
-    pub(crate) fn submit_extension_install(&mut self) -> bool {
-        let path = self.extensions.install_path.text.trim().to_string();
-        if path.is_empty() {
+    /// Ask the engine to install a file. It answers with a question.
+    pub(crate) fn install_extension(&mut self, path: &std::path::Path) -> bool {
+        self.extensions.install_status = None;
+        let text = path.to_str().filter(|text| {
+            path.is_absolute() && !text.contains('\0') && text.len() <= MAX_INSTALL_PATH_LEN
+        });
+        let Some(text) = text else {
             self.extensions.install_error =
-                Some("Enter the absolute path to an extension .xpi file.".to_string());
-            self.extensions.install_status = None;
+                Some("Solene cannot open a file with this path.".to_string());
             return false;
-        }
-        if !path.starts_with('/') {
-            self.extensions.install_error =
-                Some("The extension path must be absolute (start with /).".to_string());
-            self.extensions.install_status = None;
-            return false;
-        }
-        if path.contains('\0') || path.len() > MAX_INSTALL_PATH_LEN {
-            self.extensions.install_error = Some("That extension path is not valid.".to_string());
-            self.extensions.install_status = None;
-            return false;
-        }
+        };
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
         self.extensions.install_error = None;
         self.extensions.install_pending = true;
-        self.extensions.install_status = Some(format!("Installing {path}…"));
+        self.extensions.install_status = Some(format!("Installing {name}…"));
+        let path = text.to_string();
         let request_id = self.next_request();
         self.send_untracked(EngineCommand::ExtensionInstall { request_id, path });
         true
@@ -1459,14 +1433,12 @@ impl State {
     }
 
     pub(crate) fn set_extension_notice(&mut self, title: &str, text: &str) {
-        self.extensions.notice = Some(ExtensionNotice {
-            title: title.to_string(),
-            text: text.to_string(),
-        });
-    }
-
-    pub(crate) fn dismiss_extension_notice(&mut self) {
-        self.extensions.notice = None;
+        let words = match (title.trim(), text.trim()) {
+            ("" | "Extensions", text) => text.to_string(),
+            (title, "") => title.to_string(),
+            (title, text) => format!("{title}: {text}"),
+        };
+        self.notify(Notice::new(words).icon(&crate::icons::PUZZLE));
     }
 
     pub(crate) fn dismiss_extension_overlay(&mut self) -> bool {
@@ -1589,7 +1561,7 @@ impl State {
     pub(crate) fn on_extension_notice(&mut self, title: String, text: String) -> bool {
         self.extensions.install_pending = false;
         self.extensions.install_status = None;
-        self.extensions.notice = Some(ExtensionNotice { title, text });
+        self.set_extension_notice(&title, &text);
         true
     }
 
@@ -1715,6 +1687,10 @@ impl State {
         key: ExtensionWindowReportKey,
         moved_view_id: Option<ViewId>,
     ) -> bool {
+        // Extensions only know windows with tabs.
+        if self.is_video_window() {
+            return false;
+        }
         let json = self.extension_window_report_json(&key, moved_view_id);
         let request_id = self.next_request();
         self.send_untracked(EngineCommand::ExtensionWindowReport { request_id, json });
@@ -1749,14 +1725,6 @@ impl State {
             return false;
         }
         let key = self.extension_window_report_key(Some(tab), None, false);
-        self.send_extension_window_report_key(key, None)
-    }
-
-    pub(crate) fn send_extension_window_report_before_close_view(&mut self, view: ViewId) -> bool {
-        if !self.extensions.started {
-            return false;
-        }
-        let key = self.extension_window_report_key(None, Some(view), false);
         self.send_extension_window_report_key(key, None)
     }
 
@@ -2315,35 +2283,16 @@ mod tests {
     #[test]
     fn install_validates_paths_sends_command_and_answers_prompts() {
         let (mut state, commands, _events) = fake_state();
-        state.open_extensions_install();
+        state.open_extensions_page();
         assert_eq!(state.browser.active_tab().unwrap().url, EXTENSIONS_URL);
-        assert_eq!(
-            state.pending_focus.as_deref(),
-            Some(EXTENSION_INSTALL_PATH_KEY)
-        );
-        assert!(state.extensions.install_focus);
         let _ = take_commands(&commands);
 
-        assert!(!state.submit_extension_install());
-        assert!(
-            state
-                .extensions
-                .install_error
-                .as_deref()
-                .is_some_and(|message| message.contains("absolute"))
-        );
-        assert!(
-            !take_commands(&commands)
-                .iter()
-                .any(|command| matches!(command, EngineCommand::ExtensionInstall { .. }))
-        );
-
-        state.extensions.install_path.text = "relative/addon.xpi".to_string();
-        assert!(!state.submit_extension_install());
-        assert!(state.extensions.install_error.is_some());
-
-        state.extensions.install_path.text = "/tmp/addon.xpi".to_string();
-        assert!(state.submit_extension_install());
+        for wrong in ["", "relative/addon.xpi", "/tmp/nul\0.xpi"] {
+            assert!(!state.install_extension(std::path::Path::new(wrong)));
+            assert!(state.extensions.install_error.is_some(), "{wrong:?}");
+        }
+        assert!(take_commands(&commands).is_empty());
+        assert!(state.install_extension(std::path::Path::new("/tmp/addon.xpi")));
         assert!(state.extensions.install_error.is_none());
         assert!(state.extensions.install_pending);
         let sent = take_commands(&commands);
@@ -2399,16 +2348,7 @@ mod tests {
             title: "Extensions".to_string(),
             text: "Something happened".to_string(),
         });
-        assert_eq!(
-            state
-                .extensions
-                .notice
-                .as_ref()
-                .map(|notice| notice.text.as_str()),
-            Some("Something happened")
-        );
-        state.dismiss_extension_notice();
-        assert!(state.extensions.notice.is_none());
+        assert_eq!(state.notices.last().unwrap().text, "Something happened");
     }
 
     #[test]
@@ -2457,8 +2397,7 @@ mod tests {
                 .iter()
                 .any(|command| matches!(command, EngineCommand::ExtensionClickAction { .. }))
         );
-        assert!(state.extensions.notice.is_some());
-        state.dismiss_extension_notice();
+        assert!(state.notices.pop().is_some());
 
         let tab = state.browser.active_tab_id().unwrap();
         state.browser.set_view(tab, Some(ViewId::new(9)));
@@ -2551,7 +2490,8 @@ mod tests {
         assert_eq!(report["current_index"], 1);
 
         // Pinning forces a report even though the tab layout did not change.
-        state.set_pinned(t2, true);
+        state.browser.set_pinned(t2, true);
+        state.force_extension_window_report();
         let sent = take_commands(&commands);
         assert_eq!(report_commands(&sent).len(), 1);
 

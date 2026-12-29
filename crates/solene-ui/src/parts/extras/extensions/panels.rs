@@ -1,0 +1,628 @@
+//! Extension popup overlay and side panel surfaces.
+
+use rune::{
+    Align, Drag, El, KeyEvent, PointerButton, PointerEvent, Side, SurfaceFit, Transition, Tx,
+    WheelEvent, col, el, row,
+};
+use solene_core::ViewId;
+
+use crate::icons::{PUZZLE, X};
+use crate::state::{EXTENSION_POPUP_SURFACE_KEY, EXTENSION_SIDEBAR_SURFACE_KEY, State};
+use crate::theme::ThemeTokens;
+use crate::ui::{self, IconButton, MEDIUM, size, sp};
+
+const SIDEBAR_PANEL_WIDTH: f32 = 360.0;
+const GAP: f32 = 6.0;
+
+pub(crate) fn sidebar_on_left(s: &State) -> bool {
+    use solene_core::{SidebarSide, TabsLayout};
+    match s.config.layout.tabs {
+        TabsLayout::Vertical => s.config.layout.sidebar_side == SidebarSide::Right,
+        TabsLayout::Horizontal => false,
+    }
+}
+
+fn aux_surface_el(key: &'static str, label: &'static str, view_id: ViewId, s: &State) -> El {
+    let mut surface_el = el()
+        .key(key)
+        .role("document")
+        .label(label)
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .hit()
+        .focusable(true)
+        .no_focus_ring()
+        .cursor(s.aux_cursor(view_id))
+        .on_focus_change(crate::shell::on1(
+            move |s: &mut State, focused: bool, _tx: &mut Tx| {
+                s.on_aux_focus_change(view_id, focused);
+            },
+        ))
+        .on_pointer_move_local(crate::shell::on1(
+            move |s: &mut State, ev: PointerEvent, tx: &mut Tx| {
+                s.on_aux_pointer_move(view_id, ev, tx);
+            },
+        ))
+        .on_hover_change(crate::shell::on1(
+            move |s: &mut State, inside: bool, tx: &mut Tx| {
+                s.on_aux_hover_change(view_id, inside, tx);
+            },
+        ))
+        .pointer_buttons([
+            PointerButton::Middle,
+            PointerButton::Secondary,
+            PointerButton::Back,
+            PointerButton::Forward,
+        ])
+        .on_drag(crate::shell::on_drag(
+            move |s: &mut State, drag: &mut Drag, tx: &mut Tx| {
+                s.on_aux_pointer_drag(view_id, drag, tx);
+            },
+        ))
+        .on_wheel(crate::shell::on1(
+            move |s: &mut State, ev: WheelEvent, tx: &mut Tx| s.on_aux_wheel(view_id, ev, tx),
+        ))
+        .on_key(crate::shell::on_key(
+            move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+                tx.focused() == Some(key) && s.on_aux_key_down(view_id, ev, tx)
+            },
+        ))
+        .on_key_up(crate::shell::on_key(
+            move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+                tx.focused() == Some(key) && s.on_aux_key_up(view_id, ev, tx)
+            },
+        ));
+    if let Some(surface) = s.extension_aux_surface(view_id) {
+        surface_el = surface_el.native_surface(surface, SurfaceFit::Stretch);
+    }
+    if let Some([x, y, w, h]) = s.aux_ime_cursor_for(view_id) {
+        surface_el = surface_el.child(
+            el().key(format!("{key}-ime-cursor"))
+                .absolute(x, y)
+                .size(w, h)
+                .ime_cursor()
+                .a11y_hidden(),
+        );
+    }
+    surface_el
+}
+
+fn has_frame(s: &State, view_id: ViewId) -> bool {
+    s.extension_aux_has_frame(view_id)
+}
+
+pub(super) fn popup_scrim(s: &State) -> Option<El> {
+    if !s.extensions.popup_is_open() {
+        return None;
+    }
+    Some(
+        el().key("extension-popup-scrim")
+            .role("presentation")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .hit()
+            .on_background_press(crate::shell::on(|s: &mut State, _tx: &mut Tx| {
+                s.close_extension_popup();
+            }))
+            .a11y_hidden(),
+    )
+}
+
+pub(crate) fn popup_panel(s: &State, t: &ThemeTokens) -> Option<El> {
+    let popup = s.extensions.popup.as_ref().filter(|popup| popup.shown)?;
+    let view_id = popup.view_id;
+    let extension_id = popup.extension_id.clone();
+    let title = if !popup.title.trim().is_empty() {
+        popup.title.clone()
+    } else if let Some(name) = s.extensions.extension_name(&extension_id)
+        && !name.trim().is_empty()
+    {
+        name.to_string()
+    } else {
+        "Extension".to_string()
+    };
+    let width = if popup.width.is_finite() && popup.width >= 1.0 {
+        popup.width.clamp(120.0, 800.0)
+    } else {
+        360.0
+    };
+    let height = if popup.height.is_finite() && popup.height >= 1.0 {
+        popup.height.clamp(80.0, 600.0)
+    } else {
+        300.0
+    };
+    let anchor = s
+        .extensions
+        .toolbar
+        .iter()
+        .position(|item| item.extension_id == extension_id)
+        .map(|index| format!("tb-ext-action-{index}"))
+        .unwrap_or_else(|| "tb-extensions".to_string());
+
+    let mut body = col()
+        .key("extension-popup-body")
+        .w(width)
+        .h(height)
+        .clip_rounded(ui::radius(t, ui::popover_radius(t)));
+    if !has_frame(s, view_id) {
+        body = body.child(waiting(t, "Extension popup"));
+    }
+    body = body.child(aux_surface_el(
+        EXTENSION_POPUP_SURFACE_KEY,
+        "Extension popup content",
+        view_id,
+        s,
+    ));
+
+    Some(
+        ui::popover(t, "extension-popup-panel", col().child(body))
+            .role("dialog")
+            .label(format!("{title} extension popup"))
+            .anchored(anchor, Side::Bottom, Align::End, 6.0)
+            .on_escape(crate::shell::on(|s: &mut State, _tx: &mut Tx| {
+                s.close_extension_popup();
+            }))
+            .transition(Transition::scale(0.98).combined(Transition::opacity()))
+            .transition_motion(t.motion.quick(), t.motion.quick()),
+    )
+}
+
+fn waiting(t: &ThemeTokens, name: &'static str) -> El {
+    col()
+        .w_full()
+        .h_full()
+        .center()
+        .role("status")
+        .label(format!("{name} loads"))
+        .child(ui::glyph(&PUZZLE, 24.0, t.text_muted))
+}
+
+pub(crate) fn sidebar_panel(s: &State, t: &ThemeTokens, scale: f32) -> Option<El> {
+    let sidebar = s.extensions.visible_sidebar()?;
+    let view_id = sidebar.view_id;
+    let extension_id = sidebar.extension_id.clone();
+    let name = s
+        .extensions
+        .extension_name(&extension_id)
+        .filter(|name| !name.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if extension_id.trim().is_empty() {
+                "Extension".to_string()
+            } else {
+                extension_id.clone()
+            }
+        });
+    let close_button = IconButton::new("extension-sidebar-close", "Close side panel", &X)
+        .small()
+        .color(t.text_secondary)
+        .build(t, |s, _| s.close_extension_sidebar());
+
+    let mut body = col()
+        .key("extension-sidebar-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .fill(t.page_bg)
+        .on_drawn_layout_tx(crate::shell::on1(
+            move |s: &mut State, rect: [f32; 4], _tx: &mut Tx| {
+                s.resize_extension_sidebar_panel(view_id, rect, scale);
+            },
+        ));
+    if !has_frame(s, view_id) {
+        body = body.child(waiting(t, "Extension side panel"));
+    }
+    body = body.child(aux_surface_el(
+        EXTENSION_SIDEBAR_SURFACE_KEY,
+        "Extension side panel content",
+        view_id,
+        s,
+    ));
+
+    let card = col()
+        .w_full()
+        .h_full()
+        .fill(t.page_card_bg)
+        .child(
+            row()
+                .key("extension-sidebar-header")
+                .w_full()
+                .h(sp(t, 40.0))
+                .pl(sp(t, 14.0))
+                .pr(sp(t, 6.0))
+                .gap(sp(t, 8.0))
+                .center_y()
+                .child(
+                    ui::plain(t, name.clone(), size::BODY, MEDIUM, t.text)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate()
+                        .a11y_hidden(),
+                )
+                .child(close_button),
+        )
+        .child(ui::rule(t))
+        .child(body);
+    // The same gap to the window's edge as the page card has.
+    let (left, right) = if sidebar_on_left(s) {
+        (GAP, 0.0)
+    } else {
+        (0.0, GAP)
+    };
+    Some(
+        row()
+            .key("extension-sidebar-panel")
+            .role("region")
+            .label(format!("Extension side panel: {name}"))
+            .w(SIDEBAR_PANEL_WIDTH)
+            .h_full()
+            .pt(if s.config.layout.frameless { GAP } else { 0.0 })
+            .pb(GAP)
+            .pl(left)
+            .pr(right)
+            .child(ui::rounded(t, card, t.radius_card).clip_rounded(ui::radius(t, t.radius_card))),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::Shell;
+
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+    use solene_core::{LoadState, ViewId};
+    use solene_engine::{
+        Engine, EngineCapabilities, EngineCommand, EngineError, EngineEvent, MouseEventType,
+        WakeCallback,
+    };
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    type CommandLog = Arc<Mutex<Vec<EngineCommand>>>;
+    type EventQueue = Arc<Mutex<VecDeque<EngineEvent>>>;
+
+    struct FakeEngine {
+        commands: CommandLog,
+        events: EventQueue,
+    }
+
+    impl Engine for FakeEngine {
+        fn capabilities(&self) -> EngineCapabilities {
+            EngineCapabilities {
+                cpu_frames: true,
+                dmabuf_frames: false,
+                popups: true,
+                crash_events: true,
+            }
+        }
+
+        fn send(&self, command: EngineCommand) -> Result<(), EngineError> {
+            self.commands.lock().unwrap().push(command);
+            Ok(())
+        }
+
+        fn poll_event(&self) -> Option<EngineEvent> {
+            self.events.lock().unwrap().pop_front()
+        }
+
+        fn set_wake_callback(&self, _callback: Option<WakeCallback>) {}
+
+        fn shutdown(&self) -> Result<(), EngineError> {
+            Ok(())
+        }
+    }
+
+    fn fake_state() -> (State, CommandLog) {
+        let commands: CommandLog = Arc::new(Mutex::new(Vec::new()));
+        let events: EventQueue = Arc::new(Mutex::new(VecDeque::new()));
+        let engine = FakeEngine {
+            commands: Arc::clone(&commands),
+            events,
+        };
+        (State::for_test(Box::new(engine)), commands)
+    }
+
+    fn take_commands(commands: &CommandLog) -> Vec<EngineCommand> {
+        std::mem::take(&mut *commands.lock().unwrap())
+    }
+
+    fn sample_json(popup: bool, sidebar: bool) -> String {
+        let popup_root = if popup {
+            r#"{"view_id":21,"owner_view_id":11,"extension_id":"sample@example","width":320,"height":220,"shown":true,"title":"Sample Extension","url":"moz-extension://sample/popup.html"}"#
+        } else {
+            "null"
+        };
+        let sidebars = if sidebar {
+            r#"[{"view_id":22,"owner_view_id":11,"extension_id":"sample@example","window_id":1,"tab_id":101,"visible":true,"presented":true,"follows_active_tab":true,"url":"moz-extension://sample/sidebar.html"}]"#
+        } else {
+            "[]"
+        };
+        let sidebar_root = if sidebar {
+            r#"{"view_id":22,"owner_view_id":11,"extension_id":"sample@example","window_id":1,"tab_id":101,"visible":true,"presented":true,"follows_active_tab":true,"url":"moz-extension://sample/sidebar.html"}"#
+        } else {
+            "null"
+        };
+        format!(
+            r#"{{
+                "allow_unsigned": false,
+                "active_view": 11,
+                "extensions": [{{
+                    "id": "sample@example",
+                    "name": "Sample Extension",
+                    "version": "1.0",
+                    "enabled": true,
+                    "loaded": true,
+                    "blocked": false,
+                    "pinned": true,
+                    "has_options": true,
+                    "private_allowed": false,
+                    "private_refused": false,
+                    "permissions": [],
+                    "action": {{"title": "Sample", "badge_text": "1", "enabled": true, "has_popup": true, "has_icon": true}}
+                }}],
+                "toolbar": [{{
+                    "extension_id": "sample@example",
+                    "name": "Sample Extension",
+                    "title": "Sample",
+                    "badge_text": "1",
+                    "enabled": true,
+                    "has_popup": true,
+                    "has_icon": true,
+                    "pinned": true
+                }}],
+                "shortcuts": [],
+                "sidebars": {sidebars},
+                "sidebar": {sidebar_root},
+                "popup": {popup_root}
+            }}"#
+        )
+    }
+
+    fn setup(popup: bool, sidebar: bool) -> (Runtime<Shell>, CommandLog) {
+        let (mut state, commands) = fake_state();
+        let tab = state.browser.active_tab_id().unwrap();
+        if let Some(tab) = state.browser.tab_mut(tab) {
+            tab.url = "https://example.com/".to_string();
+            tab.title = "Example Domain".to_string();
+            tab.navigation.load = LoadState::Loaded;
+        }
+        state.browser.set_view(tab, Some(ViewId::new(11)));
+        assert!(state.apply_extensions_state_json(&sample_json(popup, sidebar)));
+        state.extensions.started = false;
+        let _ = take_commands(&commands);
+        let mut rt = Runtime::new(
+            crate::shell::Shell::from(state),
+            crate::shell::view,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        rt.poll = Some(crate::shell::poll);
+        rt.on_key = Some(crate::shell::key);
+        (rt, commands)
+    }
+
+    fn click_at(rt: &mut Runtime<Shell>, x: f32, y: f32) {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+    }
+
+    #[test]
+    fn popup_renders_placeholder_and_forwards_pointer_and_keys() {
+        let (mut rt, commands) = setup(true, false);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        for key in [
+            "extension-popup-scrim",
+            "extension-popup-panel",
+            "extension-popup-surface",
+        ] {
+            assert!(rt.find(key).is_some(), "missing {key}");
+        }
+        assert!(
+            rt.find("extension-popup-header").is_none(),
+            "extension popup must render only extension content without a chrome header"
+        );
+        assert!(rt.find("extension-popup-close").is_none());
+        let tree = rt.accessibility_tree();
+        let panel = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.author_id() == Some("extension-popup-panel"))
+            .map(|(_, node)| node)
+            .expect("popup panel in a11y tree");
+        assert!(
+            panel
+                .label()
+                .is_some_and(|label| label.contains("Sample Extension"))
+        );
+        // The mock has no frame, so the fallback label is present.
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.label()
+                .is_some_and(|label| label.contains("Extension popup"))
+        }));
+        assert_eq!(rt.state.extensions.focused_aux_view, Some(ViewId::new(21)));
+
+        let _ = take_commands(&commands);
+        let (sx, sy) = rt.find("extension-popup-surface").expect("popup surface");
+        click_at(&mut rt, sx, sy);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::MouseInput { view_id, event, .. }
+                if *view_id == ViewId::new(21) && event.event_type == MouseEventType::Down
+        )));
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::MouseInput { view_id, event, .. }
+                if *view_id == ViewId::new(21) && event.event_type == MouseEventType::Up
+        )));
+        assert_eq!(
+            rt.state.focused_key.as_deref(),
+            Some(EXTENSION_POPUP_SURFACE_KEY)
+        );
+
+        let _ = take_commands(&commands);
+        rt.key(KeyEvent {
+            key: Key::Text("a".to_string()),
+            mods: Mods::NONE,
+        });
+        rt.frame(0.0);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::KeyInput { view_id, event, .. }
+                if *view_id == ViewId::new(21)
+                    && event.event_type == solene_engine::KeyEventType::Down
+                    && event.code_point == u32::from('a')
+        )));
+
+        // Clicking the scrim closes the popup through ExtensionClosePopup.
+        let _ = take_commands(&commands);
+        click_at(&mut rt, 40.0, 500.0);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::ExtensionClosePopup { view_id, .. } if *view_id == ViewId::new(11)
+        )));
+        assert!(!rt.state.extensions.popup_is_open());
+        assert!(rt.find("extension-popup-panel").is_none());
+    }
+
+    #[test]
+    fn popup_escape_and_scrim_close_popup_without_header() {
+        let (mut rt, commands) = setup(true, false);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert!(rt.find("extension-popup-header").is_none());
+        assert!(rt.find("extension-popup-close").is_none());
+        let (sx, sy) = rt.find("extension-popup-surface").expect("popup surface");
+        click_at(&mut rt, sx, sy);
+        let _ = take_commands(&commands);
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::NONE,
+        });
+        rt.frame(0.0);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::ExtensionClosePopup { view_id, .. } if *view_id == ViewId::new(11)
+        )));
+        assert!(!rt.state.extensions.popup_is_open());
+
+        // Reopen and close by clicking outside on the scrim.
+        assert!(
+            rt.state
+                .apply_extensions_state_json(&sample_json(true, false))
+        );
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let _ = take_commands(&commands);
+        click_at(&mut rt, 40.0, 500.0);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::ExtensionClosePopup { view_id, .. } if *view_id == ViewId::new(11)
+        )));
+        assert!(rt.find("extension-popup-panel").is_none());
+    }
+
+    #[test]
+    fn sidebar_renders_resizes_forwards_input_and_closes() {
+        let (mut rt, commands) = setup(false, true);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        for key in [
+            "extension-sidebar-panel",
+            "extension-sidebar-surface",
+            "extension-sidebar-close",
+        ] {
+            assert!(rt.find(key).is_some(), "missing {key}");
+        }
+        let tree = rt.accessibility_tree();
+        let panel = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.author_id() == Some("extension-sidebar-panel"))
+            .map(|(_, node)| node)
+            .expect("sidebar panel in a11y tree");
+        assert!(
+            panel
+                .label()
+                .is_some_and(|label| label.contains("Sample Extension"))
+        );
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.label()
+                .is_some_and(|label| label.contains("Extension side panel"))
+        }));
+
+        // The side panel is on the right (opposite the default left sidebar).
+        let (panel_x, _) = rt.find("extension-sidebar-panel").expect("panel rect");
+        let (page_x, _) = rt.find("page-card").expect("page rect");
+        assert!(
+            panel_x > page_x,
+            "side panel sits beside the page on the right"
+        );
+
+        let sent = take_commands(&commands);
+        let resized = sent.iter().any(|command| match command {
+            EngineCommand::Resize {
+                view_id, viewport, ..
+            } => {
+                *view_id == ViewId::new(22)
+                    && viewport.width >= 280
+                    && viewport.width <= 420
+                    && viewport.height > 0
+            }
+            _ => false,
+        });
+        assert!(
+            resized,
+            "sidebar viewport is resized to the panel rect: {sent:?}"
+        );
+
+        let _ = take_commands(&commands);
+        let (sx, sy) = rt
+            .find("extension-sidebar-surface")
+            .expect("sidebar surface");
+        click_at(&mut rt, sx, sy);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::MouseInput { view_id, event, .. }
+                if *view_id == ViewId::new(22) && event.event_type == MouseEventType::Down
+        )));
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::SetFocus { view_id, focused: true, .. }
+                if *view_id == ViewId::new(22)
+        )));
+        let _ = take_commands(&commands);
+        rt.key(KeyEvent {
+            key: Key::Text("b".to_string()),
+            mods: Mods::NONE,
+        });
+        rt.frame(0.0);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::KeyInput { view_id, event, .. }
+                if *view_id == ViewId::new(22)
+                    && event.event_type == solene_engine::KeyEventType::Down
+                    && event.code_point == u32::from('b')
+        )));
+
+        let _ = take_commands(&commands);
+        let (cx, cy) = rt.find("extension-sidebar-close").expect("close button");
+        click_at(&mut rt, cx, cy);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::ExtensionToggleSidebar { view_id, extension_id, .. }
+                if *view_id == ViewId::new(11) && extension_id == "sample@example"
+        )));
+        assert!(rt.state.extensions.visible_sidebar().is_none());
+        assert!(rt.find("extension-sidebar-panel").is_none());
+    }
+}

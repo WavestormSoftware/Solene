@@ -71,14 +71,14 @@ fn closing_or_crashing_a_view_drops_its_queued_dialogs() {
 use rune::{Env, Runtime};
 use solene_core::ClipboardReadId;
 
-fn dialog_runtime(state: State) -> Runtime<State> {
+fn dialog_runtime(state: State) -> Runtime<crate::shell::Shell> {
     let mut rt = Runtime::new(
-        state,
-        crate::view::view,
+        crate::shell::Shell::from(state),
+        crate::shell::view,
         (1280.0, 800.0),
         Env::new(true, 1.0),
     );
-    rt.poll = Some(crate::state::poll_state);
+    rt.poll = Some(crate::shell::poll);
     rt
 }
 
@@ -103,7 +103,7 @@ fn clipboard_read_prompt_is_modal_names_site_and_denies_safely() {
         take_commands(&commands).is_empty(),
         "no answer is sent until the user decides"
     );
-    assert!(rt.find("prompt-scrim").is_some());
+    assert!(rt.find("prompt-card-scrim").is_some());
     assert!(rt.find("prompt-card").is_some());
     assert!(rt.find("prompt-safe").is_some());
     assert!(rt.find("prompt-allow").is_some());
@@ -250,6 +250,18 @@ fn clipboard_read_prompt_closes_and_denies_when_page_navigates_away() {
     )));
 }
 
+fn blocked(state: &State) -> usize {
+    state
+        .browser
+        .active_tab_id()
+        .map_or(0, |tab| state.blocked_popups(tab).len())
+}
+
+fn forget_blocked(state: &mut State) {
+    let tab = state.browser.active_tab_id().unwrap();
+    state.forget_blocked_popups(tab);
+}
+
 #[test]
 fn popup_without_user_action_is_blocked_with_allow_for_site_notice() {
     let (mut state, commands, events) = state_with_active_view(ViewId::new(3), true);
@@ -276,36 +288,33 @@ fn popup_without_user_action_is_blocked_with_allow_for_site_notice() {
             ..
         }] if *popup_id == RequestId::new(20)
     ));
-    let notice = state.active_popup_notice().expect("popup notice");
-    assert_eq!(notice.site, "news.example");
-    assert_eq!(notice.safe_label, "Keep blocked");
-    assert_eq!(notice.allow_label, "Allow for this site");
-    assert!(notice.message.contains("news.example"));
+    assert_eq!(blocked(&state), 1);
 
     let mut rt = dialog_runtime(state);
     rt.frame(0.0);
-    assert!(rt.find("popup-blocked-notice").is_some());
-    assert!(rt.find("popup-allow-site").is_some());
-    assert!(rt.find("popup-dismiss").is_some());
+    assert!(rt.find("popup-mark").is_some());
+    rt.update(|s, tx| s.toggle_popover("popup-mark", tx));
+    rt.frame(1.0);
+    assert!(rt.find("popup-show-0").is_some());
+    assert!(rt.find("popup-always").is_some());
     let tree = rt.accessibility_tree();
-    let node = tree
-        .nodes
-        .iter()
-        .find(|(_, node)| node.author_id() == Some("popup-blocked-notice"))
-        .map(|(_, node)| node)
-        .expect("notice in accessibility tree");
-    assert!(
-        node.label()
-            .is_some_and(|label| label.contains("news.example"))
-    );
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.author_id() == Some("popup-mark") && node.label() == Some("Pop-up blocked")
+    }));
 
     // Allowing for the site records the site and opens the blocked popup URL.
     rt.update(|s, tx| {
         let tab = s.browser.active_tab_id().unwrap();
-        assert!(s.allow_blocked_popup(tab, tx));
+        s.close_popover(tx);
+        s.allow_popups_here(tab);
     });
     assert!(rt.state.popup_allowlist.contains("https://news.example"));
-    assert!(rt.state.active_popup_notice().is_none());
+    // It holds after a restart too.
+    let kept = rt.state.store.sites();
+    assert_eq!(
+        kept.get("https://news.example/x", &solene_store::sites::POPUPS),
+        Some(true)
+    );
     let sent = take_commands(&commands);
     assert!(sent.iter().any(|command| matches!(
         command,
@@ -313,7 +322,7 @@ fn popup_without_user_action_is_blocked_with_allow_for_site_notice() {
     )));
     assert_eq!(rt.state.browser.tabs.len(), 2);
     rt.frame(0.0);
-    assert!(rt.find("popup-blocked-notice").is_none());
+    assert!(rt.find("popup-mark").is_none());
 
     // A later popup from the allowed site is accepted without another gesture.
     let opener_tab = rt
@@ -371,7 +380,7 @@ fn popup_with_recent_user_action_is_accepted_and_notice_clears_on_navigation() {
             ..
         }] if *popup_id == RequestId::new(30)
     ));
-    assert!(state.active_popup_notice().is_none());
+    assert_eq!(blocked(&state), 0);
 
     // Blocked notices belong to their tab and close when the page navigates away.
     let (mut state, _commands, events) = state_with_active_view(ViewId::new(4), true);
@@ -386,7 +395,7 @@ fn popup_with_recent_user_action_is_accepted_and_notice_clears_on_navigation() {
         },
     );
     assert!(state.drain_engine());
-    assert!(state.active_popup_notice().is_some());
+    assert_eq!(blocked(&state), 1);
     queue(
         &events,
         EngineEvent::LoadStarted {
@@ -395,7 +404,7 @@ fn popup_with_recent_user_action_is_accepted_and_notice_clears_on_navigation() {
         },
     );
     assert!(state.drain_engine());
-    assert!(state.active_popup_notice().is_none());
+    assert_eq!(blocked(&state), 0);
 }
 
 #[test]
@@ -437,8 +446,8 @@ fn popup_gesture_is_single_use_and_cleared_by_navigation_and_tab_switch() {
         take_commands(&commands).as_slice(),
         [EngineCommand::AnswerPopup { accept: false, .. }]
     ));
-    assert!(state.active_popup_notice().is_some());
-    state.dismiss_blocked_popup(state.browser.active_tab_id().unwrap());
+    assert_eq!(blocked(&state), 1);
+    forget_blocked(&mut state);
 
     // Navigating the opener clears activation from the previous page.
     state.mark_user_action();
@@ -470,7 +479,7 @@ fn popup_gesture_is_single_use_and_cleared_by_navigation_and_tab_switch() {
         take_commands(&commands).as_slice(),
         [EngineCommand::AnswerPopup { accept: false, .. }]
     ));
-    state.dismiss_blocked_popup(state.browser.active_tab_id().unwrap());
+    forget_blocked(&mut state);
 
     // A background tab's old activation cannot open a popup after switching away.
     state.mark_user_action();
@@ -543,7 +552,7 @@ fn popup_allowlist_is_origin_scoped_and_private_isolation_is_kept() {
         if let Some(tab) = state.browser.active_tab_mut() {
             tab.url = url.to_string();
         }
-        state.dismiss_blocked_popup(state.browser.active_tab_id().unwrap());
+        forget_blocked(&mut state);
         queue(
             &events,
             EngineEvent::PopupRequested {

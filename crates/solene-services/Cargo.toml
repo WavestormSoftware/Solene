@@ -1,0 +1,13 @@
+[package]
+name = "solene-services"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Browser logic without UI, engine or network: address bar, sun, filter lists, tabs, desktop, reader, downloads, passwords."
+
+[dependencies]
+lopdf = { version = "0.48", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+solene-core = { path = "../solene-core" }
+toml = { version = "1", default-features = false, features = ["parse", "display", "serde", "std"] }

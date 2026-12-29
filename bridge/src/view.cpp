@@ -4,9 +4,9 @@
 
 namespace solene {
 
-BridgeView::BridgeView(BridgeEngine& engine, solene_view_id view_id, Web::DevicePixelSize viewport_size,
+BridgeView::BridgeView(BridgeEngine& engine, u64 view_id, Web::DevicePixelSize viewport_size,
     double device_pixel_ratio, WebView::IsPrivate is_private, Core::AnonymousBuffer theme,
-    bool suppressed, solene_view_id opener)
+    bool suppressed, u64 opener)
     : ViewImplementation(is_private)
     , m_engine(engine)
     , m_bridge_id(view_id)
@@ -29,9 +29,12 @@ BridgeView::~BridgeView()
 ErrorOr<void> BridgeView::initialize(Web::HTML::VisibilityState visibility_state, Optional<WebView::CanonicalTraversable&> traversable)
 {
     m_visible = (visibility_state == Web::HTML::VisibilityState::Visible);
+    // Without this, pushState() to the same URL would not tell the host about the new entry.
+    set_reports_session_history(true);
     TRY(initialize_tab(visibility_state, traversable));
     // GPU frames are enabled only after the host supplies matching Rune GPU
     // information; otherwise CPU frames are the safe default.
+    report_logins(m_engine.reports_logins());
     set_presents_from_cpu_memory(!m_engine.gpu_frames_enabled());
     return {};
 }
@@ -51,47 +54,50 @@ void BridgeView::install_callbacks()
     on_title_change = [this](Utf16String const& title) {
         if (m_waiting_for_initial_about_blank && !m_initial_load_started)
             return;
-        auto utf8 = title.to_well_formed_utf8().to_byte_string();
+        auto utf8 = title.to_well_formed_utf8();
         m_tracked.title = utf8;
         if (!should_emit())
             return;
-        m_engine.emit_title_changed(m_bridge_id, utf8.view());
+        m_engine.emit(events::TitleChanged { .view_id = m_bridge_id, .title = utf8 });
     };
 
     on_url_change = [this](URL::URL const& url) {
         if (m_waiting_for_initial_about_blank && url == URL::about_blank())
             return;
-        auto serialized = url.serialize().to_byte_string();
+        auto serialized = url.serialize();
         m_tracked.url = serialized;
         if (!should_emit())
             return;
-        m_engine.emit_url_changed(m_bridge_id, serialized.view());
+        m_engine.emit(events::UrlChanged { .view_id = m_bridge_id, .url = serialized });
     };
 
     on_top_level_navigation_commit = [this]() {
         if (!m_tracked.load_in_progress)
             return;
         m_suppress_bootstrap_frames = false;
+        report_theme_color({});
+        forget_pickers();
         m_tracked.progress = 0.5f;
         if (!should_emit())
             return;
-        m_engine.emit_load_progress(m_bridge_id, 0.5f);
+        m_engine.emit(events::LoadProgress { .view_id = m_bridge_id, .progress = 0.5f });
     };
 
     on_web_content_crashed = [this](WebContentCrashReason reason) {
-        StringView description = "web content process crashed"sv;
+        auto description = "web content process crashed"_string;
         switch (reason) {
         case WebContentCrashReason::ProcessCrash:
-            description = "web content process crashed"sv;
+            description = "web content process crashed"_string;
             break;
         case WebContentCrashReason::RejectedIPC:
-            description = "web content process was rejected for invalid IPC"sv;
+            description = "web content process was rejected for invalid IPC"_string;
             break;
         case WebContentCrashReason::ExceededMemoryLimit:
-            description = "web content process exceeded its memory limit"sv;
+            description = "web content process exceeded its memory limit"_string;
             break;
         }
         m_tracked.crashed = true;
+        m_failure_is_pending = false;
         m_tracked.load_in_progress = false;
         m_tracked.crash_reason = description;
         // Any dialog pending in this renderer can never be answered; drop it
@@ -105,9 +111,10 @@ void BridgeView::install_callbacks()
         m_last_cursor.clear();
         m_last_input_method_state.clear();
         m_has_input_method_state = false;
+        reset_page_features();
         if (!should_emit())
             return;
-        m_engine.emit_crashed(m_bridge_id, description);
+        m_engine.emit(events::Crashed { .view_id = m_bridge_id, .reason = description });
     };
 
     on_close = [this]() {
@@ -142,17 +149,14 @@ void BridgeView::install_callbacks()
     on_request_set_prompt_text = [this](Utf16String const& text) {
         request_set_prompt_text(text);
     };
-    on_request_before_unload = [](String const&, Function<void(bool)> on_complete) {
-        on_complete(true);
+    on_request_before_unload = [this](String const&, Function<void(bool)> on_complete) {
+        request_before_unload(move(on_complete));
     };
     on_request_authentication = [this](AuthenticationRequestId request_id, URL::URL const& url, NavigatesTopLevelTraversable navigates_top_level) {
         m_engine.handle_request_authentication(m_bridge_id, request_id, url, navigates_top_level);
     };
     on_cancel_authentication_request = [this](AuthenticationRequestId request_id) {
         m_engine.handle_cancel_authentication(m_bridge_id, request_id);
-    };
-    on_request_external_url_confirmation = [](URL::URL const&, URL::Origin const&, WebView::ExternalURLHandler const&, Function<void(bool)> on_complete) {
-        on_complete(false);
     };
     on_request_permission = [this](WebView::PermissionPromptRequest const& request, WebView::PermissionPromptCallback on_outcome) {
         m_engine.handle_request_permission(m_bridge_id, request, std::move(on_outcome));
@@ -164,7 +168,8 @@ void BridgeView::install_callbacks()
         m_engine.handle_request_file_picker(m_bridge_id, filters, allow_multiple);
     };
     on_find_in_page = [this](size_t current_match_index, Optional<size_t> const& total_match_count) {
-        m_engine.emit_find_in_page_result(m_bridge_id, current_match_index, total_match_count);
+        if (should_emit())
+            m_engine.emit_find_in_page_result(m_bridge_id, current_match_index, total_match_count);
     };
     // Every page clipboard read waits for an explicit host answer. Suppressed
     // popups and detached views are denied immediately.
@@ -180,6 +185,11 @@ void BridgeView::install_callbacks()
     };
 
     install_input_callbacks();
+    install_page_feature_callbacks();
+    install_picker_callbacks();
+    install_media_callbacks();
+    install_content_blocking_callbacks();
+    install_login_callbacks();
 }
 
 void BridgeView::detach_navigation_listener()
@@ -196,6 +206,11 @@ void BridgeView::detach_handlers()
     detach_navigation_listener();
     detach_input_callbacks();
     detach_basics();
+    detach_page_feature_callbacks();
+    detach_picker_callbacks();
+    detach_media_callbacks();
+    detach_content_blocking_callbacks();
+    detach_login_callbacks();
 
     on_ready_to_paint = nullptr;
     on_close = nullptr;
@@ -214,7 +229,6 @@ void BridgeView::detach_handlers()
     on_request_before_unload = nullptr;
     on_request_authentication = nullptr;
     on_cancel_authentication_request = nullptr;
-    on_request_external_url_confirmation = nullptr;
     on_request_permission = nullptr;
     on_cancel_permission_prompts = nullptr;
     on_request_file_picker = nullptr;
@@ -240,6 +254,7 @@ void BridgeView::navigate_to(URL::URL const& url)
 {
     if (m_waiting_for_initial_about_blank) {
         m_pending_initial_url = url;
+        m_pending_state.clear();
         return;
     }
     load_from_browser_ui(url);
@@ -252,14 +267,14 @@ void BridgeView::request_repaint_from_host()
     handle_resize();
 }
 
-void BridgeView::reload_from_host()
+void BridgeView::reload_from_host(WebView::BypassCache bypass_cache)
 {
     if (m_waiting_for_initial_about_blank) {
         // The requested initial navigation (if any) has not started yet; keep it pending until
         // about:blank finishes.
         return;
     }
-    reload();
+    reload(bypass_cache);
 }
 
 void BridgeView::stop_loading_from_host()
@@ -267,6 +282,7 @@ void BridgeView::stop_loading_from_host()
     if (m_waiting_for_initial_about_blank) {
         // Do not navigate to the pending URL once the initial about:blank load finishes.
         m_pending_initial_url.clear();
+        m_pending_state.clear();
         return;
     }
     stop_loading();
@@ -285,8 +301,9 @@ void BridgeView::handle_navigation_load_start(URL::URL const& url)
         m_waiting_for_initial_about_blank = false;
     }
 
-    auto serialized = url.serialize().to_byte_string();
+    auto serialized = url.serialize();
     m_initial_load_started = true;
+    m_failure_is_pending = false;
     m_tracked.load_started = true;
     m_tracked.load_in_progress = true;
     m_tracked.loaded = false;
@@ -294,14 +311,14 @@ void BridgeView::handle_navigation_load_start(URL::URL const& url)
     m_tracked.crashed = false;
     m_tracked.progress = 0.0f;
     m_tracked.started_url = serialized;
-    m_tracked.final_url = ByteString {};
-    m_tracked.failure_message = ByteString {};
-    m_tracked.crash_reason = ByteString {};
+    m_tracked.final_url = String {};
+    m_tracked.failure_message = String {};
+    m_tracked.crash_reason = String {};
     m_tracked.url = serialized;
 
     if (should_emit()) {
-        m_engine.emit_load_started(m_bridge_id, serialized.view());
-        m_engine.emit_load_progress(m_bridge_id, 0.0f);
+        m_engine.emit(events::LoadStarted { .view_id = m_bridge_id, .url = serialized });
+        m_engine.emit(events::LoadProgress { .view_id = m_bridge_id, .progress = 0.0f });
     }
     check_history_state();
 }
@@ -310,6 +327,8 @@ void BridgeView::handle_navigation_load_finish(URL::URL const& url)
 {
     if (m_waiting_for_initial_about_blank && url == URL::about_blank()) {
         m_waiting_for_initial_about_blank = false;
+        if (restore_pending_state())
+            return;
         if (m_pending_initial_url.has_value()) {
             auto target = m_pending_initial_url.release_value();
             m_pending_initial_url.clear();
@@ -321,7 +340,7 @@ void BridgeView::handle_navigation_load_finish(URL::URL const& url)
             }
         }
 
-        auto serialized = url.serialize().to_byte_string();
+        auto serialized = url.serialize();
         m_initial_load_started = true;
         m_suppress_bootstrap_frames = false;
         m_tracked.load_started = true;
@@ -333,14 +352,14 @@ void BridgeView::handle_navigation_load_finish(URL::URL const& url)
         m_tracked.started_url = serialized;
         m_tracked.final_url = serialized;
         m_tracked.url = serialized;
-        m_tracked.failure_message = ByteString {};
-        m_tracked.crash_reason = ByteString {};
+        m_tracked.failure_message = String {};
+        m_tracked.crash_reason = String {};
 
         if (should_emit()) {
-            m_engine.emit_load_started(m_bridge_id, serialized.view());
-            m_engine.emit_load_progress(m_bridge_id, 0.0f);
-            m_engine.emit_load_progress(m_bridge_id, 1.0f);
-            m_engine.emit_load_finished(m_bridge_id, serialized.view());
+            m_engine.emit(events::LoadStarted { .view_id = m_bridge_id, .url = serialized });
+            m_engine.emit(events::LoadProgress { .view_id = m_bridge_id, .progress = 0.0f });
+            m_engine.emit(events::LoadProgress { .view_id = m_bridge_id, .progress = 1.0f });
+            m_engine.emit(events::LoadFinished { .view_id = m_bridge_id, .url = serialized });
         }
         check_history_state();
         return;
@@ -349,7 +368,7 @@ void BridgeView::handle_navigation_load_finish(URL::URL const& url)
     if (m_waiting_for_initial_about_blank)
         m_waiting_for_initial_about_blank = false;
 
-    auto serialized = url.serialize().to_byte_string();
+    auto serialized = url.serialize();
     m_initial_load_started = true;
     m_suppress_bootstrap_frames = false;
     m_tracked.load_in_progress = false;
@@ -359,23 +378,22 @@ void BridgeView::handle_navigation_load_finish(URL::URL const& url)
 
     bool is_error_page = has_traversable() && traversable().active_document().creation_url() == URL::about_error();
     if (is_error_page) {
-        auto message = title().to_well_formed_utf8().to_byte_string();
+        auto message = title().to_well_formed_utf8();
         if (message.is_empty())
-            message = ByteString { "page failed to load"sv };
+            message = "page failed to load"_string;
         m_tracked.loaded = false;
         m_tracked.load_failed = true;
         m_tracked.failure_message = message;
-        if (should_emit()) {
-            m_engine.emit_load_progress(m_bridge_id, 1.0f);
-            m_engine.emit_load_failed(m_bridge_id, serialized.view(), message.view());
-        }
+        if (should_emit())
+            m_engine.emit(events::LoadProgress { .view_id = m_bridge_id, .progress = 1.0f });
+        report_load_failure();
     } else {
         m_tracked.loaded = true;
         m_tracked.load_failed = false;
-        m_tracked.failure_message = ByteString {};
+        m_tracked.failure_message = String {};
         if (should_emit()) {
-            m_engine.emit_load_progress(m_bridge_id, 1.0f);
-            m_engine.emit_load_finished(m_bridge_id, serialized.view());
+            m_engine.emit(events::LoadProgress { .view_id = m_bridge_id, .progress = 1.0f });
+            m_engine.emit(events::LoadFinished { .view_id = m_bridge_id, .url = serialized });
         }
     }
     check_history_state();
@@ -383,24 +401,37 @@ void BridgeView::handle_navigation_load_finish(URL::URL const& url)
 
 void BridgeView::check_history_state()
 {
-    if (!has_traversable())
+    if (!has_traversable() || !should_emit())
         return;
-
-    bool can_back = can_navigate_back();
-    bool can_forward = can_navigate_forward();
-    m_tracked.history_valid = true;
-    m_tracked.can_go_back = can_back;
-    m_tracked.can_go_forward = can_forward;
-    if (!should_emit())
+    HistoryState state {
+        .position = traversable().effective_current_session_history_step_index(),
+        .length = traversable().session_history().used_step_count(),
+    };
+    if (m_reported_history == state)
         return;
+    m_reported_history = state;
+    m_engine.emit(events::HistoryChanged {
+        .view_id = m_bridge_id,
+        .can_go_back = state.position > 0,
+        .can_go_forward = state.position + 1 < state.length,
+        .position = static_cast<u32>(state.position),
+        .length = static_cast<u32>(state.length),
+    });
+}
 
-    if (m_history_initialized && can_back == m_can_go_back && can_forward == m_can_go_forward)
-        return;
+void BridgeView::did_change_session_history(WebView::SessionHistorySnapshot const&, URL::URL const&)
+{
+    check_history_state();
+}
 
-    m_history_initialized = true;
-    m_can_go_back = can_back;
-    m_can_go_forward = can_forward;
-    m_engine.emit_history_changed(m_bridge_id, can_back, can_forward);
+// Leaves the view where it is when `delta` points past either end of the history.
+void BridgeView::traverse(i32 delta)
+{
+    auto position = static_cast<i64>(traversable().effective_current_session_history_step_index());
+    auto length = static_cast<i64>(traversable().session_history().used_step_count());
+    auto target = position + delta;
+    if (delta != 0 && target >= 0 && target < length)
+        traverse_the_history_by_delta(delta);
 }
 
 void BridgeView::did_change_state()
@@ -410,7 +441,7 @@ void BridgeView::did_change_state()
 
 Optional<BridgeView::ScreenRects> BridgeView::screen_rects() const
 {
-    // The C ABI carries no monitor geometry; expose the view's device viewport
+    // The protocol carries no monitor geometry; expose the view's device viewport
     // instead of a hardcoded desktop size so pages see the actual surface size.
     auto width = m_viewport_size.width().value();
     auto height = m_viewport_size.height().value();
@@ -439,33 +470,33 @@ void BridgeView::activate_after_popup_accept()
         return;
     m_suppressed = false;
 
-    ByteString current_url = m_tracked.url;
+    String current_url = m_tracked.url;
     if (current_url.is_empty() && has_traversable())
-        current_url = url().serialize().to_byte_string();
+        current_url = url().serialize();
 
     if (m_tracked.load_started) {
         auto started_url = m_tracked.started_url.is_empty() ? current_url : m_tracked.started_url;
         if (!started_url.is_empty())
-            m_engine.emit_load_started(m_bridge_id, started_url.view());
-        m_engine.emit_load_progress(m_bridge_id, m_tracked.progress);
+            m_engine.emit(events::LoadStarted { .view_id = m_bridge_id, .url = started_url });
+        m_engine.emit(events::LoadProgress { .view_id = m_bridge_id, .progress = m_tracked.progress });
     }
 
     if (!current_url.is_empty())
-        m_engine.emit_url_changed(m_bridge_id, current_url.view());
+        m_engine.emit(events::UrlChanged { .view_id = m_bridge_id, .url = current_url });
     if (!m_tracked.title.is_empty())
-        m_engine.emit_title_changed(m_bridge_id, m_tracked.title.view());
+        m_engine.emit(events::TitleChanged { .view_id = m_bridge_id, .title = m_tracked.title });
 
     if (m_tracked.crashed) {
-        m_engine.emit_crashed(m_bridge_id, m_tracked.crash_reason.view());
-    } else if (m_tracked.load_failed) {
+        m_engine.emit(events::Crashed { .view_id = m_bridge_id, .reason = m_tracked.crash_reason });
+    } else if (m_tracked.load_failed && !m_failure_is_pending) {
         auto final_url = m_tracked.final_url.is_empty() ? current_url : m_tracked.final_url;
-        m_engine.emit_load_failed(m_bridge_id, final_url.view(), m_tracked.failure_message.view());
+        m_engine.emit(events::LoadFailed { .view_id = m_bridge_id, .url = final_url, .message = m_tracked.failure_message });
     } else if (m_tracked.loaded) {
         auto final_url = m_tracked.final_url.is_empty() ? current_url : m_tracked.final_url;
-        m_engine.emit_load_finished(m_bridge_id, final_url.view());
+        m_engine.emit(events::LoadFinished { .view_id = m_bridge_id, .url = final_url });
     }
 
-    m_history_initialized = false;
+    m_reported_history.clear();
     check_history_state();
     emit_current_frame();
 
@@ -474,18 +505,25 @@ void BridgeView::activate_after_popup_accept()
     if (m_has_input_method_state && m_last_input_method_state.has_value())
         m_engine.emit_input_method_state(m_bridge_id, *m_last_input_method_state, m_device_pixel_ratio);
 
+    replay_page_features();
+
     auto queued_dialogs = std::move(m_suppressed_dialogs);
     m_suppressed_dialogs.clear();
     for (auto const& dialog : queued_dialogs) {
-        m_engine.track_dialog(dialog.dialog_id, m_bridge_id, dialog.type);
-        m_engine.emit_dialog_requested(dialog.dialog_id, m_bridge_id, dialog.type, dialog.message.view(),
-            dialog.default_text.view());
+        m_engine.track_dialog(dialog.dialog_id, m_bridge_id, dialog.kind);
+        m_engine.emit(events::DialogRequested {
+            .dialog_id = dialog.dialog_id,
+            .view_id = m_bridge_id,
+            .kind = dialog.kind,
+            .message = dialog.message,
+            .default_text = dialog.default_text,
+        });
     }
 
     if (m_suppressed_clipboard_text.has_value()) {
         auto text = m_suppressed_clipboard_text.release_value();
         m_engine.set_clipboard_text(text);
-        m_engine.emit_clipboard_changed(m_bridge_id, StringView { text.data(), text.size() });
+        m_engine.emit(events::ClipboardChanged { .view_id = m_bridge_id, .text = move(text) });
     }
 }
 

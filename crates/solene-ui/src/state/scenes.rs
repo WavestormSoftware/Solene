@@ -2,60 +2,56 @@
 
 use super::*;
 
-pub(crate) type SceneEntry = (&'static str, fn(&mut State));
+pub(crate) type SceneEntry = (&'static str, fn(&mut crate::shell::Shell));
 
-pub(crate) static SCENES: &[SceneEntry] = &[
-    ("wavestorm", scene_wavestorm),
-    ("horizontal-tabs", scene_horizontal_tabs),
-    ("layout-wide", scene_layout_wide),
-    ("palette", scene_palette),
-    ("settings", scene_settings),
-    ("theme-error", scene_theme_error),
-    ("sidebar-collapsed", scene_sidebar_collapsed),
-    ("sidebar-right", scene_sidebar_right),
-    ("sidebar-narrow", scene_sidebar_narrow),
-    ("sidebar-wide", scene_sidebar_wide),
-    ("tabs-one", scene_tabs_one),
-    ("tabs-many", scene_tabs_many),
-    ("tabs-pinned", scene_tabs_pinned),
-    ("address-focused", scene_address_focused),
-    ("address-suggestions", scene_address_suggestions),
-    ("frameless", scene_frameless_hidden),
-    ("frameless-revealed", scene_frameless_revealed),
-    ("page-loaded", scene_tabs_one),
-    ("page-github", scene_page_loaded_github),
-    ("page-loading", scene_page_loading),
-    ("page-error", scene_page_error),
-    ("page-crashed", scene_page_crashed),
-    ("no-page-card", scene_no_page_card),
-    ("config-error", scene_config_error),
-    ("dense", scene_dense),
-    ("menu-main", scene_menu_main),
-    ("menu-profile", scene_menu_profile),
-    ("menu-extensions", scene_menu_extensions),
-    ("site-menu", scene_site_menu),
-    ("extensions", scene_extensions),
-    ("extensions-manager", scene_extensions_manager),
-    ("extensions-install-prompt", scene_extensions_install_prompt),
-    (
-        "extensions-permission-prompt",
-        scene_extensions_permission_prompt,
-    ),
-    ("extensions-toolbar-popup", scene_extensions_toolbar_popup),
-    ("extensions-sidebar", scene_extensions_sidebar),
-    ("history", scene_history_page),
-    ("bookmarks", scene_bookmarks_page),
-    ("bookmarks-import", scene_bookmarks_import),
-    ("downloads", scene_downloads_page),
-    ("find", scene_find_bar),
-    ("context-menu", scene_context_menu),
-    ("popup-blocked", scene_popup_blocked),
-    ("prompt-permission", scene_prompt_permission),
-    ("prompt-auth", scene_prompt_auth),
-    ("prompt-file-picker", scene_prompt_file_picker),
-    ("prompt-download-path", scene_prompt_download_path),
-    ("diagnostics-gpu", scene_diagnostics_gpu),
-    ("diagnostics-cpu", scene_diagnostics_cpu),
+/// All scenes, those of the parts included.
+pub(crate) fn scenes() -> &'static [SceneEntry] {
+    static ALL: std::sync::OnceLock<Vec<SceneEntry>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| {
+        let own = SCENES.iter().copied();
+        let parts: Vec<_> = crate::parts::scenes().copied().collect();
+        // A part replaces an older scene of the same name.
+        own.filter(|(name, _)| parts.iter().all(|(other, _)| other != name))
+            .chain(parts.iter().copied())
+            .collect()
+    })
+}
+
+static SCENES: &[SceneEntry] = &[
+    ("wavestorm", |s| scene_wavestorm(s)),
+    ("horizontal-tabs", |s| scene_horizontal_tabs(s)),
+    ("layout-wide", |s| scene_layout_wide(s)),
+    ("settings", |s| scene_settings(s)),
+    ("sidebar-collapsed", |s| scene_sidebar_collapsed(s)),
+    ("sidebar-right", |s| scene_sidebar_right(s)),
+    ("sidebar-narrow", |s| scene_sidebar_narrow(s)),
+    ("sidebar-wide", |s| scene_sidebar_wide(s)),
+    ("tabs-one", |s| scene_tabs_one(s)),
+    ("tabs-many", |s| scene_tabs_many(s)),
+    ("tabs-pinned", |s| scene_tabs_pinned(s)),
+    ("frameless", |s| scene_frameless_hidden(s)),
+    ("frameless-revealed", |s| scene_frameless_revealed(s)),
+    ("no-page-card", |s| scene_no_page_card(s)),
+    ("dense", |s| scene_dense(s)),
+    ("extensions", |s| scene_extensions(s)),
+    ("extensions-manager", |s| scene_extensions_manager(s)),
+    ("extensions-install-prompt", |s| {
+        scene_extensions_install_prompt(s)
+    }),
+    ("extensions-permission-prompt", |s| {
+        scene_extensions_permission_prompt(s)
+    }),
+    ("extensions-toolbar-popup", |s| {
+        scene_extensions_toolbar_popup(s)
+    }),
+    ("extensions-sidebar", |s| scene_extensions_sidebar(s)),
+    ("popup-blocked", |s| scene_popup_blocked(s)),
+    ("prompt-permission", |s| scene_prompt_permission(s)),
+    ("prompt-auth", |s| scene_prompt_auth(s)),
+    ("prompt-file-picker", |s| scene_prompt_file_picker(s)),
+    ("prompt-download-path", |s| scene_prompt_download_path(s)),
+    ("diagnostics-gpu", |s| scene_diagnostics_gpu(s)),
+    ("diagnostics-cpu", |s| scene_diagnostics_cpu(s)),
 ];
 
 pub(crate) fn reset_browser(state: &mut State) {
@@ -105,7 +101,6 @@ pub(crate) fn scene_single_page(state: &mut State, title: &str, url: &str, load:
     let id = push_tab(state, title, url, false, load, true, false);
     state.browser.select_tab(id);
     state.menu = None;
-    state.hovered_tab = None;
     state.suggestions_open = false;
     state.address_focused = false;
     state.pending_focus = None;
@@ -188,7 +183,6 @@ pub(crate) fn scene_tabs_many(state: &mut State) {
     }
     state.browser.active_tab = active;
     state.menu = None;
-    state.hovered_tab = None;
     state.suggestions_open = false;
     state.address_focused = false;
     state.sync_address_text_now();
@@ -234,45 +228,9 @@ pub(crate) fn scene_tabs_pinned(state: &mut State) {
     );
     state.browser.active_tab = Some(wiki);
     state.menu = None;
-    state.hovered_tab = None;
     state.suggestions_open = false;
     state.address_focused = false;
     state.sync_address_text_now();
-}
-
-pub(crate) fn scene_address_focused(state: &mut State) {
-    scene_single_page(
-        state,
-        "Web browser — Wikipedia",
-        "https://en.wikipedia.org/wiki/Web_browser",
-        LoadState::Loaded,
-    );
-    state.address_focused = true;
-    state.suggestions_open = false;
-    state.address_edit.text = "https://en.wikipedia.org/wiki/Web_browser".to_string();
-    let len = state.address_edit.text.len();
-    state.address_edit.set_selection(0, len);
-    state.pending_focus = Some("address-input".to_string());
-    state.focused_key = None;
-    let sig = state.current_address_sig();
-    state.last_address_sig = Some(sig);
-}
-
-pub(crate) fn scene_address_suggestions(state: &mut State) {
-    scene_single_page(
-        state,
-        "Web browser — Wikipedia",
-        "https://en.wikipedia.org/wiki/Web_browser",
-        LoadState::Loaded,
-    );
-    state.address_focused = true;
-    state.suggestions_open = true;
-    state.selected_suggestion = 0;
-    state.address_edit.text = "wiki".to_string();
-    let len = state.address_edit.text.len();
-    state.address_edit.set_caret(len);
-    state.pending_focus = Some("address-input".to_string());
-    state.focused_key = None;
 }
 
 pub(crate) fn scene_frameless_hidden(state: &mut State) {
@@ -287,82 +245,12 @@ pub(crate) fn scene_frameless_revealed(state: &mut State) {
     state.frameless_hide_at = None;
 }
 
-pub(crate) fn scene_page_loading(state: &mut State) {
-    scene_single_page(
-        state,
-        "en.wikipedia.org",
-        "https://en.wikipedia.org/wiki/Web_browser",
-        LoadState::Loading {
-            progress: Some(0.55),
-        },
-    );
-}
-
-pub(crate) fn scene_page_error(state: &mut State) {
-    scene_single_page(
-        state,
-        "unreachable.example",
-        "https://unreachable.example/",
-        LoadState::Failed {
-            message: "ERR_NAME_NOT_RESOLVED — the host could not be reached.".to_string(),
-        },
-    );
-}
-
-pub(crate) fn scene_page_crashed(state: &mut State) {
-    scene_single_page(
-        state,
-        "Example Domain",
-        "https://example.com/",
-        LoadState::Crashed {
-            message: "The renderer process stopped unexpectedly.".to_string(),
-        },
-    );
-}
-
-pub(crate) fn scene_page_loaded_github(state: &mut State) {
-    scene_single_page(
-        state,
-        "anomalyco/solene — GitHub",
-        "https://github.com/anomalyco/solene",
-        LoadState::Loaded,
-    );
-}
-
 pub(crate) fn scene_no_page_card(state: &mut State) {
     state.config.layout.page_card = false;
 }
 
-pub(crate) fn scene_config_error(state: &mut State) {
-    state.config_error = Some(ConfigError::new(
-        Some(4),
-        "sidebar_width must be between 160 and 360",
-    ));
-}
-
 pub(crate) fn scene_dense(state: &mut State) {
     state.config.appearance.density = solene_core::Density::Compact;
-}
-
-pub(crate) fn scene_menu_main(state: &mut State) {
-    scene_tabs_one(state);
-    state.menu = Some(MenuKind::Main);
-}
-
-pub(crate) fn scene_menu_profile(state: &mut State) {
-    scene_tabs_one(state);
-    state.menu = Some(MenuKind::Profile);
-}
-
-pub(crate) fn scene_menu_extensions(state: &mut State) {
-    scene_tabs_one(state);
-    apply_sample_extensions_state(state, false, false);
-    state.menu = Some(MenuKind::Extensions);
-}
-
-pub(crate) fn scene_site_menu(state: &mut State) {
-    scene_tabs_one(state);
-    state.menu = Some(MenuKind::SiteControls);
 }
 
 fn sample_extensions_state_json(popup: bool, sidebar: bool) -> String {
@@ -436,7 +324,7 @@ fn sample_extensions_state_json(popup: bool, sidebar: bool) -> String {
     )
 }
 
-fn apply_sample_extensions_state(state: &mut State, popup: bool, sidebar: bool) {
+pub(crate) fn apply_sample_extensions_state(state: &mut State, popup: bool, sidebar: bool) {
     let json = sample_extensions_state_json(popup, sidebar);
     let _ = state.apply_extensions_state_json(&json);
     // Headless snapshot scenes freeze the sample state so the mock engine's
@@ -531,20 +419,8 @@ pub(crate) fn scene_layout_wide(state: &mut State) {
     state.config.appearance.theme = "wavestorm".to_string();
 }
 
-pub(crate) fn scene_palette(state: &mut State) {
-    scene_tabs_one(state);
-    let _ = state.palette_open();
-}
-
 pub(crate) fn scene_settings(state: &mut State) {
     scene_single_page(state, "Settings", "solene://settings", LoadState::Loaded);
-}
-
-pub(crate) fn scene_theme_error(state: &mut State) {
-    scene_tabs_one(state);
-    // Missing custom theme: no temp files are written for snapshot scenes.
-    state.config.appearance.theme = "aurora".to_string();
-    let _ = state.refresh_theme();
 }
 
 fn scene_set_view(state: &mut State, view_id: ViewId) -> solene_core::TabId {
@@ -555,166 +431,6 @@ fn scene_set_view(state: &mut State, view_id: ViewId) -> solene_core::TabId {
     state.browser.set_view(tab_id, Some(view_id));
     state.sync_view_state();
     tab_id
-}
-
-pub(crate) fn scene_history_page(state: &mut State) {
-    scene_single_page(state, "History", "solene://history", LoadState::Loaded);
-    state.session.history_page_open = true;
-    state.session.history_loaded = true;
-    state.session.history_pending = None;
-    state.session.history_query.clear();
-    state.session.history_query_edit.text.clear();
-    state.session.history_entries = vec![
-        solene_engine::HistoryEntry {
-            url: "https://en.wikipedia.org/wiki/Web_browser".to_string(),
-            title: "Web browser — Wikipedia".to_string(),
-            visit_count: 12,
-            last_visited_unix: 1_767_225_600,
-        },
-        solene_engine::HistoryEntry {
-            url: "https://example.com/".to_string(),
-            title: "Example Domain".to_string(),
-            visit_count: 3,
-            last_visited_unix: 1_767_216_000,
-        },
-        solene_engine::HistoryEntry {
-            url: "https://rust-lang.org/".to_string(),
-            title: "Rust Programming Language".to_string(),
-            visit_count: 1,
-            last_visited_unix: 1_767_130_000,
-        },
-    ];
-}
-
-pub(crate) fn scene_bookmarks_page(state: &mut State) {
-    scene_single_page(state, "Bookmarks", "solene://bookmarks", LoadState::Loaded);
-    let _ = state.bookmarks.add(
-        "https://en.wikipedia.org/wiki/Web_browser",
-        "Web browser — Wikipedia",
-    );
-    let _ = state.bookmarks.add(
-        "https://github.com/anomalyco/solene",
-        "anomalyco/solene — GitHub",
-    );
-    let _ = state
-        .bookmarks
-        .add("https://docs.rs/rune", "rune — docs.rs");
-    state.session.bookmarks_page_open = true;
-}
-
-pub(crate) fn scene_bookmarks_import(state: &mut State) {
-    scene_bookmarks_page(state);
-    state.session.bookmarks_import_open = true;
-    state.session.bookmarks_import_edit.text = "/home/user/bookmarks.html".to_string();
-    let len = state.session.bookmarks_import_edit.text.len();
-    state.session.bookmarks_import_edit.set_selection(0, len);
-    state.pending_focus = Some("bookmarks-import-path".to_string());
-}
-
-pub(crate) fn scene_downloads_page(state: &mut State) {
-    scene_single_page(state, "Downloads", "solene://downloads", LoadState::Loaded);
-    state.downloads.open = true;
-    let entries = [
-        solene_engine::DownloadEntry {
-            id: 1,
-            url: "https://example.com/report.pdf".to_string(),
-            destination: "/home/user/Downloads/report.pdf".to_string(),
-            status: solene_engine::DownloadStatus::InProgress,
-            is_private: false,
-            downloaded_size: 1_572_864,
-            total_size: Some(4_294_967),
-            can_resume: false,
-            can_retry: false,
-            waiting_to_retry: false,
-            error: None,
-        },
-        solene_engine::DownloadEntry {
-            id: 2,
-            url: "https://example.com/archive.tar.gz".to_string(),
-            destination: "/home/user/Downloads/archive.tar.gz".to_string(),
-            status: solene_engine::DownloadStatus::Paused,
-            is_private: false,
-            downloaded_size: 812_000,
-            total_size: Some(2_000_000),
-            can_resume: true,
-            can_retry: false,
-            waiting_to_retry: false,
-            error: None,
-        },
-        solene_engine::DownloadEntry {
-            id: 3,
-            url: "https://example.com/notes.txt".to_string(),
-            destination: "/home/user/Downloads/notes.txt".to_string(),
-            status: solene_engine::DownloadStatus::Completed,
-            is_private: false,
-            downloaded_size: 4_096,
-            total_size: Some(4_096),
-            can_resume: false,
-            can_retry: false,
-            waiting_to_retry: false,
-            error: None,
-        },
-        solene_engine::DownloadEntry {
-            id: 4,
-            url: "https://example.com/failed.zip".to_string(),
-            destination: "/home/user/Downloads/failed.zip".to_string(),
-            status: solene_engine::DownloadStatus::Failed,
-            is_private: false,
-            downloaded_size: 0,
-            total_size: None,
-            can_resume: false,
-            can_retry: true,
-            waiting_to_retry: false,
-            error: Some("Network error".to_string()),
-        },
-    ];
-    for entry in entries {
-        state.downloads.entries.insert(entry.id, entry);
-    }
-}
-
-pub(crate) fn scene_find_bar(state: &mut State) {
-    scene_single_page(
-        state,
-        "Web browser — Wikipedia",
-        "https://en.wikipedia.org/wiki/Web_browser",
-        LoadState::Loaded,
-    );
-    let _ = scene_set_view(state, solene_core::ViewId::new(11));
-    state.find_zoom.find_open = true;
-    state.find_zoom.find_query = "browser".to_string();
-    state.find_zoom.find_edit = TextEdit::new("browser");
-    state.find_zoom.find_current = 0;
-    state.find_zoom.find_total = Some(3);
-    state
-        .find_zoom
-        .zoom_by_view
-        .insert(solene_core::ViewId::new(11), 1.1);
-}
-
-pub(crate) fn scene_context_menu(state: &mut State) {
-    scene_single_page(
-        state,
-        "Web browser — Wikipedia",
-        "https://en.wikipedia.org/wiki/Web_browser",
-        LoadState::Loaded,
-    );
-    let view_id = solene_core::ViewId::new(12);
-    let _ = scene_set_view(state, view_id);
-    state.find_zoom.context_menu = Some(solene_engine::ContextMenuRequested {
-        view_id,
-        kind: solene_engine::ContextMenuKind::Link,
-        x: 420,
-        y: 260,
-        is_editable: false,
-        link_url: Some("https://en.wikipedia.org/wiki/Web_browser".to_string()),
-        page_url: Some("https://en.wikipedia.org/wiki/Web_browser".to_string()),
-        selected_text: None,
-        image_can_be_copied: false,
-        image_mime_type: None,
-        has_media: false,
-        extension_menus_json: None,
-    });
 }
 
 pub(crate) fn scene_popup_blocked(state: &mut State) {
@@ -796,7 +512,7 @@ pub(crate) fn scene_prompt_download_path(state: &mut State) {
         "https://example.com/report.pdf",
         LoadState::Loaded,
     );
-    state.on_download_path_requested(
+    state.show_download_path_prompt(
         solene_core::DownloadPathId::new(1),
         "/home/user/Downloads/report.pdf".to_string(),
     );

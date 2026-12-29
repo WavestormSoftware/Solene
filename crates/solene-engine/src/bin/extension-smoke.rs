@@ -171,6 +171,7 @@ fn create_view(engine: &RealEngine) -> Result<solene_core::ViewId, String> {
                 viewport: solene_engine::ViewportSize::new(1000, 700, 1.0),
                 private: false,
                 opener: None,
+                state: None,
             },
         })
         .map_err(|e| format!("create view failed: {e}"))?;

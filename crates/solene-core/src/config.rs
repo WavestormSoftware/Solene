@@ -1,3 +1,4 @@
+use crate::settings::{Extra, SETTINGS, Value, is_typed};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -143,7 +144,7 @@ impl Default for ToolbarConfig {
             ],
             right: vec![
                 "extensions".to_string(),
-                "profile".to_string(),
+                "downloads".to_string(),
                 "menu".to_string(),
             ],
             address_bar: AddressBarLayout::Centered,
@@ -190,29 +191,15 @@ impl Default for SearchConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Config {
     pub layout: LayoutConfig,
     pub toolbar: ToolbarConfig,
     pub appearance: AppearanceConfig,
     pub search: SearchConfig,
     pub keys: BTreeMap<String, String>,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        let mut keys = BTreeMap::new();
-        keys.insert("ctrl+t".to_string(), "tab.new".to_string());
-        keys.insert("ctrl+l".to_string(), "address.focus".to_string());
-        keys.insert("ctrl+s".to_string(), "sidebar.toggle".to_string());
-        Self {
-            layout: LayoutConfig::default(),
-            toolbar: ToolbarConfig::default(),
-            appearance: AppearanceConfig::default(),
-            search: SearchConfig::default(),
-            keys,
-        }
-    }
+    /// Settings from `crate::settings` that differ from their default.
+    pub extra: Extra,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -644,6 +631,8 @@ pub const THEME_COLOR_FIELDS: &[&str] = &[
     "page_bg",
     "page_card_bg",
     "page_card_border",
+    "raised",
+    "scrim",
     "text",
     "text_secondary",
     "text_muted",
@@ -681,6 +670,9 @@ pub struct ThemeFileConfig {
     pub uppercase_mono: Option<bool>,
     pub grid_lines: Option<bool>,
     pub spacing: Option<f32>,
+    /// How see-through the window shell is, 0 (solid) to 100. Wins over the
+    /// setting.
+    pub transparency: Option<f32>,
     /// `[colors]` values are validated `#rrggbb` / `#rrggbbaa` strings.
     pub colors: BTreeMap<String, String>,
     /// `[radii]` corner radii in logical pixels.
@@ -698,6 +690,7 @@ struct RawThemeFile {
     uppercase_mono: Option<bool>,
     grid_lines: Option<bool>,
     spacing: Option<toml::Spanned<toml::Value>>,
+    transparency: Option<toml::Spanned<toml::Value>>,
     colors: Option<BTreeMap<String, toml::Spanned<String>>>,
     radii: Option<BTreeMap<String, toml::Spanned<toml::Value>>>,
     fonts: Option<RawThemeFonts>,
@@ -763,6 +756,18 @@ pub fn parse_theme_file(source: &str) -> Result<ThemeFileConfig, ConfigError> {
             }
             Some(value as f32)
         }
+        None => None,
+    };
+    let transparency = match raw.transparency {
+        Some(raw) => match theme_number(&raw).filter(|value| (0.0..=100.0).contains(value)) {
+            Some(value) => Some(value as f32),
+            None => {
+                return Err(ConfigError::new(
+                    Some(line_number(source, raw.span().start)),
+                    "theme transparency must be a number between 0 and 100",
+                ));
+            }
+        },
         None => None,
     };
     let mut colors = BTreeMap::new();
@@ -849,6 +854,7 @@ pub fn parse_theme_file(source: &str) -> Result<ThemeFileConfig, ConfigError> {
         uppercase_mono: raw.uppercase_mono,
         grid_lines: raw.grid_lines,
         spacing,
+        transparency,
         colors,
         radii,
         font_sans,
@@ -1092,6 +1098,8 @@ pub fn parse_config_lenient(source: &str, fallback: &Config) -> (Config, Option<
         Err(()) => fallback.keys.clone(),
     };
 
+    let extra = parse_extra(source, fallback, &mut first_error);
+
     (
         Config {
             layout,
@@ -1099,9 +1107,58 @@ pub fn parse_config_lenient(source: &str, fallback: &Config) -> (Config, Option<
             appearance,
             search,
             keys,
+            extra,
         },
         first_error,
     )
+}
+
+/// Settings described in `crate::settings` that have no typed field.
+fn parse_extra(source: &str, fallback: &Config, first_error: &mut Option<ConfigError>) -> Extra {
+    let mut extra = Extra::new();
+    let Ok(tables) = toml::from_str::<BTreeMap<String, toml::Spanned<RawTableOrOther>>>(source)
+    else {
+        return extra;
+    };
+    for setting in SETTINGS.iter().filter(|s| !is_typed(s.key)) {
+        let (table, key) = setting.key.split_once('.').expect("table.key");
+        let Some(RawTableOrOther::Table(entries)) = tables.get(table).map(|t| t.get_ref()) else {
+            continue;
+        };
+        let Some(entry) = entries.get(key) else {
+            continue;
+        };
+        let parsed = match entry.get_ref() {
+            toml::Value::Boolean(value) => Ok(Value::Bool(*value)),
+            toml::Value::Integer(value) => Ok(Value::Int(*value)),
+            toml::Value::String(value) => Ok(Value::Text(value.clone())),
+            toml::Value::Array(items) => items
+                .iter()
+                .map(|item| item.as_str().map(str::to_string))
+                .collect::<Option<Vec<_>>>()
+                .map(Value::List)
+                .ok_or_else(|| format!("invalid type for {}: expected strings", setting.key)),
+            other => Err(format!(
+                "invalid type for {}: got {}",
+                setting.key,
+                value_type_name(other)
+            )),
+        };
+        match parsed.and_then(|value| setting.check(&value).map(|()| value)) {
+            Ok(value) if value != setting.default() => {
+                extra.insert(setting.key.to_string(), value);
+            }
+            Ok(_) => {}
+            Err(message) => {
+                let line = Some(line_number(source, entry.span().start));
+                record_error(first_error, ConfigError::new(line, message));
+                if let Some(previous) = fallback.extra.get(setting.key) {
+                    extra.insert(setting.key.to_string(), previous.clone());
+                }
+            }
+        }
+    }
+    extra
 }
 
 /// Parses a Solene configuration file, filling in defaults for omitted
@@ -1370,7 +1427,10 @@ page_card = false
             config.toolbar.left,
             vec!["sidebar", "back", "forward", "reload"]
         );
-        assert_eq!(config.toolbar.right, vec!["extensions", "profile", "menu"]);
+        assert_eq!(
+            config.toolbar.right,
+            vec!["extensions", "downloads", "menu"]
+        );
         assert_eq!(config.toolbar.address_bar, AddressBarLayout::Centered);
         assert_eq!(config.toolbar.address_shows, AddressShows::Host);
         assert_eq!(config.appearance.mode, AppearanceMode::System);
@@ -1380,11 +1440,8 @@ page_card = false
         assert_eq!(config.search.default, "duckduckgo");
         assert!(config.search.bangs);
         assert!(!config.search.suggestions);
-        assert_eq!(config.keys.len(), 3);
-        assert_eq!(
-            config.keys.get("ctrl+t").map(String::as_str),
-            Some("tab.new")
-        );
+        assert!(config.keys.is_empty());
+        assert_eq!(crate::keys::chords_for(&config, "tab.new"), ["ctrl+t"]);
     }
 
     #[test]

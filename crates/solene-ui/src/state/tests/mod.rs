@@ -7,16 +7,16 @@ use rune::Mods;
 use solene_core::FrameId;
 use solene_engine::{CpuFrame, EngineCapabilities, FrameData, PixelFormat, WakeCallback};
 
-type CommandLog = Arc<Mutex<Vec<EngineCommand>>>;
-type EventQueue = Arc<Mutex<VecDeque<EngineEvent>>>;
+pub(crate) type CommandLog = Arc<Mutex<Vec<EngineCommand>>>;
+pub(crate) type EventQueue = Arc<Mutex<VecDeque<EngineEvent>>>;
 
-struct FakeEngine {
+pub(crate) struct FakeEngine {
     commands: CommandLog,
     events: EventQueue,
 }
 
 impl FakeEngine {
-    fn new() -> (Self, CommandLog, EventQueue) {
+    pub(crate) fn new() -> (Self, CommandLog, EventQueue) {
         let commands: CommandLog = Arc::new(Mutex::new(Vec::new()));
         let events: EventQueue = Arc::new(Mutex::new(VecDeque::new()));
         (
@@ -56,7 +56,7 @@ impl Engine for FakeEngine {
     }
 }
 
-fn fake_state() -> (State, CommandLog, EventQueue) {
+pub(crate) fn fake_state() -> (State, CommandLog, EventQueue) {
     let (engine, commands, events) = FakeEngine::new();
     (State::for_test(Box::new(engine)), commands, events)
 }
@@ -65,11 +65,11 @@ fn simple_state() -> State {
     fake_state().0
 }
 
-fn take_commands(commands: &CommandLog) -> Vec<EngineCommand> {
+pub(crate) fn take_commands(commands: &CommandLog) -> Vec<EngineCommand> {
     std::mem::take(&mut *commands.lock().unwrap())
 }
 
-fn queue(events: &EventQueue, event: EngineEvent) {
+pub(crate) fn queue(events: &EventQueue, event: EngineEvent) {
     events.lock().unwrap().push_back(event);
 }
 
@@ -107,7 +107,7 @@ fn test_drag(phase: Phase) -> Drag {
     }
 }
 
-fn ctrl_key(key: Key) -> KeyEvent {
+pub(crate) fn ctrl_key(key: Key) -> KeyEvent {
     key_event(
         key,
         Mods {
@@ -143,7 +143,10 @@ impl Drop for TempConfig {
         let _ = std::fs::remove_file(&self.path);
     }
 }
-fn state_with_active_view(view_id: ViewId, loaded: bool) -> (State, CommandLog, EventQueue) {
+pub(crate) fn state_with_active_view(
+    view_id: ViewId,
+    loaded: bool,
+) -> (State, CommandLog, EventQueue) {
     let (mut state, commands, events) = fake_state();
     let tab = state.browser.active_tab_id().unwrap();
     if let Some(tab) = state.browser.tab_mut(tab) {
@@ -160,7 +163,7 @@ fn state_with_active_view(view_id: ViewId, loaded: bool) -> (State, CommandLog, 
     (state, commands, events)
 }
 
-fn frame_event(view_id: ViewId, frame_id: u64, pixel: u8) -> EngineEvent {
+pub(crate) fn frame_event(view_id: ViewId, frame_id: u64, pixel: u8) -> EngineEvent {
     EngineEvent::FrameReady {
         view_id,
         frame_id: FrameId::new(frame_id),

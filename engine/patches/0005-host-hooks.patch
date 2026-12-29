@@ -1,0 +1,1914 @@
+diff --git a/Libraries/LibWeb/CMakeLists.txt b/Libraries/LibWeb/CMakeLists.txt
+index d19d3216..b5750ec4 100644
+--- a/Libraries/LibWeb/CMakeLists.txt
++++ b/Libraries/LibWeb/CMakeLists.txt
+@@ -263,6 +263,7 @@ set(SOURCES
+     HTML/LocalNavigable.cpp
+     HTML/LocalTraversableNavigable.cpp
+     HTML/Location.cpp
++    HTML/LoginForms.cpp
+     HTML/MediaError.cpp
+     HTML/MediaStreamPlayback.cpp
+     HTML/MediaTrackBase.cpp
+diff --git a/Libraries/LibWeb/DOM/Document.cpp b/Libraries/LibWeb/DOM/Document.cpp
+index 35361176..6e772332 100644
+--- a/Libraries/LibWeb/DOM/Document.cpp
++++ b/Libraries/LibWeb/DOM/Document.cpp
+@@ -150,6 +150,7 @@
+ #include <LibWeb/HTML/HashChangeEvent.h>
+ #include <LibWeb/HTML/History.h>
+ #include <LibWeb/HTML/LocalNavigable.h>
++#include <LibWeb/HTML/LoginForms.h>
+ #include <LibWeb/HTML/MessageEvent.h>
+ #include <LibWeb/HTML/MessagePort.h>
+ #include <LibWeb/HTML/NavigableContainer.h>
+@@ -5704,6 +5705,7 @@ void Document::destroy()
+     // AD-HOC: The WebExtension API of the document stops working when it goes away.
+     WebExtensions::document_is_going_away(*this);
+     WebExtensions::document_stopped_being_active(*this);
++    HTML::LoginForms::document_stopped_being_active(*this);
+ 
+     page().active_media_session_tracker().document_became_inactive(*this);
+     page().cancel_web_authentication_requests_of_document(id());
+@@ -6336,6 +6338,7 @@ void Document::did_stop_being_active_document_in_navigable()
+     stop_compositor_animation_timers();
+     tear_down_layout_tree();
+     WebExtensions::document_stopped_being_active(*this);
++    HTML::LoginForms::document_stopped_being_active(*this);
+ 
+     schedule_html_parser_end_check();
+ 
+diff --git a/Libraries/LibWeb/DOM/Node.cpp b/Libraries/LibWeb/DOM/Node.cpp
+index ec216c24..d27defe6 100644
+--- a/Libraries/LibWeb/DOM/Node.cpp
++++ b/Libraries/LibWeb/DOM/Node.cpp
+@@ -103,6 +103,7 @@
+ #include <LibWeb/HTML/HTMLTextAreaElement.h>
+ #include <LibWeb/HTML/LocalNavigable.h>
+ #include <LibWeb/HTML/LocalTraversableNavigable.h>
++#include <LibWeb/HTML/LoginForms.h>
+ #include <LibWeb/HTML/NavigableContainer.h>
+ #include <LibWeb/HTML/Navigation.h>
+ #include <LibWeb/HTML/Parser/HTMLParser.h>
+@@ -3131,6 +3132,8 @@ public:
+         switch (step) {
+         case RustFFI::FormStep::FireSubmitEvent: {
+             auto& form = as<HTML::HTMLFormElement>(*target);
++            if (form.document().page().reports_login_forms())
++                HTML::LoginForms::form_will_submit(form);
+             auto submit_event = HTML::create_submit_event(HighResolutionTime::current_high_resolution_time(HTML::relevant_settings_object(form)), HTML::EventNames::submit, { .bubbles = true, .cancelable = true }, other ? &as<HTML::HTMLElement>(*other) : nullptr);
+             return form.dispatch_event(*submit_event);
+         }
+diff --git a/Libraries/LibWeb/HTML/FormAssociatedElement.cpp b/Libraries/LibWeb/HTML/FormAssociatedElement.cpp
+index b4c7d887..f1aaa35a 100644
+--- a/Libraries/LibWeb/HTML/FormAssociatedElement.cpp
++++ b/Libraries/LibWeb/HTML/FormAssociatedElement.cpp
+@@ -23,6 +23,7 @@
+ #include <LibWeb/HTML/HTMLInputElement.h>
+ #include <LibWeb/HTML/HTMLTextAreaElement.h>
+ #include <LibWeb/HTML/LocalNavigable.h>
++#include <LibWeb/HTML/LoginForms.h>
+ #include <LibWeb/HTML/Parser/HTMLParser.h>
+ #include <LibWeb/HTML/Scripting/Environments.h>
+ #include <LibWeb/HighResolutionTime/TimeOrigin.h>
+@@ -241,6 +242,9 @@ void FormAssociatedTextControlElement::will_fire_user_edit_input_event(DOM::Node
+     auto& html_element = as<HTMLElement>(*node);
+     if (data_changed)
+         html_element.document().did_make_user_edit();
++    // NB: data_changed is only ever true for the first edit in a document, and a login takes more than one.
++    if (html_element.document().page().reports_login_forms())
++        LoginForms::user_edited(html_element);
+ 
+     // AD-HOC: Editing the value may change which validity pseudo-classes match.
+     CSS::Invalidation::invalidate_style_after_validity_change(html_element);
+diff --git a/Libraries/LibWeb/HTML/HTMLInputElement.cpp b/Libraries/LibWeb/HTML/HTMLInputElement.cpp
+index 4edff730..edfe9282 100644
+--- a/Libraries/LibWeb/HTML/HTMLInputElement.cpp
++++ b/Libraries/LibWeb/HTML/HTMLInputElement.cpp
+@@ -42,6 +42,7 @@
+ #include <LibWeb/HTML/EventNames.h>
+ #include <LibWeb/HTML/HTMLFormElement.h>
+ #include <LibWeb/HTML/HTMLInputElement.h>
++#include <LibWeb/HTML/LoginForms.h>
+ #include <LibWeb/HTML/Numbers.h>
+ #include <LibWeb/HTML/Parser/HTMLParser.h>
+ #include <LibWeb/HTML/Scripting/Environments.h>
+@@ -790,8 +791,37 @@ void HTMLInputElement::did_choose_data_list_suggestion(Utf16String const& choice
+     DOM::RustFFI::rust_html_input_commit_pending_changes(this);
+ }
+ 
++void HTMLInputElement::fill_from_browser(Utf16String const& new_value)
++{
++    if (!is_connected() || !is_mutable() || !has_selectable_text() || document().is_input_method_composing())
++        return;
++    auto previous_value = value();
++    auto previous_type = type_state();
++    if (previous_value == new_value)
++        return;
++
++    UIEvents::InputEventOptions options;
++    options.input_type = UIEvents::InputTypes::insertReplacementText;
++    options.data = new_value;
++    auto before_input = UIEvents::create_input_event_from_platform_event(UIEvents::EventNames::beforeinput, options, {}, HighResolutionTime::current_high_resolution_time(relevant_settings_object(*this)));
++    if (!dispatch_event(before_input))
++        return;
++    if (!is_connected() || !is_mutable() || type_state() != previous_type || value() != previous_value)
++        return;
++
++    MUST(set_value(new_value.utf16_view()));
++    bool value_changed = value() != previous_value;
++    DOM::RustFFI::rust_html_input_did_choose_data_list_suggestion(this, value().length_in_code_units(), value_changed);
++    will_fire_user_edit_input_event(this, value_changed);
++    dispatch_event(UIEvents::create_input_event_from_platform_event(UIEvents::EventNames::input, options, {}, HighResolutionTime::current_high_resolution_time(relevant_settings_object(*this))));
++    DOM::RustFFI::rust_html_input_commit_pending_changes(this);
++}
++
+ void HTMLInputElement::did_receive_focus()
+ {
++    if (document().page().reports_login_forms())
++        LoginForms::input_received_focus(*this);
++
+     auto focus_trigger = document().last_focus_trigger();
+     DOM::RustFFI::rust_html_web_authentication_field_received_focus(this, focus_trigger == FocusTrigger::Click || focus_trigger == FocusTrigger::Key);
+ 
+@@ -816,6 +846,9 @@ void HTMLInputElement::did_receive_focus()
+ 
+ void HTMLInputElement::did_lose_focus()
+ {
++    if (document().page().reports_login_forms())
++        LoginForms::input_lost_focus(*this);
++
+     close_data_list_suggestions();
+     reveal_cursor_in_control_if_pending();
+ 
+diff --git a/Libraries/LibWeb/HTML/HTMLInputElement.h b/Libraries/LibWeb/HTML/HTMLInputElement.h
+index 6b3c1ef0..59b2683b 100644
+--- a/Libraries/LibWeb/HTML/HTMLInputElement.h
++++ b/Libraries/LibWeb/HTML/HTMLInputElement.h
+@@ -111,6 +111,8 @@ public:
+     bool accepts_multiple_email_addresses() const { return type_state() == TypeAttributeState::Email && has_attribute(AttributeNames::multiple); }
+     bool show_data_list_suggestions();
+     void did_choose_data_list_suggestion(Utf16String const&);
++    // Gives the element the value that the user chose in the browser, with the events of a user edit.
++    void fill_from_browser(Utf16String const&);
+ 
+     void did_pick_color(Optional<Color> picked_color, ColorPickerUpdateState state);
+     void did_dismiss_color_picker(Optional<Utf16String> value_before_picker);
+diff --git a/Libraries/LibWeb/HTML/LocalNavigable.cpp b/Libraries/LibWeb/HTML/LocalNavigable.cpp
+index a9536fcc..ecb347db 100644
+--- a/Libraries/LibWeb/HTML/LocalNavigable.cpp
++++ b/Libraries/LibWeb/HTML/LocalNavigable.cpp
+@@ -64,6 +64,7 @@
+ #include <LibWeb/HTML/HistoryExecutor.h>
+ #include <LibWeb/HTML/LocalNavigable.h>
+ #include <LibWeb/HTML/LocalTraversableNavigable.h>
++#include <LibWeb/HTML/LoginForms.h>
+ #include <LibWeb/HTML/NavigableContainer.h>
+ #include <LibWeb/HTML/Navigation.h>
+ #include <LibWeb/HTML/NavigationObserver.h>
+@@ -2316,6 +2317,10 @@ void LocalNavigable::begin_navigation(PreparedNavigation navigation)
+     };
+     park_navigation_for_population(navigation_id, checked_if_unloading_is_canceled ? Optional<CrossProcessId> { active_document.id() } : OptionalNone {});
+ 
++    // NB: The user leaving with a link or the address bar is no login.
++    if (user_involvement == UserNavigationInvolvement::None && page().reports_login_forms())
++        LoginForms::script_will_navigate(active_document);
++
+     active_browsing_context()->page().client().request_navigation_start(*this, url, navigation_id, move(start_request));
+     return;
+ }
+@@ -2948,6 +2953,9 @@ void perform_url_and_history_update_steps(DOM::Document& document, URL::URL new_
+ 
+     // 7. If historyHandling is "push", then:
+     if (history_handling == HistoryHandlingBehavior::Push) {
++        if (navigable->page().reports_login_forms())
++            LoginForms::script_will_navigate(document);
++
+         // 1. Increment document's history object's index.
+         document.history()->set_index(document.history()->index() + 1);
+ 
+diff --git a/Libraries/LibWeb/HTML/LoginForms.cpp b/Libraries/LibWeb/HTML/LoginForms.cpp
+new file mode 100644
+index 00000000..a44ff061
+--- /dev/null
++++ b/Libraries/LibWeb/HTML/LoginForms.cpp
+@@ -0,0 +1,408 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <AK/CharacterTypes.h>
++#include <AK/HashTable.h>
++#include <AK/NeverDestroyed.h>
++#include <AK/Utf16String.h>
++#include <AK/Vector.h>
++#include <LibGC/Function.h>
++#include <LibGC/Heap.h>
++#include <LibGC/RootVector.h>
++#include <LibGC/Weak.h>
++#include <LibWeb/DOM/Document.h>
++#include <LibWeb/DOM/RustFFI.h>
++#include <LibWeb/DOM/ShadowRoot.h>
++#include <LibWeb/HTML/AttributeNames.h>
++#include <LibWeb/HTML/HTMLFormElement.h>
++#include <LibWeb/HTML/HTMLInputElement.h>
++#include <LibWeb/HTML/LocalNavigable.h>
++#include <LibWeb/HTML/LoginForms.h>
++#include <LibWeb/Page/Page.h>
++#include <LibWebCommon/HTML/FocusTrigger.h>
++#include <LibWebCommon/WebView/LoginKind.h>
++
++namespace Web::HTML::LoginForms {
++
++namespace {
++
++using Inputs = GC::RootVector<GC::Ref<HTMLInputElement>>;
++using InputType = HTMLInputElement::TypeAttributeState;
++
++// A password field that the user edited, which stays one if the page shows its text by changing its type.
++struct EditedPassword {
++    GC::Weak<HTMLInputElement> input;
++    // The browser heard of the login since the last edit.
++    bool was_reported { false };
++};
++
++// https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#autofill
++enum class Hint : u8 {
++    None,
++    Username,
++    Email,
++    CurrentPassword,
++    NewPassword,
++    OneTimeCode,
++};
++
++struct LoginFields {
++    GC::Ptr<HTMLInputElement> username;
++    GC::Ptr<HTMLInputElement> current_password;
++    GC::Ptr<HTMLInputElement> new_password;
++    GC::Ptr<HTMLInputElement> new_password_confirmation;
++
++    bool has_password() const { return current_password || new_password; }
++
++    WebView::LoginKind kind() const
++    {
++        if (!new_password)
++            return WebView::LoginKind::Login;
++        return current_password ? WebView::LoginKind::PasswordChange : WebView::LoginKind::SignUp;
++    }
++};
++
++enum class OnlyFilled : u8 {
++    No,
++    Yes,
++};
++
++}
++
++static Vector<EditedPassword>& edited_passwords()
++{
++    static NeverDestroyed<Vector<EditedPassword>> passwords;
++    return *passwords;
++}
++
++// The documents with a login field that the browser believes to have the focus.
++static HashTable<CrossProcessId>& documents_with_focused_login_field()
++{
++    static NeverDestroyed<HashTable<CrossProcessId>> documents;
++    return *documents;
++}
++
++static Hint hint_of(HTMLInputElement const& input)
++{
++    auto autocomplete = input.get_attribute_value(AttributeNames::autocomplete).to_utf8();
++    for (auto token : autocomplete.bytes_as_string_view().split_view_if(is_ascii_space)) {
++        if (token.equals_ignoring_ascii_case("username"sv))
++            return Hint::Username;
++        if (token.equals_ignoring_ascii_case("email"sv))
++            return Hint::Email;
++        if (token.equals_ignoring_ascii_case("current-password"sv))
++            return Hint::CurrentPassword;
++        if (token.equals_ignoring_ascii_case("new-password"sv))
++            return Hint::NewPassword;
++        if (token.equals_ignoring_ascii_case("one-time-code"sv))
++            return Hint::OneTimeCode;
++    }
++    return Hint::None;
++}
++
++static bool is_password_field(HTMLInputElement const& input)
++{
++    if (input.type_state() == InputType::Password)
++        return true;
++    return edited_passwords().contains([&](auto const& edited) { return edited.input.ptr().ptr() == &input; });
++}
++
++static bool may_hold_username(HTMLInputElement const& input)
++{
++    auto type = input.type_state();
++    return (type == InputType::Text || type == InputType::Email || type == InputType::Telephone) && !is_password_field(input);
++}
++
++// The inputs of the form of the input, or those of the document that have no form if it has none.
++static Inputs inputs_around(HTMLInputElement& input)
++{
++    Inputs inputs;
++    if (auto* form = input.form()) {
++        for (auto const& node : form_associated_elements_in_tree_order(*form)) {
++            if (auto* associated_input = as_if<HTMLInputElement>(*node))
++                inputs.append(*associated_input);
++        }
++    } else if (input.is_connected()) {
++        input.document().for_each_shadow_including_descendant([&](DOM::Node& node) {
++            if (auto* other_input = as_if<HTMLInputElement>(node); other_input && !other_input->form())
++                inputs.append(*other_input);
++            return TraversalDecision::Continue;
++        });
++    }
++    // NB: A page may take the field out of the document before it goes on.
++    if (inputs.is_empty())
++        inputs.append(input);
++    return inputs;
++}
++
++static LoginFields find_login_fields(Inputs const& inputs, OnlyFilled only_filled)
++{
++    LoginFields fields;
++
++    Inputs passwords_without_hint;
++    Optional<size_t> first_password_index;
++    for (size_t i = 0; i < inputs.size(); ++i) {
++        auto& input = *inputs[i];
++        if (!is_password_field(input))
++            continue;
++        auto hint = hint_of(input);
++        if (hint == Hint::OneTimeCode || (only_filled == OnlyFilled::Yes && input.value().is_empty()))
++            continue;
++        if (!first_password_index.has_value())
++            first_password_index = i;
++        if (hint == Hint::NewPassword) {
++            if (!fields.new_password)
++                fields.new_password = input;
++            else if (!fields.new_password_confirmation)
++                fields.new_password_confirmation = input;
++        } else if (hint == Hint::CurrentPassword) {
++            if (!fields.current_password)
++                fields.current_password = input;
++        } else {
++            passwords_without_hint.append(input);
++        }
++    }
++
++    // NB: Without hints, the number of fields and what they hold tell a login from a sign-up, which asks for the same
++    //     password twice, and from a change of the password, which asks for the current one first.
++    if (!passwords_without_hint.is_empty()) {
++        auto count = passwords_without_hint.size();
++        auto& first = *passwords_without_hint[0];
++        if (fields.new_password) {
++            if (!fields.current_password && &first == inputs[*first_password_index].ptr())
++                fields.current_password = first;
++        } else if (fields.current_password) {
++            fields.new_password = first;
++            if (count > 1)
++                fields.new_password_confirmation = *passwords_without_hint[1];
++        } else if (count == 1) {
++            fields.current_password = first;
++        } else if (auto& second = *passwords_without_hint[1]; first.value() == second.value() && (count == 2 || !first.value().is_empty())) {
++            fields.new_password = first;
++            fields.new_password_confirmation = second;
++        } else {
++            fields.current_password = first;
++            fields.new_password = second;
++            if (count > 2)
++                fields.new_password_confirmation = *passwords_without_hint[2];
++        }
++    }
++
++    // The field that says it has the user name, or else the last one before the password, or else one for an email
++    // address.
++    GC::Ptr<HTMLInputElement> before_password;
++    GC::Ptr<HTMLInputElement> email;
++    for (size_t i = 0; i < inputs.size(); ++i) {
++        auto& input = *inputs[i];
++        if (!may_hold_username(input) || (only_filled == OnlyFilled::Yes && input.value().is_empty()))
++            continue;
++        auto hint = hint_of(input);
++        if (hint == Hint::Username) {
++            fields.username = input;
++            break;
++        }
++        if (hint == Hint::OneTimeCode)
++            continue;
++        if (first_password_index.has_value() && i < *first_password_index)
++            before_password = input;
++        if (!email && (hint == Hint::Email || input.type_state() == InputType::Email))
++            email = input;
++    }
++    if (!fields.username && first_password_index.has_value())
++        fields.username = before_password ? before_password : email;
++
++    return fields;
++}
++
++static void report_login(HTMLInputElement& password)
++{
++    auto inputs = inputs_around(password);
++    auto fields = find_login_fields(inputs, OnlyFilled::Yes);
++
++    // NB: The other passwords of the form are part of the same login.
++    for (auto& edited : edited_passwords()) {
++        auto input = edited.input.ptr();
++        if (input && inputs.contains([&](auto const& other) { return other.ptr() == input.ptr(); }))
++            edited.was_reported = true;
++    }
++    auto& document = password.document();
++    if (!fields.has_password() || !document.optional_id().has_value())
++        return;
++
++    auto username = fields.username ? fields.username->value() : Utf16String {};
++    auto submitted_password = fields.new_password ? fields.new_password->value() : fields.current_password->value();
++    document.page().client().page_did_submit_login(document.id(), fields.kind(), username, submitted_password);
++}
++
++static GC::Ptr<HTMLInputElement> next_unreported_password(DOM::Document const& document, HTMLFormElement const* form)
++{
++    for (auto const& edited : edited_passwords()) {
++        auto input = edited.input.ptr();
++        if (!input || edited.was_reported || &input->document() != &document)
++            continue;
++        if (!form || input->form() == form)
++            return input;
++    }
++    return {};
++}
++
++void user_edited(HTMLElement& control)
++{
++    auto* input = as_if<HTMLInputElement>(control);
++    if (!input)
++        return;
++    auto& passwords = edited_passwords();
++    auto is_password = input->type_state() == InputType::Password;
++    if (!is_password && passwords.is_empty())
++        return;
++    // NB: A script can edit on its own, such as with execCommand(), and that is not the user typing.
++    if (control.document().is_inside_script_edit_on_its_own())
++        return;
++
++    bool found = false;
++    passwords.remove_all_matching([&](auto const& edited) { return !edited.input; });
++    for (auto& edited : passwords) {
++        // NB: The user may correct only the user name after a login that failed.
++        if (&edited.input->document() == &control.document())
++            edited.was_reported = false;
++        found |= edited.input.ptr().ptr() == input;
++    }
++    if (is_password && !found)
++        passwords.append({ *input, false });
++}
++
++void form_will_submit(HTMLFormElement& form)
++{
++    if (auto password = next_unreported_password(form.document(), &form))
++        report_login(*password);
++}
++
++void script_will_navigate(DOM::Document& document)
++{
++    // NB: Reporting a login marks its passwords, so this ends.
++    while (auto password = next_unreported_password(document, nullptr)) {
++        report_login(*password);
++        for (auto& edited : edited_passwords()) {
++            if (edited.input.ptr() == password)
++                edited.was_reported = true;
++        }
++    }
++}
++
++static void report_focus(HTMLInputElement& input, bool is_given_by_user)
++{
++    auto& document = input.document();
++    auto navigable = document.navigable();
++    // NB: The focus may have moved on since.
++    if (!navigable || !document.is_fully_active() || document.focused_area().ptr() != &input || !input.is_mutable())
++        return;
++
++    auto is_password = is_password_field(input);
++    if (!is_password && !may_hold_username(input))
++        return;
++    auto fields = find_login_fields(inputs_around(input), OnlyFilled::No);
++    if (!is_password && fields.username.ptr() != &input)
++        return;
++    if (is_password && fields.current_password.ptr() != &input && fields.new_password.ptr() != &input && fields.new_password_confirmation.ptr() != &input)
++        return;
++    auto is_for_new_password = is_password ? fields.current_password.ptr() != &input : fields.kind() == WebView::LoginKind::SignUp;
++
++    CSSPixelRect rect;
++    DOM::RustFFI::rust_dom_element_bounding_client_rect(&input, &rect);
++    auto& page = document.page();
++    auto field_rect = page.css_to_device_rect(navigable->to_page_rect(rect));
++    documents_with_focused_login_field().set(document.id());
++    page.client().page_did_focus_login_field(document.id(), navigable->local_root()->id(), field_rect, is_password, is_for_new_password, is_given_by_user);
++}
++
++void input_received_focus(HTMLInputElement& input)
++{
++    auto focus_trigger = input.document().last_focus_trigger();
++    bool is_given_by_user = focus_trigger == FocusTrigger::Click || focus_trigger == FocusTrigger::Key;
++    // NB: The rect of the field needs layout, which waits until the focus moved.
++    input.queue_an_element_task(Task::Source::UserInteraction, GC::create_function(GC::Heap::the(), GC::captures(input, is_given_by_user), [](auto& input, auto& is_given_by_user) {
++        report_focus(input, is_given_by_user);
++    }));
++}
++
++static void report_blur(DOM::Document& document)
++{
++    if (!document.optional_id().has_value() || !documents_with_focused_login_field().remove(document.id()))
++        return;
++    document.page().client().page_did_blur_login_field(document.id());
++}
++
++void input_lost_focus(HTMLInputElement& input)
++{
++    report_blur(input.document());
++}
++
++void document_stopped_being_active(DOM::Document& document)
++{
++    // OPTIMIZATION: Most documents have no login form.
++    if (!edited_passwords().is_empty())
++        edited_passwords().remove_all_matching([&](auto const& edited) { return !edited.input || &edited.input->document() == &document; });
++    if (!documents_with_focused_login_field().is_empty())
++        report_blur(document);
++}
++
++static GC::Ptr<HTMLInputElement> field_to_fill_around(DOM::Document& document)
++{
++    if (auto focused_area = document.focused_area()) {
++        if (auto* input = as_if<HTMLInputElement>(*focused_area); input && (is_password_field(*input) || may_hold_username(*input))) {
++            auto fields = find_login_fields(inputs_around(*input), OnlyFilled::No);
++            if (fields.has_password() || fields.username)
++                return input;
++        }
++    }
++
++    GC::Ptr<HTMLInputElement> password;
++    GC::Ptr<HTMLInputElement> username;
++    document.for_each_shadow_including_descendant([&](DOM::Node& node) {
++        auto* input = as_if<HTMLInputElement>(node);
++        if (!input || !input->is_mutable())
++            return TraversalDecision::Continue;
++        if (input->type_state() == InputType::Password) {
++            password = input;
++            return TraversalDecision::Break;
++        }
++        if (!username && may_hold_username(*input) && hint_of(*input) == Hint::Username)
++            username = input;
++        return TraversalDecision::Continue;
++    });
++    return password ? password : username;
++}
++
++void fill(DOM::Document& document, Utf16String const& username, Utf16String const& password)
++{
++    auto input = field_to_fill_around(document);
++    if (!input)
++        return;
++    auto fields = find_login_fields(inputs_around(*input), OnlyFilled::No);
++
++    // NB: Each fill runs scripts of the page, which can change the fields, or make the document go away.
++    auto may_fill = [&](GC::Ptr<HTMLInputElement> field) {
++        return field && document.is_fully_active() && field->is_connected() && &field->document() == &document;
++    };
++    if (!username.is_empty() && may_fill(fields.username))
++        fields.username->fill_from_browser(username);
++    if (password.is_empty())
++        return;
++
++    auto fill_password = [&](GC::Ptr<HTMLInputElement> field) {
++        if (may_fill(field) && field->type_state() == InputType::Password)
++            field->fill_from_browser(password);
++    };
++    // NB: Where the page asks for the current password and a new one, the login that the user chose has the current one.
++    if (fields.current_password) {
++        fill_password(fields.current_password);
++        return;
++    }
++    fill_password(fields.new_password);
++    fill_password(fields.new_password_confirmation);
++}
++
++}
+diff --git a/Libraries/LibWeb/HTML/LoginForms.h b/Libraries/LibWeb/HTML/LoginForms.h
+new file mode 100644
+index 00000000..344cda3e
+--- /dev/null
++++ b/Libraries/LibWeb/HTML/LoginForms.h
+@@ -0,0 +1,37 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <LibWeb/Export.h>
++#include <LibWeb/Forward.h>
++
++// The renderer's side of the password manager of the browser.
++//
++// A page tells the browser of its login forms only while the browser asks for it, see Page::reports_login_forms(), and
++// callers check that first. Nothing here hands the page a password but fill(), which the browser asks for once the user
++// chose a login.
++namespace Web::HTML::LoginForms {
++
++// The user edited the text control.
++void user_edited(HTMLElement& control);
++
++void input_received_focus(HTMLInputElement&);
++void input_lost_focus(HTMLInputElement&);
++
++// The form is about to fire its submit event, whose listeners may clear its fields.
++void form_will_submit(HTMLFormElement&);
++
++// A script of the document navigates it, or pushes a history entry, which is how pages without a form go on after a
++// login.
++void script_will_navigate(DOM::Document&);
++
++void document_stopped_being_active(DOM::Document&);
++
++// Fills the login form that has the focus, or else the first one of the document, as if the user typed.
++WEB_API void fill(DOM::Document&, Utf16String const& username, Utf16String const& password);
++
++}
+diff --git a/Libraries/LibWeb/Page/Page.cpp b/Libraries/LibWeb/Page/Page.cpp
+index 14cef221..c34cc533 100644
+--- a/Libraries/LibWeb/Page/Page.cpp
++++ b/Libraries/LibWeb/Page/Page.cpp
+@@ -334,6 +334,13 @@ void Page::queue_screenshot_task(Compositing::ScreenshotRequestId request_id, Op
+     client().request_frame();
+ }
+ 
++void Page::queue_area_screenshot_task(Compositing::ScreenshotRequestId request_id, Optional<CSSPixelRect> area)
++{
++    m_screenshot_tasks.enqueue({ .request_id = request_id, .node_id = {}, .is_of_area = true, .area = area });
++    local_traversable()->set_needs_repaint();
++    client().request_frame();
++}
++
+ // The Browser hears from the compositor whether the screenshot was taken.
+ static void ignore_screenshot_result(Compositor::ScreenshotResult) { }
+ 
+@@ -384,6 +391,14 @@ void Page::process_screenshot_requests()
+             VERIFY(layout_node && Painting::has_committed_box(*layout_node));
+             auto scrollable_overflow_rect = Painting::scrollable_overflow_rect(*layout_node);
+             auto rect = enclosing_device_rect(scrollable_overflow_rect.value());
++            if (task.is_of_area) {
++                auto viewport_rect = enclosing_device_rect(navigable->viewport_rect());
++                rect = task.area.has_value() ? enclosing_device_rect(*task.area).intersected(rect) : viewport_rect;
++                if (rect.is_empty()) {
++                    cancel_screenshot(task.request_id);
++                    continue;
++                }
++            }
+             auto origin = task.origin == ScreenshotOrigin::Viewport ? Gfx::IntPoint {} : screenshot_origin(rect);
+             HTML::PaintConfig paint_config { .paint_overlay = true, .canvas_fill_rect = rect.to_type<int>() };
+             navigable->render_screenshot(task.request_id, screenshot_size(rect), paint_config, ignore_screenshot_result, origin);
+diff --git a/Libraries/LibWeb/Page/Page.h b/Libraries/LibWeb/Page/Page.h
+index bf5b4d08..7adfcad5 100644
+--- a/Libraries/LibWeb/Page/Page.h
++++ b/Libraries/LibWeb/Page/Page.h
+@@ -118,6 +118,7 @@
+ #include <LibWebCommon/WebAuthentication/AuthenticatorMessages.h>
+ #include <LibWebCommon/WebExtensions/ExtensionViewType.h>
+ #include <LibWebCommon/WebView/DictionaryLookup.h>
++#include <LibWebCommon/WebView/LoginKind.h>
+ #include <LibWebCommon/WebView/StorageSetResult.h>
+ 
+ namespace Web {
+@@ -236,6 +237,8 @@ public:
+     void navigable_document_destroyed(Badge<DOM::Document>, HTML::LocalNavigable&);
+ 
+     void queue_screenshot_task(Compositing::ScreenshotRequestId, Optional<UniqueNodeID> node_id, ScreenshotOrigin = ScreenshotOrigin::Document);
++    // The area is relative to the document. Without one, the screenshot is of what the viewport shows.
++    void queue_area_screenshot_task(Compositing::ScreenshotRequestId, Optional<CSSPixelRect> area);
+     void process_screenshot_requests();
+ 
+     CSSPixelPoint device_to_css_point(DevicePixelPoint) const;
+@@ -431,6 +434,10 @@ public:
+     bool spell_checking_available() const { return m_spell_checking_available; }
+     void set_spell_checking_available(bool available) { m_spell_checking_available = available; }
+     void request_spell_check(Utf16String const& text, SpellCheckRequest);
++
++    // Whether the browser wants to hear of the login forms of the page, see HTML/LoginForms.h.
++    bool reports_login_forms() const { return m_reports_login_forms; }
++    void set_reports_login_forms(bool reports_login_forms) { m_reports_login_forms = reports_login_forms; }
+     void did_check_spelling(u64 request_id, Vector<SpellingError>);
+     bool has_pending_spell_checks() const { return !m_pending_spell_check_requests.is_empty(); }
+ 
+@@ -755,6 +762,8 @@ private:
+         Compositing::ScreenshotRequestId request_id;
+         Optional<UniqueNodeID> node_id;
+         ScreenshotOrigin origin { ScreenshotOrigin::Document };
++        bool is_of_area { false };
++        Optional<CSSPixelRect> area {};
+     };
+     Queue<ScreenshotTask> m_screenshot_tasks;
+ 
+@@ -817,6 +826,7 @@ private:
+     u64 m_next_clipboard_request_id { 0 };
+ 
+     bool m_spell_checking_available { false };
++    bool m_reports_login_forms { false };
+     HashMap<u64, SpellCheckRequest> m_pending_spell_check_requests;
+     u64 m_next_spell_check_request_id { 0 };
+     Vector<GC::Ref<GC::Function<void()>>> m_spell_checking_settled_callbacks;
+@@ -1194,6 +1204,9 @@ public:
+     virtual void page_did_request_get_assertion([[maybe_unused]] u64 request_id, [[maybe_unused]] HTML::CrossProcessId document_id, [[maybe_unused]] WebAuthentication::GetAssertionRequest const&) { }
+     virtual void page_did_cancel_web_authentication_request([[maybe_unused]] u64 request_id) { }
+     virtual void page_did_focus_web_authentication_field([[maybe_unused]] HTML::CrossProcessId document_id) { }
++    virtual void page_did_focus_login_field([[maybe_unused]] HTML::CrossProcessId document_id, [[maybe_unused]] HTML::CrossProcessId local_root_id, [[maybe_unused]] DevicePixelRect field_rect, [[maybe_unused]] bool is_password, [[maybe_unused]] bool is_for_new_password, [[maybe_unused]] bool is_given_by_user) { }
++    virtual void page_did_blur_login_field([[maybe_unused]] HTML::CrossProcessId document_id) { }
++    virtual void page_did_submit_login([[maybe_unused]] HTML::CrossProcessId document_id, [[maybe_unused]] WebView::LoginKind kind, [[maybe_unused]] Utf16String const& username, [[maybe_unused]] Utf16String const& password) { }
+     virtual bool page_did_request_is_user_verifying_platform_authenticator_available() { return false; }
+ 
+     virtual void page_did_finish_test([[maybe_unused]] Utf16String const& text) { }
+diff --git a/Libraries/LibWebCommon/WebView/LoginKind.h b/Libraries/LibWebCommon/WebView/LoginKind.h
+new file mode 100644
+index 00000000..9e3045fc
+--- /dev/null
++++ b/Libraries/LibWebCommon/WebView/LoginKind.h
+@@ -0,0 +1,20 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <AK/Types.h>
++
++namespace WebView {
++
++// What the user did with the password that they submitted, as far as its form tells.
++enum class LoginKind : u8 {
++    Login,
++    SignUp,
++    PasswordChange,
++};
++
++}
+diff --git a/Libraries/LibWebView/CMakeLists.txt b/Libraries/LibWebView/CMakeLists.txt
+index cb744ff3..05a11820 100644
+--- a/Libraries/LibWebView/CMakeLists.txt
++++ b/Libraries/LibWebView/CMakeLists.txt
+@@ -66,6 +66,7 @@ set(SOURCES
+     HistoryDebug.cpp
+     HistoryStore.cpp
+     HostDisplay.cpp
++    HostHooks.cpp
+     HybridSession.cpp
+     HSTSStore.cpp
+     ImageDecoderControlClient.cpp
+diff --git a/Libraries/LibWebView/CanonicalNavigable.cpp b/Libraries/LibWebView/CanonicalNavigable.cpp
+index 5b427dc7..9a7aa2c3 100644
+--- a/Libraries/LibWebView/CanonicalNavigable.cpp
++++ b/Libraries/LibWebView/CanonicalNavigable.cpp
+@@ -36,6 +36,7 @@
+ #include <LibWebView/ExtensionRegistry.h>
+ #include <LibWebView/ExtensionWebNavigation.h>
+ #include <LibWebView/ExtensionWebRequests.h>
++#include <LibWebView/HostHooks.h>
+ #include <LibWebView/PictureInPictureManager.h>
+ #include <LibWebView/ServiceWorkerRegistry.h>
+ #include <LibWebView/ViewImplementation.h>
+@@ -1996,8 +1997,10 @@ void CanonicalNavigable::activate_history_entry(CanonicalSessionHistoryEntry& en
+ 
+     // 5. Make active newDocument.
+     if (activates_another_document) {
+-        if (displaced_document)
++        if (displaced_document) {
+             ExtensionContentScripts::document_did_go_away(displaced_document->id());
++            HostRequests::document_did_go_away(displaced_document->id());
++        }
+         new_document->make_active();
+     }
+ }
+diff --git a/Libraries/LibWebView/HostHooks.cpp b/Libraries/LibWebView/HostHooks.cpp
+new file mode 100644
+index 00000000..5c6416af
+--- /dev/null
++++ b/Libraries/LibWebView/HostHooks.cpp
+@@ -0,0 +1,367 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <AK/HashMap.h>
++#include <AK/NeverDestroyed.h>
++#include <LibCore/EventLoop.h>
++#include <LibGfx/Bitmap.h>
++#include <LibGfx/ShareableBitmap.h>
++#include <LibWebView/Application.h>
++#include <LibWebView/CanonicalDocument.h>
++#include <LibWebView/CanonicalNavigable.h>
++#include <LibWebView/CanonicalTraversable.h>
++#include <LibWebView/Extension.h>
++#include <LibWebView/HostHooks.h>
++#include <LibWebView/ViewImplementation.h>
++#include <LibWebView/WebContentClient.h>
++#include <LibWebView/WebContentPage.h>
++#include <math.h>
++
++namespace WebView {
++
++namespace HostRequests {
++
++// The most bytes of the result of a script, and of the message of what it threw, that the application gets.
++static constexpr size_t max_script_result_length = 8 * MiB;
++static constexpr size_t max_script_error_length = 64 * KiB;
++
++// Names the wrapper world that the scripts of the application run in. No extension has it, as theirs are UUIDs.
++static constexpr auto world_name = "browser-host"sv;
++
++struct PendingRequest {
++    RefPtr<WebContentPage> page;
++    Web::HTML::CrossProcessId document_id;
++    // One of these is set.
++    OnScriptResult on_script_result;
++    OnPageSource on_page_source;
++};
++
++static HashMap<u64, PendingRequest>& pending_requests()
++{
++    static NeverDestroyed<HashMap<u64, PendingRequest>> requests;
++    return *requests;
++}
++
++// NB: The caller may be in the middle of a navigation or of closing the page, so the application hears later. The
++//     reason is a string literal.
++static void fail(PendingRequest request, StringView reason)
++{
++    Core::deferred_invoke([request = move(request), reason]() mutable {
++        if (request.on_script_result)
++            request.on_script_result({ .json = {}, .error = MUST(String::from_utf8(reason)) });
++        else if (request.on_page_source)
++            request.on_page_source(Error::from_string_view(reason));
++    });
++}
++
++static Optional<u64> add_request(ViewImplementation& view, PendingRequest request)
++{
++    if (!view.has_traversable()) {
++        fail(move(request), "The page has no document"sv);
++        return {};
++    }
++    auto& traversable = view.traversable();
++    auto& page = view.page();
++    if (!page.is_open() || !page.hosts_active_document_of(traversable)) {
++        fail(move(request), "The page has no document"sv);
++        return {};
++    }
++    // NB: The browser's own pages have powers that no script of another may use.
++    if (traversable.active_document().web_ui_host().has_value() || traversable.active_document().is_the_browsers_own()) {
++        fail(move(request), "The page is one of the browser"sv);
++        return {};
++    }
++    request.page = page;
++    request.document_id = traversable.active_document().id();
++    // NB: The scripts share the message of the scripts of extensions, and thus their tokens.
++    auto token = Extension::allocate_event_token();
++    pending_requests().set(token, move(request));
++    return token;
++}
++
++void run_script(ViewImplementation& view, StringView source, OnScriptResult on_script_result)
++{
++    auto token = add_request(view, { .page = {}, .document_id = {}, .on_script_result = move(on_script_result), .on_page_source = {} });
++    if (!token.has_value())
++        return;
++
++    // NB: The world of a user script shares no object with the page, and has nothing of the API of extensions.
++    Vector<Web::WebExtensions::ContentScriptFile> files;
++    files.append({
++        .url = MUST(String::from_utf8(world_name)),
++        .source = String::from_utf8_with_replacement_character(source),
++        .world = Web::WebExtensions::ContentScriptWorld::UserScript,
++        .user_script_number = 1,
++        .user_script_metadata_json = {},
++    });
++    Web::WebExtensions::ContentInjection injection {
++        .kind = Web::WebExtensions::ContentInjectionKind::Script,
++        .extension_uuid = MUST(String::from_utf8(world_name)),
++        .extension_load_serial = 0,
++        .api_bootstrap_json = {},
++        .files = move(files),
++        .run_at = Web::WebExtensions::ContentInjectionTime::DocumentEnd,
++        .is_user_style_sheet = false,
++    };
++    auto& traversable = view.traversable();
++    view.page().async_inject_extension_content(traversable.id(), traversable.active_document().id(), *token, move(injection));
++}
++
++void get_page_source(ViewImplementation& view, OnPageSource on_page_source)
++{
++    auto token = add_request(view, { .page = {}, .document_id = {}, .on_script_result = {}, .on_page_source = move(on_page_source) });
++    if (token.has_value())
++        view.page().async_get_page_source(*token);
++}
++
++bool did_run_script(WebContentPage& page, Web::HTML::CrossProcessId document_id, u64 token, Web::WebExtensions::ContentInjectionOutcome outcome, Optional<String>& result)
++{
++    auto it = pending_requests().find(token);
++    if (it == pending_requests().end())
++        return false;
++    // NB: The process may be compromised, so only the document that was asked answers.
++    if (it->value.page.ptr() != &page || it->value.document_id != document_id || !it->value.on_script_result)
++        return true;
++    auto request = pending_requests().take(token).release_value();
++
++    switch (outcome) {
++    case Web::WebExtensions::ContentInjectionOutcome::Done: {
++        auto json = result.has_value() ? result.release_value() : "null"_string;
++        if (json.bytes().size() > max_script_result_length)
++            request.on_script_result({ .json = {}, .error = "The result is too long"_string });
++        else if (Extension::message_response_error(json).has_value())
++            request.on_script_result({ .json = {}, .error = "The result is not JSON"_string });
++        else
++            request.on_script_result({ .json = move(json), .error = {} });
++        return true;
++    }
++    case Web::WebExtensions::ContentInjectionOutcome::Threw: {
++        auto message = result.has_value() && result->bytes().size() <= max_script_error_length ? result.release_value() : "The script threw an error"_string;
++        request.on_script_result({ .json = {}, .error = move(message) });
++        return true;
++    }
++    case Web::WebExtensions::ContentInjectionOutcome::DocumentWentAway:
++        break;
++    }
++    request.on_script_result({ .json = {}, .error = "The document went away"_string });
++    return true;
++}
++
++static void fail_requests_matching(Function<bool(PendingRequest const&)> const& predicate)
++{
++    if (pending_requests().is_empty())
++        return;
++    Vector<u64> tokens;
++    for (auto const& [token, request] : pending_requests()) {
++        if (predicate(request))
++            tokens.append(token);
++    }
++    for (auto token : tokens)
++        fail(pending_requests().take(token).release_value(), "The document went away"sv);
++}
++
++void page_did_close(WebContentPage& page)
++{
++    fail_requests_matching([&](auto const& request) { return request.page.ptr() == &page; });
++}
++
++void document_did_go_away(Web::HTML::CrossProcessId document_id)
++{
++    fail_requests_matching([&](auto const& request) { return request.document_id == document_id; });
++}
++
++}
++
++void WebContentPage::did_get_page_source(u64 request_id, Web::HTML::CrossProcessId document_id, URL::URL base_url, String source)
++{
++    auto& requests = HostRequests::pending_requests();
++    auto it = requests.find(request_id);
++    if (it == requests.end() || it->value.page.ptr() != this || !it->value.on_page_source)
++        return;
++    auto request = requests.take(request_id).release_value();
++    // NB: The page may have moved on to a document that this process has yet to hear of.
++    if (request.document_id != document_id) {
++        HostRequests::fail(move(request), "The document went away"sv);
++        return;
++    }
++    request.on_page_source(PageSource { traversable().active_document_url(), move(base_url), move(source) });
++}
++
++// The origin of the document that the page hosts, if the browser keeps logins for it: It is a site, and the site that
++// the user sees in the address bar.
++static Optional<URL::Origin> origin_that_logs_in(WebContentPage const& page, Web::HTML::CrossProcessId document_id)
++{
++    auto document = page.hosted_document_with_id(document_id);
++    if (!document || document->is_the_browsers_own())
++        return {};
++    auto const& origin = document->origin();
++    if (origin.is_opaque() || !origin.scheme().has_value() || !origin.scheme()->bytes_as_string_view().is_one_of("http"sv, "https"sv))
++        return {};
++    auto top_level_origin = document->top_level_origin();
++    if (!top_level_origin.has_value() || !top_level_origin->is_same_origin(origin))
++        return {};
++    return origin;
++}
++
++void WebContentPage::did_focus_login_field(Web::HTML::CrossProcessId document_id, Web::HTML::CrossProcessId local_root_id, Gfx::IntRect field_rect, bool is_password, bool is_for_new_password, bool is_given_by_user)
++{
++    auto* view = view_if_exists();
++    if (!view || !view->on_login_field_focus)
++        return;
++    auto origin = origin_that_logs_in(*this, document_id);
++    auto target = view_position(local_root_id, field_rect.location());
++    if (!origin.has_value() || !target.has_value())
++        return;
++    view->on_login_field_focus(LoginField {
++        .document_id = document_id,
++        .origin = origin.release_value(),
++        .rect = { view->to_widget_position(target->position), field_rect.size() },
++        .is_password = is_password,
++        .is_for_new_password = is_for_new_password,
++        .is_given_by_user = is_given_by_user,
++    });
++}
++
++void WebContentPage::did_blur_login_field(Web::HTML::CrossProcessId document_id)
++{
++    if (auto* view = view_if_exists(); view && view->on_login_field_blur)
++        view->on_login_field_blur(document_id);
++}
++
++void WebContentPage::did_submit_login(Web::HTML::CrossProcessId document_id, LoginKind kind, Utf16String username, Utf16String password)
++{
++    static constexpr size_t max_username_length = 1024;
++    static constexpr size_t max_password_length = 4096;
++
++    if (to_underlying(kind) > to_underlying(LoginKind::PasswordChange)) {
++        client().did_misbehave("did_submit_login"sv, "unknown kind of login"sv);
++        return;
++    }
++    auto* view = view_if_exists();
++    if (!view || !view->on_login_submit)
++        return;
++    if (password.is_empty() || password.length_in_code_units() > max_password_length || username.length_in_code_units() > max_username_length)
++        return;
++    auto origin = origin_that_logs_in(*this, document_id);
++    if (!origin.has_value())
++        return;
++    view->on_login_submit(SubmittedLogin {
++        .document_id = document_id,
++        .origin = origin.release_value(),
++        .kind = kind,
++        .username = move(username),
++        .password = move(password),
++    });
++}
++
++void ViewImplementation::set_reports_login_forms(bool reports_login_forms)
++{
++    if (m_reports_login_forms == reports_login_forms)
++        return;
++    m_reports_login_forms = reports_login_forms;
++    if (!has_traversable())
++        return;
++    traversable().for_each_hosting_page([&](WebContentPage& page) {
++        page.async_set_reports_login_forms(m_reports_login_forms);
++    });
++}
++
++bool ViewImplementation::fill_login(Web::HTML::CrossProcessId document_id, URL::Origin const& expected_origin, Utf16String const& username, Utf16String const& password)
++{
++    if (!has_traversable())
++        return false;
++    bool was_sent = false;
++    traversable().for_each_in_inclusive_subtree([&](CanonicalNavigable const& navigable) {
++        auto const& document = navigable.active_document();
++        if (document.id() != document_id)
++            return IterationDecision::Continue;
++        auto const& page = document.host();
++        if (!page || !page->is_open())
++            return IterationDecision::Break;
++        auto origin = origin_that_logs_in(*page, document_id);
++        if (origin.has_value() && origin->is_same_origin(expected_origin)) {
++            page->async_fill_login(navigable.id(), document_id, *origin, username, password);
++            was_sent = true;
++        }
++        return IterationDecision::Break;
++    });
++    return was_sent;
++}
++
++void ViewImplementation::run_javascript_with_result(StringView source, Function<void(ScriptResult)> on_complete)
++{
++    HostRequests::run_script(*this, source, move(on_complete));
++}
++
++void ViewImplementation::get_page_source(Function<void(ErrorOr<PageSource>)> on_complete)
++{
++    HostRequests::get_page_source(*this, move(on_complete));
++}
++
++Compositing::ScreenshotRequestId ViewImplementation::request_screenshot_to_memory(OnScreenshot on_complete)
++{
++    auto id = m_next_screenshot_to_memory_id++;
++    auto request_id = Application::the().request_screenshot(page(), [weak_this = make_weak_ptr(), id](Optional<Gfx::ShareableBitmap> screenshot) {
++        if (!weak_this)
++            return;
++        auto pending = weak_this->m_screenshots_to_memory.take(id);
++        if (!pending.has_value())
++            return;
++        RefPtr<Gfx::Bitmap const> bitmap;
++        if (screenshot.has_value() && screenshot->is_valid())
++            bitmap = screenshot->bitmap();
++        if (bitmap)
++            pending->on_complete(bitmap.release_nonnull());
++        else
++            pending->on_complete(Error::from_string_literal("Failed to take a screenshot"));
++    });
++    m_screenshots_to_memory.set(id, ScreenshotToMemory { request_id, move(on_complete) });
++    return request_id;
++}
++
++void ViewImplementation::take_screenshot_to_memory(ScreenshotType type, OnScreenshot on_complete)
++{
++    auto request_id = request_screenshot_to_memory(move(on_complete));
++    switch (type) {
++    case ScreenshotType::Visible:
++        page().async_take_area_screenshot(request_id, OptionalNone {});
++        break;
++    case ScreenshotType::Full:
++        page().async_take_document_screenshot(request_id, false);
++        break;
++    }
++}
++
++void ViewImplementation::take_area_screenshot_to_memory(Gfx::IntRect area, OnScreenshot on_complete)
++{
++    auto request_id = request_screenshot_to_memory(move(on_complete));
++    page().async_take_area_screenshot(request_id, area);
++}
++
++void ViewImplementation::fail_screenshots_to_memory()
++{
++    auto screenshots = move(m_screenshots_to_memory);
++    for (auto& [id, screenshot] : screenshots) {
++        Application::the().cancel_screenshot(screenshot.request_id);
++        Core::deferred_invoke([on_complete = move(screenshot.on_complete)]() mutable {
++            on_complete(Error::from_string_literal("The page went away before taking the screenshot"));
++        });
++    }
++}
++
++void ViewImplementation::set_page_volume(double volume)
++{
++    if (!isfinite(volume))
++        return;
++    m_page_volume = clamp(volume, 0.0, 1.0);
++    if (!has_traversable())
++        return;
++    traversable().for_each_hosting_page([&](WebContentPage& page) {
++        page.client().set_audio_playback_volume(page.id(), static_cast<float>(m_page_volume));
++    });
++}
++
++}
+diff --git a/Libraries/LibWebView/HostHooks.h b/Libraries/LibWebView/HostHooks.h
+new file mode 100644
+index 00000000..0e7d839a
+--- /dev/null
++++ b/Libraries/LibWebView/HostHooks.h
+@@ -0,0 +1,84 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <AK/Error.h>
++#include <AK/Function.h>
++#include <AK/Optional.h>
++#include <AK/String.h>
++#include <AK/StringView.h>
++#include <AK/Utf16String.h>
++#include <LibGfx/Rect.h>
++#include <LibURL/Origin.h>
++#include <LibURL/URL.h>
++#include <LibWebCommon/HTML/CrossProcessId.h>
++#include <LibWebCommon/WebExtensions/ContentScripts.h>
++#include <LibWebCommon/WebView/LoginKind.h>
++#include <LibWebView/Forward.h>
++
++// What an application that embeds the views asks of a page, or hears from it, without a UI of LibWebView's own.
++// See the methods and callbacks of ViewImplementation that use these.
++namespace WebView {
++
++// A field of a login form that has the focus.
++struct LoginField {
++    Web::HTML::CrossProcessId document_id;
++    // The origin of the document as this process knows it.
++    URL::Origin origin;
++    // Where the field is in the view, in device pixels.
++    Gfx::IntRect rect;
++    // Whether this is the field for a password, rather than for the user name.
++    bool is_password { false };
++    // Whether the form asks for a password that does not exist yet.
++    bool is_for_new_password { false };
++    // Whether the user focused the field with the pointer or the keyboard, rather than the page.
++    bool is_given_by_user { false };
++};
++
++// A login that the user typed or filled in, and that its page went on with.
++struct SubmittedLogin {
++    Web::HTML::CrossProcessId document_id;
++    // The origin of the document as this process knows it.
++    URL::Origin origin;
++    LoginKind kind { LoginKind::Login };
++    // Empty if the page has no field for it.
++    Utf16String username;
++    // The new password for a sign-up or a password change.
++    Utf16String password;
++};
++
++struct PageSource {
++    URL::URL url;
++    URL::URL base_url;
++    String source;
++};
++
++struct ScriptResult {
++    // What the script gave, as JSON, or nothing if there is an error.
++    Optional<String> json;
++    String error;
++};
++
++}
++
++// The requests of the application that the active document of a view answers. Each answers once, with an error if the
++// document goes away.
++namespace WebView::HostRequests {
++
++using OnScriptResult = Function<void(ScriptResult)>;
++using OnPageSource = Function<void(ErrorOr<PageSource>)>;
++
++void run_script(ViewImplementation&, StringView source, OnScriptResult);
++void get_page_source(ViewImplementation&, OnPageSource);
++
++// Returns whether the token is that of a script of the application, rather than of an extension.
++bool did_run_script(WebContentPage&, Web::HTML::CrossProcessId document_id, u64 token, Web::WebExtensions::ContentInjectionOutcome, Optional<String>& result);
++
++void page_did_close(WebContentPage&);
++void document_did_go_away(Web::HTML::CrossProcessId);
++
++}
+diff --git a/Libraries/LibWebView/MediaSessionCoordinator.cpp b/Libraries/LibWebView/MediaSessionCoordinator.cpp
+index 6c9bc667..88526d22 100644
+--- a/Libraries/LibWebView/MediaSessionCoordinator.cpp
++++ b/Libraries/LibWebView/MediaSessionCoordinator.cpp
+@@ -23,31 +23,48 @@ void MediaSessionCoordinator::update(MediaSessionSource source, Optional<Web::Me
+         entry.state = state.release_value();
+         entry.fallback_title = move(fallback_title);
+         publish();
++        view_state_changed(source.view_id);
+         return;
+     }
+     m_sources.append({ source, state.release_value(), move(fallback_title), ++m_activation_sequence });
+     publish();
++    view_state_changed(source.view_id);
+ }
+ 
+ void MediaSessionCoordinator::remove(MediaSessionSource source)
+ {
+-    m_sources.remove_all_matching([&](auto const& entry) { return entry.source == source; });
++    auto was_removed = m_sources.remove_all_matching([&](auto const& entry) { return entry.source == source; });
+     publish();
++    if (was_removed)
++        view_state_changed(source.view_id);
+ }
+ 
+ void MediaSessionCoordinator::remove_view(u64 view_id)
+ {
+-    m_sources.remove_all_matching([&](auto const& entry) { return entry.source.view_id == view_id; });
++    auto was_removed = m_sources.remove_all_matching([&](auto const& entry) { return entry.source.view_id == view_id; });
+     publish();
++    if (was_removed)
++        view_state_changed(view_id);
+ }
+ 
+ void MediaSessionCoordinator::set_fallback_title(u64 view_id, String const& title)
+ {
++    auto has_source = false;
+     for (auto& entry : m_sources) {
+-        if (entry.source.view_id == view_id)
++        if (entry.source.view_id == view_id) {
+             entry.fallback_title = title;
++            has_source = true;
++        }
+     }
+     publish();
++    if (has_source)
++        view_state_changed(view_id);
++}
++
++void MediaSessionCoordinator::view_state_changed(u64 view_id)
++{
++    if (on_view_state_change)
++        on_view_state_change(view_id);
+ }
+ 
+ void MediaSessionCoordinator::set_platform_backend(OwnPtr<MediaSessionPlatformBackend> backend)
+diff --git a/Libraries/LibWebView/MediaSessionCoordinator.h b/Libraries/LibWebView/MediaSessionCoordinator.h
+index 61f23ace..0de8fa83 100644
+--- a/Libraries/LibWebView/MediaSessionCoordinator.h
++++ b/Libraries/LibWebView/MediaSessionCoordinator.h
+@@ -51,6 +51,8 @@ public:
+     // The state, and the action routing, that the view would get if it were the only one with a media session.
+     Optional<NowPlayingState> state_for_view(u64 view_id) const;
+     void handle_action_for_view(u64 view_id, Web::Bindings::MediaSessionAction, Optional<double> seek_offset = {}, Optional<double> seek_time = {}, Optional<bool> fast_seek = {});
++    // What state_for_view() gives for the view may have changed. The view may be on its way out.
++    Function<void(u64 view_id)> on_view_state_change;
+     Function<void(MediaSessionSource, Web::Bindings::MediaSessionAction, Optional<double>, Optional<double>, Optional<bool>)> on_action;
+ 
+ private:
+@@ -62,6 +64,7 @@ private:
+     };
+ 
+     void publish();
++    void view_state_changed(u64 view_id);
+     SourceState const* select_source(Optional<u64> view_id) const;
+     static NowPlayingState now_playing_state_for(SourceState const&);
+     void send_action(SourceState const&, Web::Bindings::MediaSessionAction, Optional<double> seek_offset, Optional<double> seek_time, Optional<bool> fast_seek);
+diff --git a/Libraries/LibWebView/ViewImplementation.cpp b/Libraries/LibWebView/ViewImplementation.cpp
+index 233ff4bf..a20edf7b 100644
+--- a/Libraries/LibWebView/ViewImplementation.cpp
++++ b/Libraries/LibWebView/ViewImplementation.cpp
+@@ -172,6 +172,7 @@ ViewImplementation::~ViewImplementation()
+     report_blocked_requests();
+     if (m_pending_screenshot_request_id.has_value())
+         Application::the().cancel_screenshot(*m_pending_screenshot_request_id);
++    fail_screenshots_to_memory();
+     Application::the().media_session_coordinator().remove_view(view_id());
+     // The frontend may be torn down already, so clearing the ongoing navigation must not report a URL change to it, nor
+     // cancelling the view's location requests or closing the view's page (which revokes its audio playback and capture)
+@@ -4878,7 +4879,10 @@ void ViewImplementation::prepare_page_for_navigable(WebContentPage& page)
+         page.async_attach_debugger();
+     // The page's sound plays while it hosts the tab's documents, unless the tab is muted.
+     page.client().set_audio_playback_mute_state(page.id(), m_mute_state);
++    page.client().set_audio_playback_volume(page.id(), static_cast<float>(m_page_volume));
+     page.client().authorize_audio_playback(page.id());
++    if (m_reports_login_forms)
++        page.async_set_reports_login_forms(true);
+     if (Application::browser_options().webdriver_browser_endpoint.has_value())
+         Application::the().push_webdriver_session_config(page);
+     Application::the().apply_view_options({}, *this, page);
+@@ -4935,6 +4939,7 @@ void ViewImplementation::display_page_changed(RefPtr<WebContentPage> previous_pa
+         Application::the().cancel_screenshot(*request_id);
+     if (auto pending_screenshot = move(m_pending_screenshot))
+         pending_screenshot->reject(Error::from_string_literal("The displayed page changed before taking the screenshot"));
++    fail_screenshots_to_memory();
+     if (auto pending_info_request = move(m_pending_info_request))
+         pending_info_request->reject(Error::from_string_literal("The displayed page changed before sending its info"));
+ 
+@@ -5747,6 +5752,7 @@ void ViewImplementation::handle_web_content_process_crash(WebContentCrashReason
+             Application::the().cancel_screenshot(*request_id);
+         if (auto pending_screenshot = move(m_pending_screenshot))
+             pending_screenshot->reject(Error::from_string_literal("The tab closed before taking the screenshot"));
++        fail_screenshots_to_memory();
+         if (auto pending_info_request = move(m_pending_info_request))
+             pending_info_request->reject(Error::from_string_literal("The tab closed before sending its page info"));
+         answer_pending_console_input_completions();
+diff --git a/Libraries/LibWebView/ViewImplementation.h b/Libraries/LibWebView/ViewImplementation.h
+index 1f1d6a22..9c7beae6 100644
+--- a/Libraries/LibWebView/ViewImplementation.h
++++ b/Libraries/LibWebView/ViewImplementation.h
+@@ -86,6 +86,7 @@
+ #include <LibWebView/ExternalURLHandler.h>
+ #include <LibWebView/Forward.h>
+ #include <LibWebView/HistoryVisitTransition.h>
++#include <LibWebView/HostHooks.h>
+ #include <LibWebView/PageBackingStores.h>
+ #include <LibWebView/PageCoverHold.h>
+ #include <LibWebView/PasskeyPrompts.h>
+@@ -531,6 +532,7 @@ public:
+ 
+     void get_source();
+     bool can_view_source() const;
++    void get_page_source(Function<void(ErrorOr<PageSource>)> on_complete);
+     void did_start_showing_page_source();
+ 
+     bool can_report_website_issue() const;
+@@ -609,6 +611,9 @@ public:
+     void debug_request(ByteString const& request, ByteString const& argument = {});
+ 
+     void run_javascript(String const&);
++    // Runs the script in the active document of the tab, in a world that the page's scripts do not see, once the document
++    // is parsed. The result is that of the last statement, or what it settles to if it is a promise, as JSON.
++    void run_javascript_with_result(StringView source, Function<void(ScriptResult)> on_complete);
+     void js_console_input(String const&);
+     void exit_fullscreen();
+     void deny_fullscreen_window();
+@@ -678,6 +683,10 @@ public:
+     void toggle_page_mute_state();
+     void set_page_mute_state(Web::HTML::MuteState);
+ 
++    // From 0 to 1, on top of the volume that the page sets itself.
++    double page_volume() const { return m_page_volume; }
++    void set_page_volume(double);
++
+     // The tab plays audio while the AudioServer has recently heard any page of it.
+     void update_audibility(Badge<WebContentPage>) { update_audibility(); }
+     void did_release_page(Badge<CanonicalTraversable>);
+@@ -743,6 +752,13 @@ public:
+     NonnullRefPtr<Core::Promise<LexicalPath>> take_screenshot(ScreenshotType);
+     void take_and_save_screenshot(ScreenshotType);
+     void save_screenshot(Gfx::Bitmap const&);
++
++    // These hand the screenshot to the application, rather than save it, and any number of them can be under way. The
++    // area is in CSS pixels, relative to the document.
++    using OnScreenshot = Function<void(ErrorOr<NonnullRefPtr<Gfx::Bitmap const>>)>;
++    void take_screenshot_to_memory(ScreenshotType, OnScreenshot);
++    void take_area_screenshot_to_memory(Gfx::IntRect area, OnScreenshot);
++
+     NonnullRefPtr<Core::Promise<LexicalPath>> take_dom_node_screenshot(Web::UniqueNodeID);
+     virtual void did_receive_screenshot(Badge<ViewImplementation>, Gfx::ShareableBitmap const&);
+ 
+@@ -891,6 +907,11 @@ public:
+     Function<void(Gfx::IntPoint position, Utf16String const& message)> on_show_validation_message;
+     Function<void(u64 request_id, Gfx::IntRect select_rect, float item_font_size, Vector<Web::HTML::SelectItem> items)> on_request_select_dropdown;
+     Function<void()> on_close_select_dropdown;
++    // These come only while set_reports_login_forms() has the pages report them, for http and https documents with the
++    // origin of the tab's top-level document.
++    Function<void(LoginField const&)> on_login_field_focus;
++    Function<void(Web::HTML::CrossProcessId document_id)> on_login_field_blur;
++    Function<void(SubmittedLogin const&)> on_login_submit;
+     Function<void(Web::KeyEvent const&)> on_finish_handling_key_event;
+     Function<void(Web::MouseEvent const&, Web::EventResult)> on_finish_handling_mouse_event;
+     Function<void(Compositing::PictureInPictureControl)> on_picture_in_picture_control_activated;
+@@ -930,6 +951,11 @@ public:
+     void did_close_select_dropdown(Badge<WebContentPage>, WebContentPage&);
+     void did_request_select_dropdown(Badge<WebContentPage>, WebContentPage& requesting_page, u64 page_request_id, Gfx::IntRect select_rect, float item_font_size, Vector<Web::HTML::SelectItem> items);
+ 
++    void set_reports_login_forms(bool);
++    // Fills the login form of the document with what the user chose, if the document still is active and has the origin.
++    // Returns whether the page was asked to.
++    bool fill_login(Web::HTML::CrossProcessId document_id, URL::Origin const& expected_origin, Utf16String const& username, Utf16String const& password);
++
+     // Something the UI shows about this view may have changed, like whether it can undo or show its source.
+     virtual void did_change_state() { }
+ 
+@@ -1377,6 +1403,14 @@ protected:
+ 
+     RefPtr<Core::Promise<LexicalPath>> m_pending_screenshot;
+     Optional<Compositing::ScreenshotRequestId> m_pending_screenshot_request_id;
++    struct ScreenshotToMemory {
++        Compositing::ScreenshotRequestId request_id;
++        OnScreenshot on_complete;
++    };
++    Compositing::ScreenshotRequestId request_screenshot_to_memory(OnScreenshot);
++    void fail_screenshots_to_memory();
++    HashMap<u64, ScreenshotToMemory> m_screenshots_to_memory;
++    u64 m_next_screenshot_to_memory_id { 1 };
+     RefPtr<Core::Promise<String>> m_pending_info_request;
+ 
+     u64 m_next_webdriver_user_prompt_request_id { 0 };
+@@ -1441,6 +1475,8 @@ protected:
+     Web::ScreenWakeLockState m_screen_wake_lock_state { Web::ScreenWakeLockState::Released };
+ 
+     Web::HTML::MuteState m_mute_state { Web::HTML::MuteState::Unmuted };
++    double m_page_volume { 1 };
++    bool m_reports_login_forms { false };
+ 
+     CanonicalTraversable* m_top_level_traversable { nullptr };
+     bool m_reports_session_history { false };
+diff --git a/Libraries/LibWebView/WebContentClient.cpp b/Libraries/LibWebView/WebContentClient.cpp
+index 9827df69..ed382941 100644
+--- a/Libraries/LibWebView/WebContentClient.cpp
++++ b/Libraries/LibWebView/WebContentClient.cpp
+@@ -1721,6 +1721,8 @@ ErrorOr<void> WebContentClient::initialize_audio_server_controller()
+     // A muted group is never heard: the mutes land before the authorizations.
+     for (auto group : m_muted_audio_playback_groups)
+         m_audio_server_client->async_mute_playback_group(m_audio_tab_id, group);
++    for (auto const& [group, volume] : m_audio_playback_group_volumes)
++        m_audio_server_client->async_set_playback_group_volume(m_audio_tab_id, group, volume);
+     for (auto group : m_authorized_audio_playback_groups)
+         TRY(tell_audio_server_of_playback_authorization(group));
+     return {};
+@@ -1958,10 +1960,24 @@ void WebContentClient::set_audio_playback_mute_state(Web::PageId page_id, Web::H
+     }
+ }
+ 
++void WebContentClient::set_audio_playback_volume(Web::PageId page_id, float volume)
++{
++    auto group = audio_playback_group(page_id);
++    if (volume == m_audio_playback_group_volumes.get(group).value_or(1.0f))
++        return;
++    if (volume == 1.0f)
++        m_audio_playback_group_volumes.remove(group);
++    else
++        m_audio_playback_group_volumes.set(group, volume);
++    if (m_audio_server_client && m_audio_server_client->is_open())
++        m_audio_server_client->async_set_playback_group_volume(m_audio_tab_id, group, volume);
++}
++
+ void WebContentClient::forget_audio_playback(Web::PageId page_id)
+ {
+     revoke_audio_playback(page_id);
+     set_audio_playback_mute_state(page_id, Web::HTML::MuteState::Unmuted);
++    set_audio_playback_volume(page_id, 1.0f);
+ }
+ 
+ ErrorOr<void> WebContentClient::tell_audio_server_of_playback_authorization(Audio::PlaybackGroupId group)
+diff --git a/Libraries/LibWebView/WebContentClient.h b/Libraries/LibWebView/WebContentClient.h
+index 9cb65665..66ad8629 100644
+--- a/Libraries/LibWebView/WebContentClient.h
++++ b/Libraries/LibWebView/WebContentClient.h
+@@ -253,6 +253,8 @@ public:
+     void revoke_audio_playback(Web::PageId);
+     // Muting the page leaves its sound out whether or not it is authorized, and authorizes nothing.
+     void set_audio_playback_mute_state(Web::PageId, Web::HTML::MuteState);
++    // From 0 to 1.
++    void set_audio_playback_volume(Web::PageId, float);
+     void forget_audio_playback(Web::PageId);
+     void replay_compositor_view_state_after_reconnect(Badge<Application>);
+     void notify_compositor_process_reconnected(Badge<Application>);
+@@ -434,6 +436,8 @@ private:
+     // Likewise, the AudioServer is told again of the groups it may play, and of those the user has muted.
+     HashTable<Audio::PlaybackGroupId> m_authorized_audio_playback_groups;
+     HashTable<Audio::PlaybackGroupId> m_muted_audio_playback_groups;
++    // The groups whose volume the user turned down.
++    HashMap<Audio::PlaybackGroupId, float> m_audio_playback_group_volumes;
+     AudioServerActivity m_audio_server_activity {
+         [this](Audio::PlaybackGroupId group, Audio::Audibility audibility) { did_change_audio_playback_audibility(group, audibility); },
+         [this] { update_audio_capture_indicators(); },
+diff --git a/Libraries/LibWebView/WebContentPage.cpp b/Libraries/LibWebView/WebContentPage.cpp
+index a84ba218..03a09673 100644
+--- a/Libraries/LibWebView/WebContentPage.cpp
++++ b/Libraries/LibWebView/WebContentPage.cpp
+@@ -55,6 +55,7 @@
+ #include <LibWebView/ExtensionWebRequests.h>
+ #include <LibWebView/FileSystemStore.h>
+ #include <LibWebView/GamepadManager.h>
++#include <LibWebView/HostHooks.h>
+ #include <LibWebView/IndexedDBRegistry.h>
+ #include <LibWebView/NavigationLoader.h>
+ #include <LibWebView/NavigationRequest.h>
+@@ -798,6 +799,7 @@ void WebContentPage::close()
+     ExtensionIdentity::page_did_close(*this);
+     ExtensionPorts::page_did_close(*this);
+     ExtensionContentScripts::page_did_close(*this);
++    HostRequests::page_did_close(*this);
+     ExtensionWebRequests::page_did_close(*this);
+     ExtensionWebNavigation::page_did_close(*this);
+     // NB: What the user is being asked for a request of this page goes away with the page.
+@@ -2673,6 +2675,8 @@ void WebContentPage::did_reply_to_extension_event(Web::HTML::CrossProcessId docu
+ 
+ void WebContentPage::did_inject_extension_content(Web::HTML::CrossProcessId document_id, u64 token, Web::WebExtensions::ContentInjectionOutcome outcome, Optional<String> result)
+ {
++    if (HostRequests::did_run_script(*this, document_id, token, outcome, result))
++        return;
+     ExtensionContentScripts::did_inject(*this, document_id, token, outcome, move(result));
+ }
+ 
+diff --git a/Libraries/LibWebView/WebContentPage.h b/Libraries/LibWebView/WebContentPage.h
+index 54d7cda2..1a118b8a 100644
+--- a/Libraries/LibWebView/WebContentPage.h
++++ b/Libraries/LibWebView/WebContentPage.h
+@@ -427,6 +427,9 @@ private:
+     virtual void did_request_get_assertion(u64 request_id, Web::HTML::CrossProcessId document_id, Web::WebAuthentication::GetAssertionRequest request) override;
+     virtual void did_cancel_web_authentication_request(u64 request_id) override;
+     virtual void did_focus_web_authentication_field(Web::HTML::CrossProcessId document_id) override;
++    virtual void did_focus_login_field(Web::HTML::CrossProcessId document_id, Web::HTML::CrossProcessId local_root_id, Gfx::IntRect field_rect, bool is_password, bool is_for_new_password, bool is_given_by_user) override;
++    virtual void did_blur_login_field(Web::HTML::CrossProcessId document_id) override;
++    virtual void did_submit_login(Web::HTML::CrossProcessId document_id, LoginKind kind, Utf16String username, Utf16String password) override;
+     virtual void did_request_file_picker(Web::HTML::FileFilter accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple_files) override;
+     virtual void did_finish_handling_input_event(u64 event_id, Web::EventResult event_result, Optional<Web::HTML::CrossProcessId> scrolling_navigable_id) override;
+     virtual void did_update_input_method_state(Optional<Web::DevicePixelRect> caret_rect, bool is_enabled, bool is_sensitive, i32 cursor_position, i32 anchor_position, Utf16String text_before_cursor, Utf16String text_after_cursor, Web::HTML::InputMode input_mode) override;
+@@ -508,6 +511,7 @@ private:
+     virtual void did_request_image_context_menu(Web::HTML::CrossProcessId local_root_id, Web::HTML::CrossProcessId navigable_id, Gfx::IntPoint content_position, Web::HTML::PreparedNavigationDescriptor navigation, ByteString, unsigned, bool image_can_be_copied, Optional<Web::HTML::PreparedNavigationDescriptor> link_navigation, Optional<String> image_mime_type) override;
+     virtual void did_request_media_context_menu(Web::HTML::CrossProcessId local_root_id, Web::HTML::CrossProcessId navigable_id, Gfx::IntPoint content_position, ByteString, unsigned, Web::MediaContextMenu menu, Optional<Web::HTML::PreparedNavigationDescriptor> navigation) override;
+     virtual void did_get_highlighted_source(String html) override;
++    virtual void did_get_page_source(u64 request_id, Web::HTML::CrossProcessId document_id, URL::URL base_url, String source) override;
+     virtual void did_get_debugger_environments(u64 request_id, Optional<String> error, Vector<DebuggerEnvironment> environments) override;
+     virtual void did_evaluate_javascript_in_debugger_frame(u64 request_id, Optional<String> error, DebuggerEvaluationResult result) override;
+     virtual void did_get_debugger_object_properties(u64 request_id, Optional<String> error, DebuggerObjectProperties properties) override;
+diff --git a/Services/AudioServer/AudioServerControl.ipc b/Services/AudioServer/AudioServerControl.ipc
+index d423aac1..393a3eed 100644
+--- a/Services/AudioServer/AudioServerControl.ipc
++++ b/Services/AudioServer/AudioServerControl.ipc
+@@ -23,4 +23,7 @@ endpoint AudioServerControl
+     // The playback groups the user has muted: their streams play into nothing, whether or not they are authorized.
+     mute_playback_group(u64 tab_id, Audio::PlaybackGroupId group) =|
+     unmute_playback_group(u64 tab_id, Audio::PlaybackGroupId group) =|
++
++    // From 0 to 1, on top of the gain of each stream of the group.
++    set_playback_group_volume(u64 tab_id, Audio::PlaybackGroupId group, float volume) =|
+ }
+diff --git a/Services/AudioServer/ControlConnection.cpp b/Services/AudioServer/ControlConnection.cpp
+index f129d5bd..b7ea02f5 100644
+--- a/Services/AudioServer/ControlConnection.cpp
++++ b/Services/AudioServer/ControlConnection.cpp
+@@ -62,4 +62,9 @@ void ControlConnection::unmute_playback_group(u64 tab_id, Audio::PlaybackGroupId
+     Tabs::the().set_playback_group_mute_state(tab_id, group, Audio::PlaybackGroupMuteState::Unmuted);
+ }
+ 
++void ControlConnection::set_playback_group_volume(u64 tab_id, Audio::PlaybackGroupId group, float volume)
++{
++    Tabs::the().set_playback_group_volume(tab_id, group, volume);
++}
++
+ }
+diff --git a/Services/AudioServer/ControlConnection.h b/Services/AudioServer/ControlConnection.h
+index 10853289..3046e62e 100644
+--- a/Services/AudioServer/ControlConnection.h
++++ b/Services/AudioServer/ControlConnection.h
+@@ -33,6 +33,7 @@ private:
+     virtual void revoke_playback_group(u64 tab_id, Audio::PlaybackGroupId group) override;
+     virtual void mute_playback_group(u64 tab_id, Audio::PlaybackGroupId group) override;
+     virtual void unmute_playback_group(u64 tab_id, Audio::PlaybackGroupId group) override;
++    virtual void set_playback_group_volume(u64 tab_id, Audio::PlaybackGroupId group, float volume) override;
+ };
+ 
+ }
+diff --git a/Services/AudioServer/PlaybackStreamMixer.cpp b/Services/AudioServer/PlaybackStreamMixer.cpp
+index 078555ac..879cda77 100644
+--- a/Services/AudioServer/PlaybackStreamMixer.cpp
++++ b/Services/AudioServer/PlaybackStreamMixer.cpp
+@@ -183,6 +183,15 @@ void PlaybackStreamMixer::set_group_mute_state(PlaybackGroupId group, PlaybackGr
+     }
+ }
+ 
++void PlaybackStreamMixer::set_group_volume(PlaybackGroupId group, float volume)
++{
++    MutexLocker locker(m_state->m_mutex);
++    if (volume == 1.0f)
++        m_state->m_group_volumes.remove(group);
++    else
++        m_state->m_group_volumes.set(group, volume);
++}
++
+ void PlaybackStreamMixer::group_became_audible(PlaybackGroupId group)
+ {
+     {
+@@ -535,8 +544,9 @@ ReadonlySpan<float> PlaybackStreamMixer::MixState::mix_into(Span<float> output_b
+                 group_mix.peak = max(group_mix.peak, fabsf(sample));
+             if (m_muted_groups.contains(group))
+                 continue;
++            auto volume = m_group_volumes.get(group).value_or(1.0f);
+             for (size_t i = 0; i < buffer.size(); ++i)
+-                buffer[i] += samples[i];
++                buffer[i] += samples[i] * volume;
+             if (group_mix.peak >= AUDIBLE_PEAK)
+                 an_unmuted_group_is_audible = true;
+         }
+diff --git a/Services/AudioServer/PlaybackStreamMixer.h b/Services/AudioServer/PlaybackStreamMixer.h
+index 40808afe..678d26f1 100644
+--- a/Services/AudioServer/PlaybackStreamMixer.h
++++ b/Services/AudioServer/PlaybackStreamMixer.h
+@@ -78,6 +78,8 @@ public:
+     void set_client_group(MixerClientId, Optional<PlaybackGroupId>);
+     void set_group_authorization(PlaybackGroupId, PlaybackGroupAuthorization);
+     void set_group_mute_state(PlaybackGroupId, PlaybackGroupMuteState);
++    // On top of the gain of each stream. A group counts as audible whatever its volume, as a muted one does.
++    void set_group_volume(PlaybackGroupId, float);
+     void remove_client(MixerClientId);
+     void resume_client(MixerClientId);
+     // on_drained runs on the control thread once the ring has played out, or at once if the drain is made moot.
+@@ -135,6 +137,8 @@ private:
+         HashMap<MixerClientId, Client> m_clients;
+         HashTable<PlaybackGroupId> m_authorized_groups;
+         HashTable<PlaybackGroupId> m_muted_groups;
++        // The volume of each group that does not play at full volume.
++        HashMap<PlaybackGroupId, float> m_group_volumes;
+ 
+         // The combined sound of each authorized group's streams in the current device buffer, and its peak.
+         struct GroupMix {
+diff --git a/Services/AudioServer/Tabs.cpp b/Services/AudioServer/Tabs.cpp
+index 2066c462..698c1979 100644
+--- a/Services/AudioServer/Tabs.cpp
++++ b/Services/AudioServer/Tabs.cpp
+@@ -132,6 +132,10 @@ Tabs::Tab& Tabs::tab_for(u64 tab_id)
+             for (auto group : *muted_groups)
+                 mixer->set_group_mute_state(group, Audio::PlaybackGroupMuteState::Muted);
+         }
++        if (auto volumes = m_playback_group_volumes.get(tab_id); volumes.has_value()) {
++            for (auto const& [group, volume] : *volumes)
++                mixer->set_group_volume(group, volume);
++        }
+         mixer->on_group_audibility_changed = [this, tab_id](Audio::PlaybackGroupId group, Audio::Audibility audibility) {
+             if (auto control_connection = m_control_connection.strong_ref())
+                 control_connection->async_playback_group_audibility_changed(tab_id, group, audibility);
+@@ -234,6 +238,19 @@ void Tabs::set_playback_group_mute_state(u64 tab_id, Audio::PlaybackGroupId grou
+         tab->mixer->set_group_mute_state(group, mute_state);
+ }
+ 
++void Tabs::set_playback_group_volume(u64 tab_id, Audio::PlaybackGroupId group, float volume)
++{
++    if (volume != 1.0f) {
++        m_playback_group_volumes.ensure(tab_id).set(group, volume);
++    } else if (auto volumes = m_playback_group_volumes.get(tab_id); volumes.has_value()) {
++        volumes->remove(group);
++        if (volumes->is_empty())
++            m_playback_group_volumes.remove(tab_id);
++    }
++    if (auto tab = m_tabs.get(tab_id); tab.has_value())
++        tab->mixer->set_group_volume(group, volume);
++}
++
+ void Tabs::request_capture_permission(u64 tab_id, ByteString const& device_id, Audio::PlaybackGroupId group, Function<void(bool)> on_decided)
+ {
+     auto control_connection = m_control_connection.strong_ref();
+diff --git a/Services/AudioServer/Tabs.h b/Services/AudioServer/Tabs.h
+index 2687849d..7b44c084 100644
+--- a/Services/AudioServer/Tabs.h
++++ b/Services/AudioServer/Tabs.h
+@@ -48,6 +48,7 @@ public:
+     // clients, present and future, since a client can reconnect while the Browser's word stands.
+     void set_playback_group_authorization(u64 tab_id, Audio::PlaybackGroupId, Audio::PlaybackGroupAuthorization);
+     void set_playback_group_mute_state(u64 tab_id, Audio::PlaybackGroupId, Audio::PlaybackGroupMuteState);
++    void set_playback_group_volume(u64 tab_id, Audio::PlaybackGroupId, float volume);
+ 
+ private:
+     struct Tab {
+@@ -64,6 +65,8 @@ private:
+     HashTable<u64> m_tabs_with_capture_permission;
+     HashMap<u64, HashTable<Audio::PlaybackGroupId>> m_authorized_playback_groups;
+     HashMap<u64, HashTable<Audio::PlaybackGroupId>> m_muted_playback_groups;
++    // The volume of each group that does not play at full volume.
++    HashMap<u64, HashMap<Audio::PlaybackGroupId, float>> m_playback_group_volumes;
+     RefPtr<Audio::CaptureDevices> m_capture_devices;
+     int m_next_client_id { 1 };
+     Audio::AudioOutput m_audio_output { Audio::AudioOutput::Platform };
+diff --git a/Services/WebContent/ConnectionFromClient.cpp b/Services/WebContent/ConnectionFromClient.cpp
+index 782de71f..acf83cf7 100644
+--- a/Services/WebContent/ConnectionFromClient.cpp
++++ b/Services/WebContent/ConnectionFromClient.cpp
+@@ -70,6 +70,7 @@
+ #include <LibWeb/HTML/HistoryExecutor.h>
+ #include <LibWeb/HTML/LocalNavigable.h>
+ #include <LibWeb/HTML/LocalTraversableNavigable.h>
++#include <LibWeb/HTML/LoginForms.h>
+ #include <LibWeb/HTML/NavigableContainer.h>
+ #include <LibWeb/HTML/RemoteNavigable.h>
+ #include <LibWeb/HTML/Scripting/DevToolsConsole.h>
+@@ -1717,6 +1718,33 @@ void ConnectionFromClient::get_source(Web::PageId page_id)
+     }
+ }
+ 
++void ConnectionFromClient::get_page_source(Web::PageId page_id, u64 request_id)
++{
++    auto page = this->page(page_id);
++    if (!page.has_value())
++        return;
++    // NB: The Browser stops waiting when the document goes away.
++    if (auto document = page->page().local_traversable()->active_document())
++        async_did_get_page_source(page_id, request_id, document->id(), document->base_url(), document->source().to_utf8());
++}
++
++void ConnectionFromClient::set_reports_login_forms(Web::PageId page_id, bool reports_login_forms)
++{
++    if (auto page = this->page(page_id); page.has_value())
++        page->page().set_reports_login_forms(reports_login_forms);
++}
++
++void ConnectionFromClient::fill_login(Web::PageId page_id, Web::HTML::CrossProcessId navigable_id, Web::HTML::CrossProcessId document_id, URL::Origin expected_origin, Utf16String username, Utf16String password)
++{
++    auto page = this->page(page_id);
++    auto* navigable = page.has_value() ? as_if<Web::HTML::LocalNavigable>(page->page().navigable_with_id(navigable_id).ptr()) : nullptr;
++    auto document = navigable ? navigable->active_document() : nullptr;
++    // NB: The user chose the login for the document that the Browser knew then, and no other gets it.
++    if (!document || document->id() != document_id || !document->origin().is_same_origin(expected_origin))
++        return;
++    Web::HTML::LoginForms::fill(*document, username, password);
++}
++
+ void ConnectionFromClient::inspect_dom_tree(Web::PageId page_id)
+ {
+     if (auto page = this->page(page_id); page.has_value()) {
+@@ -3013,6 +3041,12 @@ void ConnectionFromClient::take_document_screenshot(Web::PageId page_id, Composi
+     page->queue_screenshot_task(request_id, {}, from_the_viewport ? Web::ScreenshotOrigin::Viewport : Web::ScreenshotOrigin::Document);
+ }
+ 
++void ConnectionFromClient::take_area_screenshot(Web::PageId page_id, Compositing::ScreenshotRequestId request_id, Optional<Gfx::IntRect> area)
++{
++    if (auto page = this->page(page_id); page.has_value())
++        page->page().queue_area_screenshot_task(request_id, area.map([](auto const& rect) { return rect.template to_type<Web::CSSPixels>(); }));
++}
++
+ void ConnectionFromClient::take_dom_node_screenshot(Web::PageId page_id, Compositing::ScreenshotRequestId request_id, Web::UniqueNodeID node_id)
+ {
+     auto page = this->page(page_id);
+diff --git a/Services/WebContent/ConnectionFromClient.h b/Services/WebContent/ConnectionFromClient.h
+index e69fc2af..deafc545 100644
+--- a/Services/WebContent/ConnectionFromClient.h
++++ b/Services/WebContent/ConnectionFromClient.h
+@@ -194,6 +194,9 @@ private:
+     virtual void pinch_event(Web::PageId page_id, Optional<Web::HTML::CrossProcessId> navigable_id, Web::PinchEvent, u64 after_keyboard_dispatch_id) override;
+     virtual void debug_request(Web::PageId page_id, ByteString, ByteString) override;
+     virtual void get_source(Web::PageId page_id) override;
++    virtual void get_page_source(Web::PageId page_id, u64 request_id) override;
++    virtual void set_reports_login_forms(Web::PageId page_id, bool reports_login_forms) override;
++    virtual void fill_login(Web::PageId page_id, Web::HTML::CrossProcessId navigable_id, Web::HTML::CrossProcessId document_id, URL::Origin expected_origin, Utf16String username, Utf16String password) override;
+     virtual void inspect_dom_tree(Web::PageId page_id) override;
+     virtual void inspect_storage(Web::PageId page_id, Web::StorageAPI::StorageEndpointType storage_endpoint, u64 request_id) override;
+     // Web::StorageAPI::StorageAreaMirrorClient: the mirrors' link to the browser process, which owns the storage.
+@@ -367,6 +370,7 @@ private:
+     virtual void toggle_media_controls_state(Web::PageId page_id) override;
+ 
+     virtual void take_document_screenshot(Web::PageId page_id, Compositing::ScreenshotRequestId, bool from_the_viewport) override;
++    virtual void take_area_screenshot(Web::PageId page_id, Compositing::ScreenshotRequestId, Optional<Gfx::IntRect> area) override;
+     virtual void take_dom_node_screenshot(Web::PageId page_id, Compositing::ScreenshotRequestId, Web::UniqueNodeID node_id) override;
+     virtual void screenshot_finished(Web::PageId page_id, Compositing::ScreenshotRequestId) override;
+ 
+diff --git a/Services/WebContent/PageClient.cpp b/Services/WebContent/PageClient.cpp
+index 6a9b10f6..56323656 100644
+--- a/Services/WebContent/PageClient.cpp
++++ b/Services/WebContent/PageClient.cpp
+@@ -1555,6 +1555,21 @@ void PageClient::page_did_focus_web_authentication_field(Web::HTML::CrossProcess
+     client().async_did_focus_web_authentication_field(m_id, document_id);
+ }
+ 
++void PageClient::page_did_focus_login_field(Web::HTML::CrossProcessId document_id, Web::HTML::CrossProcessId local_root_id, Web::DevicePixelRect field_rect, bool is_password, bool is_for_new_password, bool is_given_by_user)
++{
++    client().async_did_focus_login_field(m_id, document_id, local_root_id, field_rect.to_type<int>(), is_password, is_for_new_password, is_given_by_user);
++}
++
++void PageClient::page_did_blur_login_field(Web::HTML::CrossProcessId document_id)
++{
++    client().async_did_blur_login_field(m_id, document_id);
++}
++
++void PageClient::page_did_submit_login(Web::HTML::CrossProcessId document_id, WebView::LoginKind kind, Utf16String const& username, Utf16String const& password)
++{
++    client().async_did_submit_login(m_id, document_id, kind, username, password);
++}
++
+ bool PageClient::page_did_request_is_user_verifying_platform_authenticator_available()
+ {
+     return client().did_request_is_user_verifying_platform_authenticator_available(m_id);
+diff --git a/Services/WebContent/PageClient.h b/Services/WebContent/PageClient.h
+index 29ed98af..f16e65b5 100644
+--- a/Services/WebContent/PageClient.h
++++ b/Services/WebContent/PageClient.h
+@@ -379,6 +379,9 @@ private:
+     virtual void page_did_request_get_assertion(u64 request_id, Web::HTML::CrossProcessId document_id, Web::WebAuthentication::GetAssertionRequest const&) override;
+     virtual void page_did_cancel_web_authentication_request(u64 request_id) override;
+     virtual void page_did_focus_web_authentication_field(Web::HTML::CrossProcessId document_id) override;
++    virtual void page_did_focus_login_field(Web::HTML::CrossProcessId document_id, Web::HTML::CrossProcessId local_root_id, Web::DevicePixelRect field_rect, bool is_password, bool is_for_new_password, bool is_given_by_user) override;
++    virtual void page_did_blur_login_field(Web::HTML::CrossProcessId document_id) override;
++    virtual void page_did_submit_login(Web::HTML::CrossProcessId document_id, WebView::LoginKind, Utf16String const& username, Utf16String const& password) override;
+     virtual bool page_did_request_is_user_verifying_platform_authenticator_available() override;
+     virtual void page_did_finish_test(Utf16String const& text) override;
+     virtual void page_did_receive_reference_test_metadata(JsonValue) override;
+diff --git a/Services/WebContent/WebContentClient.ipc b/Services/WebContent/WebContentClient.ipc
+index d868c608..67e96766 100644
+--- a/Services/WebContent/WebContentClient.ipc
++++ b/Services/WebContent/WebContentClient.ipc
+@@ -84,6 +84,7 @@
+ #include <LibWebCommon/WebView/DOMNodeProperties.h>
+ #include <LibWebCommon/WebView/Debugger.h>
+ #include <LibWebCommon/WebView/DictionaryLookup.h>
++#include <LibWebCommon/WebView/LoginKind.h>
+ #include <LibWebCommon/Permissions/Permissions.h>
+ #include <LibWebCommon/WebView/Mutation.h>
+ #include <LibWebCommon/WebView/PageInfo.h>
+@@ -153,6 +154,7 @@ endpoint WebContentClient routed by Web::PageId page_id
+     did_request_accept_dialog(Web::PageId page_id) =|
+     did_request_dismiss_dialog(Web::PageId page_id) =|
+     did_get_highlighted_source(Web::PageId page_id, String html) =|
++    did_get_page_source(Web::PageId page_id, u64 request_id, Web::HTML::CrossProcessId document_id, URL::URL base_url, String source) =|
+ 
+     did_inspect_dom_tree(Web::PageId page_id, String dom_tree) =|
+     did_inspect_storage(Web::PageId page_id, u64 request_id, String storage_items) =|
+@@ -314,6 +316,9 @@ endpoint WebContentClient routed by Web::PageId page_id
+     did_request_get_assertion(Web::PageId page_id, u64 request_id, Web::HTML::CrossProcessId document_id, Web::WebAuthentication::GetAssertionRequest request) =|
+     did_cancel_web_authentication_request(Web::PageId page_id, u64 request_id) =|
+     did_focus_web_authentication_field(Web::PageId page_id, Web::HTML::CrossProcessId document_id) =|
++    did_focus_login_field(Web::PageId page_id, Web::HTML::CrossProcessId document_id, Web::HTML::CrossProcessId local_root_id, Gfx::IntRect field_rect, bool is_password, bool is_for_new_password, bool is_given_by_user) =|
++    did_blur_login_field(Web::PageId page_id, Web::HTML::CrossProcessId document_id) =|
++    did_submit_login(Web::PageId page_id, Web::HTML::CrossProcessId document_id, WebView::LoginKind kind, Utf16String username, Utf16String password) =|
+     [NotRouted] did_request_is_user_verifying_platform_authenticator_available(Web::PageId page_id) => (bool is_available)
+     [NotRouted] did_request_virtual_authenticator_command_for_testing(Web::PageId page_id, String command, String parameters) => (String result)
+     did_request_file_picker(Web::PageId page_id, Web::HTML::FileFilter accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple_files) =|
+diff --git a/Services/WebContent/WebContentServer.ipc b/Services/WebContent/WebContentServer.ipc
+index 53bcc044..1e25fda8 100644
+--- a/Services/WebContent/WebContentServer.ipc
++++ b/Services/WebContent/WebContentServer.ipc
+@@ -191,6 +191,9 @@ endpoint WebContentServer routed by Web::PageId page_id
+ 
+     debug_request(Web::PageId page_id, ByteString request, ByteString argument) =|
+     get_source(Web::PageId page_id) =|
++    get_page_source(Web::PageId page_id, u64 request_id) =|
++    set_reports_login_forms(Web::PageId page_id, bool reports_login_forms) =|
++    fill_login(Web::PageId page_id, Web::HTML::CrossProcessId navigable_id, Web::HTML::CrossProcessId document_id, URL::Origin expected_origin, Utf16String username, Utf16String password) =|
+     inspect_dom_tree(Web::PageId page_id) =|
+     inspect_storage(Web::PageId page_id, Web::StorageAPI::StorageEndpointType storage_endpoint, u64 request_id) =|
+     storage_area_changed(Web::StorageAPI::StorageAreaId area_id, Optional<Utf16String> key, Optional<Utf16String> old_value, Optional<Utf16String> new_value, String url) =|
+@@ -260,6 +263,8 @@ endpoint WebContentServer routed by Web::PageId page_id
+ 
+     // Has the compositor take the screenshot the Browser asked it for.
+     take_document_screenshot(Web::PageId page_id, Compositing::ScreenshotRequestId request_id, bool from_the_viewport) =|
++    // The area is in CSS pixels, relative to the document. Without one, the screenshot is of what the viewport shows.
++    take_area_screenshot(Web::PageId page_id, Compositing::ScreenshotRequestId request_id, Optional<Gfx::IntRect> area) =|
+     take_dom_node_screenshot(Web::PageId page_id, Compositing::ScreenshotRequestId request_id, Web::UniqueNodeID node_id) =|
+     // The Browser has the screenshot, or no longer wants it, so a compositor that replaces a lost one isn't told of it.
+     screenshot_finished(Web::PageId page_id, Compositing::ScreenshotRequestId request_id) =|

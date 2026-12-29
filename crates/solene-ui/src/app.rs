@@ -1,30 +1,17 @@
 //! Rune app wiring for Solene.
 
-use rune::{App, AppSpec, ColorScheme, Titlebar, Tx};
+use rune::{App, AppSpec, ColorScheme, SharedWindowSpec, Titlebar};
 use solene_core::ConfigStore;
 use solene_engine::Engine;
+use solene_store::{Geometry, Store};
 
+use crate::shell::{self, Shell};
 use crate::state::{
-    DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, SCENES, State, TOOLBAR_HEIGHT,
-    app_clipboard_change_hook, app_ime_hook, desired_color_scheme, on_app_key, poll_state,
-    setup_state, window_focus_hook, window_visibility_hook,
+    DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, State, TOOLBAR_HEIGHT, desired_color_scheme,
+    scenes,
 };
-use crate::view::view;
 
-fn on_close(state: &mut State, _tx: &mut Tx) {
-    state.send_closing_extension_window_report();
-    state.save_session_on_exit();
-    let _ = state.engine.shutdown();
-}
-
-fn on_quit(state: &mut State, _tx: &mut Tx) {
-    // Rune's programmatic quit (inspect `quit`, Ctrl+Q/Quit menu) runs `on_quit`
-    // without `on_close`; shut the engine down here too so the profile database
-    // flushes and helpers are reaped. `Engine::shutdown` is idempotent.
-    state.send_closing_extension_window_report();
-    state.save_session_on_exit();
-    let _ = state.engine.shutdown();
-}
+const MIN_SIZE: (f32, f32) = (480.0, 360.0);
 
 /// Optional launch overrides for the UI shell.
 #[derive(Debug, Clone, Default)]
@@ -102,32 +89,82 @@ fn create_private_data_dir() -> std::io::Result<(std::path::PathBuf, std::fs::Fi
 }
 
 /// Run the Solene UI with launch overrides such as a theme name.
-fn build_app(state: State, initial_scheme: ColorScheme) -> App<State> {
+pub(crate) fn build_app(state: State, initial_scheme: ColorScheme) -> App<Shell> {
     let title = if state.private_window {
         "Solene — Private"
     } else {
         "Solene"
     };
-    let mut spec =
-        AppSpec::without_init(title, (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT), view);
-    spec.min_size = Some((720.0, 480.0));
-    spec.scenes = SCENES;
-    spec.setup = Some(setup_state);
-    spec.poll = Some(poll_state);
-    spec.on_key = Some(on_app_key);
-    spec.with_state(state)
-        .titlebar(
-            Titlebar::new(TOOLBAR_HEIGHT)
-                .controls(false)
-                .own_frame(true),
-        )
+    let geometry = state.geometry;
+    let mut spec = AppSpec::without_init(title, window_size(geometry), shell::view);
+    spec.min_size = Some(MIN_SIZE);
+    spec.scenes = scenes();
+    spec.setup = Some(shell::setup);
+    spec.poll = Some(shell::poll);
+    spec.on_key = Some(shell::key);
+    let mut app = spec.with_state(Shell::from(state));
+    if let Some(geometry) = geometry {
+        app = app.maximized(geometry.maximized);
+        // Wayland places windows itself and never told us where this one was.
+        if (geometry.x, geometry.y) != (0, 0) {
+            app = app.logical_position((geometry.x.into(), geometry.y.into()));
+        }
+    }
+    app.on_placement(shell::placement)
+        .titlebar(titlebar())
         .color_scheme(initial_scheme)
-        .on_close(on_close)
-        .on_quit(on_quit)
-        .on_focus(window_focus_hook)
-        .on_visibility(window_visibility_hook)
-        .on_ime(app_ime_hook)
-        .on_clipboard_change(app_clipboard_change_hook)
+        .keep_running()
+        .on_close(shell::closed)
+        .on_quit(shell::quit)
+        .on_modifiers(shell::modifiers)
+        .on_focus(shell::focus)
+        .on_visibility(shell::visibility)
+        .on_ime(shell::ime)
+        .on_clipboard_change(shell::clipboard)
+}
+
+/// The size from last time, within sane limits.
+fn window_size(geometry: Option<Geometry>) -> (f32, f32) {
+    geometry.map_or((DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT), |g| {
+        (
+            (g.width as f32).clamp(MIN_SIZE.0, 16_000.0),
+            (g.height as f32).clamp(MIN_SIZE.1, 16_000.0),
+        )
+    })
+}
+
+fn titlebar() -> Titlebar {
+    Titlebar::new(TOOLBAR_HEIGHT)
+        .controls(false)
+        .own_frame(true)
+}
+
+/// Any window after the first.
+pub(crate) fn window_spec(key: String, geometry: Option<Geometry>) -> SharedWindowSpec<Shell> {
+    SharedWindowSpec::new(key, "Solene", window_size(geometry), shell::view)
+        .min_size(MIN_SIZE)
+        .poll(shell::poll)
+        .on_key(shell::key)
+        .on_mods(shell::modifiers)
+        .on_focus(shell::focus)
+        .on_visibility(shell::visibility)
+        .on_ime(shell::ime)
+        .on_close(shell::closed)
+        .titlebar(titlebar())
+}
+
+/// A small window for one video, above the others where the desktop allows it.
+pub(crate) fn video_spec(key: String, size: (f32, f32)) -> SharedWindowSpec<Shell> {
+    SharedWindowSpec::new(key, "Picture in picture", size, shell::view)
+        .options(rune::WindowOptions::default().always_on_top(true))
+        .min_size(crate::parts::page::video::smallest(size))
+        .aspect_ratio(size)
+        .poll(shell::poll)
+        .on_key(shell::key)
+        .on_focus(shell::focus)
+        .on_visibility(shell::visibility)
+        .on_close(shell::closed)
+        .titlebar(titlebar())
 }
 
 pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, options: RunOptions) {
@@ -146,11 +183,16 @@ pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, opti
     };
     let data_dir = if options.private_window {
         // Never fall back to the persistent data directory for a private window.
-        ephemeral_data_dir.clone()
+        None
     } else {
         Some(solene_core::default_data_dir())
     };
-    let mut state = State::new_for_app(engine, config_store, data_dir);
+    let store = data_dir.map_or_else(Store::in_memory, |dir| Store::open(&dir));
+    let hub = shell::Hub::new(engine);
+    let geometry = store.session().previous().first().and_then(|w| w.geometry);
+    let mut state = State::new_for_app(hub.port(0), config_store, store);
+    state.hub = Some(hub);
+    state.geometry = geometry;
     if let Some(theme) = options
         .theme
         .as_deref()
@@ -161,6 +203,10 @@ pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, opti
     if options.private_window {
         state.set_private_window(true);
     }
+    state
+        .parts
+        .privacy
+        .use_computer(solene_services::adblock::default_filter_dir());
     if let Some(url) = options.initial_url.as_deref() {
         state.set_pending_initial_url(url.to_string());
     }

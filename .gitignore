@@ -3,3 +3,4 @@ plan.md
 /.engine-work/
 /target/
 /reference/
+.claude/worktrees/
