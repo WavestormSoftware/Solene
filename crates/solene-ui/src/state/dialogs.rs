@@ -295,7 +295,9 @@ impl State {
                     .get(&tab_id)
                     .is_some_and(|at| at.elapsed() < POPUP_GESTURE_WINDOW)
         });
-        let allowed = recent_action || self.popup_allowlist.contains(&site_key);
+        let allowed = recent_action
+            || self.popup_allowlist.contains(&site_key)
+            || crate::parts::privacy::popups_allowed(self, &opener_url);
         if allowed {
             if recent_action && let Some(tab_id) = opener_tab {
                 // One user gesture authorizes one popup, not a burst of popups.

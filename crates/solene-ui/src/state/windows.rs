@@ -25,6 +25,7 @@ impl State {
         state.hub = self.hub.clone();
         state.window_id = window;
         state.private_window = self.private_window;
+        state.parts.privacy = self.parts.privacy.sibling();
         state.geometry = self.geometry.map(|geometry| solene_store::Geometry {
             maximized: false,
             ..geometry

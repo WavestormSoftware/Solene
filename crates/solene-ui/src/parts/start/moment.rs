@@ -39,8 +39,9 @@ impl Watch {
         self.stopped = Some(now);
     }
 
+    /// Unix time in seconds; the store counts in milliseconds.
     pub(crate) fn now(&self) -> i64 {
-        self.stopped.unwrap_or_else(solene_store::now)
+        self.stopped.unwrap_or_else(|| solene_store::now() / 1000)
     }
 
     pub(crate) fn moment(&self) -> Moment {
@@ -84,4 +85,17 @@ fn daylight(now: i64, sky: &Sky, here: &Here) -> Option<String> {
         240..1440 => format!("{name} at {}", here.clock.time_text(at, &here.zone)),
         _ => format!("{name} on {}", date_text(at, now, &here.zone)),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_running_clock_counts_in_seconds() {
+        let real = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let shown = super::Watch::default().moment().now;
+        assert!(shown.abs_diff(real.cast_signed()) <= 2, "{shown} {real}");
+    }
 }

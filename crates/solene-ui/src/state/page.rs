@@ -121,7 +121,8 @@ impl State {
                 self.active_view() == Some(view_id)
             }
             EngineEvent::RequestsBlocked { count, private } => {
-                if !private {
+                // Every window hears this, and it counts once.
+                if !private && self.parts.privacy.leads() {
                     self.store.stats().add_blocked("", count);
                 }
                 false
@@ -135,9 +136,6 @@ impl State {
                 self.page_mut(view_id).login_field.take().is_some()
             }
             EngineEvent::LoginSubmitted(login) => self.on_login_submitted(login),
-            EngineEvent::ExternalLinkRequested { view_id, url } => {
-                self.on_external_link(view_id, url)
-            }
             _ => false,
         }
     }
@@ -157,6 +155,11 @@ impl State {
         }
         self.page_mut(view_id).icon = icon;
         true
+    }
+
+    /// Icons show where someone was, so they go with the history.
+    pub(crate) fn forget_icons(&mut self) {
+        self.icons.borrow_mut().clear();
     }
 
     /// The icon of a site from an earlier visit.
@@ -190,10 +193,6 @@ impl State {
 
     /// Passwords take it from here.
     fn on_login_submitted(&mut self, _login: SubmittedLogin) -> bool {
-        false
-    }
-
-    fn on_external_link(&mut self, _view: ViewId, _url: String) -> bool {
         false
     }
 

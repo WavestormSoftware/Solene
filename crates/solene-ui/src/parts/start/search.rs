@@ -60,7 +60,7 @@ fn known(s: &State, query: &str) -> (Vec<Page>, Vec<Page>) {
             title: entry.title.to_string(),
             visits: entry.visits,
             typed: entry.typed,
-            last_visit: entry.last_visit,
+            last_visit: entry.last_visit / 1000,
         })
         .collect();
     let bookmarks = if query.is_empty() {

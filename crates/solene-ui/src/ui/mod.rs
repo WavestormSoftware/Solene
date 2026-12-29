@@ -10,6 +10,7 @@ mod list;
 mod menu;
 mod notice;
 mod surface;
+mod text_area;
 
 pub(crate) use controls::*;
 pub(crate) use field::*;
@@ -17,6 +18,7 @@ pub(crate) use list::*;
 pub(crate) use menu::*;
 pub(crate) use notice::*;
 pub(crate) use surface::*;
+pub(crate) use text_area::*;
 
 use rune::tok::Family;
 use rune::{Color, El, Icon, TextStyle, el, icon, text};

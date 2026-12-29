@@ -163,7 +163,7 @@ fn furnish(s: &mut State) {
         (0..times).map(move |day| ImportedVisit {
             url: url.to_string(),
             title: title.to_string(),
-            time: now - day * 86_400 - 600,
+            time: now - (day * 86_400 + 600) * 1000,
             transition: Transition::Typed,
         })
     });

@@ -113,8 +113,8 @@ pub(crate) fn dialog(
         .key(key.to_string())
         .box_shadow(shadow(24.0, 64.0, -12.0, if t.dark { 0.7 } else { 0.34 }))
         .cursor(rune::Cursor::Default)
+        // Not `modal_trap` too: that replaces this one and Escape does nothing.
         .modal_tx(true, on(dismiss))
-        .modal_trap()
         .transition(Transition::scale(0.96).combined(Transition::opacity()))
         .transition_motion(t.motion.standard(), t.motion.quick());
     el().key(format!("{key}-scrim"))

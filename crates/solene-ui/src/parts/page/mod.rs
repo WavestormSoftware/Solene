@@ -26,6 +26,7 @@ pub(crate) use card::{area, insets};
 pub(crate) use frameless::chrome;
 #[cfg(test)]
 pub(crate) use layout::viewport_of;
+pub(crate) use problems::{Problem, classify};
 
 #[derive(Default)]
 pub(crate) struct Ui {
