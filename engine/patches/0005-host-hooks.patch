@@ -1,5 +1,5 @@
 diff --git a/Libraries/LibWeb/CMakeLists.txt b/Libraries/LibWeb/CMakeLists.txt
-index e3e879dc..c8ce21d3 100644
+index d19d3216..b5750ec4 100644
 --- a/Libraries/LibWeb/CMakeLists.txt
 +++ b/Libraries/LibWeb/CMakeLists.txt
 @@ -263,6 +263,7 @@ set(SOURCES
@@ -11,7 +11,7 @@ index e3e879dc..c8ce21d3 100644
      HTML/MediaStreamPlayback.cpp
      HTML/MediaTrackBase.cpp
 diff --git a/Libraries/LibWeb/DOM/Document.cpp b/Libraries/LibWeb/DOM/Document.cpp
-index 13d9daa0..180a80c9 100644
+index 35361176..6e772332 100644
 --- a/Libraries/LibWeb/DOM/Document.cpp
 +++ b/Libraries/LibWeb/DOM/Document.cpp
 @@ -150,6 +150,7 @@
@@ -22,7 +22,7 @@ index 13d9daa0..180a80c9 100644
  #include <LibWeb/HTML/MessageEvent.h>
  #include <LibWeb/HTML/MessagePort.h>
  #include <LibWeb/HTML/NavigableContainer.h>
-@@ -5684,6 +5685,7 @@ void Document::destroy()
+@@ -5704,6 +5705,7 @@ void Document::destroy()
      // AD-HOC: The WebExtension API of the document stops working when it goes away.
      WebExtensions::document_is_going_away(*this);
      WebExtensions::document_stopped_being_active(*this);
@@ -30,7 +30,7 @@ index 13d9daa0..180a80c9 100644
  
      page().active_media_session_tracker().document_became_inactive(*this);
      page().cancel_web_authentication_requests_of_document(id());
-@@ -6316,6 +6318,7 @@ void Document::did_stop_being_active_document_in_navigable()
+@@ -6336,6 +6338,7 @@ void Document::did_stop_being_active_document_in_navigable()
      stop_compositor_animation_timers();
      tear_down_layout_tree();
      WebExtensions::document_stopped_being_active(*this);
@@ -158,7 +158,7 @@ index 6b3c1ef0..59b2683b 100644
      void did_pick_color(Optional<Color> picked_color, ColorPickerUpdateState state);
      void did_dismiss_color_picker(Optional<Utf16String> value_before_picker);
 diff --git a/Libraries/LibWeb/HTML/LocalNavigable.cpp b/Libraries/LibWeb/HTML/LocalNavigable.cpp
-index d2ee8b69..650d7b35 100644
+index e6519bad..b8d6a472 100644
 --- a/Libraries/LibWeb/HTML/LocalNavigable.cpp
 +++ b/Libraries/LibWeb/HTML/LocalNavigable.cpp
 @@ -64,6 +64,7 @@
@@ -648,7 +648,7 @@ index 00000000..344cda3e
 +
 +}
 diff --git a/Libraries/LibWeb/Page/Page.cpp b/Libraries/LibWeb/Page/Page.cpp
-index ada79ec8..9de6ff39 100644
+index 14cef221..c34cc533 100644
 --- a/Libraries/LibWeb/Page/Page.cpp
 +++ b/Libraries/LibWeb/Page/Page.cpp
 @@ -334,6 +334,13 @@ void Page::queue_screenshot_task(Compositing::ScreenshotRequestId request_id, Op
@@ -681,7 +681,7 @@ index ada79ec8..9de6ff39 100644
              HTML::PaintConfig paint_config { .paint_overlay = true, .canvas_fill_rect = rect.to_type<int>() };
              navigable->render_screenshot(task.request_id, screenshot_size(rect), paint_config, ignore_screenshot_result, origin);
 diff --git a/Libraries/LibWeb/Page/Page.h b/Libraries/LibWeb/Page/Page.h
-index c0f46020..8fdddd7a 100644
+index bf5b4d08..7adfcad5 100644
 --- a/Libraries/LibWeb/Page/Page.h
 +++ b/Libraries/LibWeb/Page/Page.h
 @@ -118,6 +118,7 @@
@@ -701,7 +701,7 @@ index c0f46020..8fdddd7a 100644
      void process_screenshot_requests();
  
      CSSPixelPoint device_to_css_point(DevicePixelPoint) const;
-@@ -430,6 +433,10 @@ public:
+@@ -431,6 +434,10 @@ public:
      bool spell_checking_available() const { return m_spell_checking_available; }
      void set_spell_checking_available(bool available) { m_spell_checking_available = available; }
      void request_spell_check(Utf16String const& text, SpellCheckRequest);
@@ -712,7 +712,7 @@ index c0f46020..8fdddd7a 100644
      void did_check_spelling(u64 request_id, Vector<SpellingError>);
      bool has_pending_spell_checks() const { return !m_pending_spell_check_requests.is_empty(); }
  
-@@ -754,6 +761,8 @@ private:
+@@ -755,6 +762,8 @@ private:
          Compositing::ScreenshotRequestId request_id;
          Optional<UniqueNodeID> node_id;
          ScreenshotOrigin origin { ScreenshotOrigin::Document };
@@ -721,7 +721,7 @@ index c0f46020..8fdddd7a 100644
      };
      Queue<ScreenshotTask> m_screenshot_tasks;
  
-@@ -815,6 +824,7 @@ private:
+@@ -817,6 +826,7 @@ private:
      u64 m_next_clipboard_request_id { 0 };
  
      bool m_spell_checking_available { false };
@@ -729,7 +729,7 @@ index c0f46020..8fdddd7a 100644
      HashMap<u64, SpellCheckRequest> m_pending_spell_check_requests;
      u64 m_next_spell_check_request_id { 0 };
      Vector<GC::Ref<GC::Function<void()>>> m_spell_checking_settled_callbacks;
-@@ -1192,6 +1202,9 @@ public:
+@@ -1194,6 +1204,9 @@ public:
      virtual void page_did_request_get_assertion([[maybe_unused]] u64 request_id, [[maybe_unused]] HTML::CrossProcessId document_id, [[maybe_unused]] WebAuthentication::GetAssertionRequest const&) { }
      virtual void page_did_cancel_web_authentication_request([[maybe_unused]] u64 request_id) { }
      virtual void page_did_focus_web_authentication_field([[maybe_unused]] HTML::CrossProcessId document_id) { }
@@ -1342,7 +1342,7 @@ index 61f23ace..0de8fa83 100644
      static NowPlayingState now_playing_state_for(SourceState const&);
      void send_action(SourceState const&, Web::Bindings::MediaSessionAction, Optional<double> seek_offset, Optional<double> seek_time, Optional<bool> fast_seek);
 diff --git a/Libraries/LibWebView/ViewImplementation.cpp b/Libraries/LibWebView/ViewImplementation.cpp
-index 5888bc3e..179c617c 100644
+index 233ff4bf..a20edf7b 100644
 --- a/Libraries/LibWebView/ViewImplementation.cpp
 +++ b/Libraries/LibWebView/ViewImplementation.cpp
 @@ -172,6 +172,7 @@ ViewImplementation::~ViewImplementation()
@@ -1381,10 +1381,10 @@ index 5888bc3e..179c617c 100644
              pending_info_request->reject(Error::from_string_literal("The tab closed before sending its page info"));
          answer_pending_console_input_completions();
 diff --git a/Libraries/LibWebView/ViewImplementation.h b/Libraries/LibWebView/ViewImplementation.h
-index da8a4642..e5c17789 100644
+index 1f1d6a22..9c7beae6 100644
 --- a/Libraries/LibWebView/ViewImplementation.h
 +++ b/Libraries/LibWebView/ViewImplementation.h
-@@ -85,6 +85,7 @@
+@@ -86,6 +86,7 @@
  #include <LibWebView/ExternalURLHandler.h>
  #include <LibWebView/Forward.h>
  #include <LibWebView/HistoryVisitTransition.h>
@@ -1392,7 +1392,7 @@ index da8a4642..e5c17789 100644
  #include <LibWebView/PageBackingStores.h>
  #include <LibWebView/PageCoverHold.h>
  #include <LibWebView/PasskeyPrompts.h>
-@@ -529,6 +530,7 @@ public:
+@@ -531,6 +532,7 @@ public:
  
      void get_source();
      bool can_view_source() const;
@@ -1400,7 +1400,7 @@ index da8a4642..e5c17789 100644
      void did_start_showing_page_source();
  
      bool can_report_website_issue() const;
-@@ -607,6 +609,9 @@ public:
+@@ -609,6 +611,9 @@ public:
      void debug_request(ByteString const& request, ByteString const& argument = {});
  
      void run_javascript(String const&);
@@ -1410,7 +1410,7 @@ index da8a4642..e5c17789 100644
      void js_console_input(String const&);
      void exit_fullscreen();
      void deny_fullscreen_window();
-@@ -676,6 +681,10 @@ public:
+@@ -678,6 +683,10 @@ public:
      void toggle_page_mute_state();
      void set_page_mute_state(Web::HTML::MuteState);
  
@@ -1421,7 +1421,7 @@ index da8a4642..e5c17789 100644
      // The tab plays audio while the AudioServer has recently heard any page of it.
      void update_audibility(Badge<WebContentPage>) { update_audibility(); }
      void did_release_page(Badge<CanonicalTraversable>);
-@@ -741,6 +750,13 @@ public:
+@@ -743,6 +752,13 @@ public:
      NonnullRefPtr<Core::Promise<LexicalPath>> take_screenshot(ScreenshotType);
      void take_and_save_screenshot(ScreenshotType);
      void save_screenshot(Gfx::Bitmap const&);
@@ -1435,7 +1435,7 @@ index da8a4642..e5c17789 100644
      NonnullRefPtr<Core::Promise<LexicalPath>> take_dom_node_screenshot(Web::UniqueNodeID);
      virtual void did_receive_screenshot(Badge<ViewImplementation>, Gfx::ShareableBitmap const&);
  
-@@ -881,6 +897,11 @@ public:
+@@ -891,6 +907,11 @@ public:
      Function<void(Gfx::IntPoint position, Utf16String const& message)> on_show_validation_message;
      Function<void(u64 request_id, Gfx::IntRect select_rect, float item_font_size, Vector<Web::HTML::SelectItem> items)> on_request_select_dropdown;
      Function<void()> on_close_select_dropdown;
@@ -1447,7 +1447,7 @@ index da8a4642..e5c17789 100644
      Function<void(Web::KeyEvent const&)> on_finish_handling_key_event;
      Function<void(Web::MouseEvent const&, Web::EventResult)> on_finish_handling_mouse_event;
      Function<void(Compositing::PictureInPictureControl)> on_picture_in_picture_control_activated;
-@@ -920,6 +941,11 @@ public:
+@@ -930,6 +951,11 @@ public:
      void did_close_select_dropdown(Badge<WebContentPage>, WebContentPage&);
      void did_request_select_dropdown(Badge<WebContentPage>, WebContentPage& requesting_page, u64 page_request_id, Gfx::IntRect select_rect, float item_font_size, Vector<Web::HTML::SelectItem> items);
  
@@ -1459,7 +1459,7 @@ index da8a4642..e5c17789 100644
      // Something the UI shows about this view may have changed, like whether it can undo or show its source.
      virtual void did_change_state() { }
  
-@@ -1365,6 +1391,14 @@ protected:
+@@ -1377,6 +1403,14 @@ protected:
  
      RefPtr<Core::Promise<LexicalPath>> m_pending_screenshot;
      Optional<Compositing::ScreenshotRequestId> m_pending_screenshot_request_id;
@@ -1474,7 +1474,7 @@ index da8a4642..e5c17789 100644
      RefPtr<Core::Promise<String>> m_pending_info_request;
  
      u64 m_next_webdriver_user_prompt_request_id { 0 };
-@@ -1429,6 +1463,8 @@ protected:
+@@ -1441,6 +1475,8 @@ protected:
      Web::ScreenWakeLockState m_screen_wake_lock_state { Web::ScreenWakeLockState::Released };
  
      Web::HTML::MuteState m_mute_state { Web::HTML::MuteState::Unmuted };
@@ -1484,10 +1484,10 @@ index da8a4642..e5c17789 100644
      CanonicalTraversable* m_top_level_traversable { nullptr };
      bool m_reports_session_history { false };
 diff --git a/Libraries/LibWebView/WebContentClient.cpp b/Libraries/LibWebView/WebContentClient.cpp
-index 6923687a..7e949931 100644
+index 9827df69..ed382941 100644
 --- a/Libraries/LibWebView/WebContentClient.cpp
 +++ b/Libraries/LibWebView/WebContentClient.cpp
-@@ -1720,6 +1720,8 @@ ErrorOr<void> WebContentClient::initialize_audio_server_controller()
+@@ -1721,6 +1721,8 @@ ErrorOr<void> WebContentClient::initialize_audio_server_controller()
      // A muted group is never heard: the mutes land before the authorizations.
      for (auto group : m_muted_audio_playback_groups)
          m_audio_server_client->async_mute_playback_group(m_audio_tab_id, group);
@@ -1496,7 +1496,7 @@ index 6923687a..7e949931 100644
      for (auto group : m_authorized_audio_playback_groups)
          TRY(tell_audio_server_of_playback_authorization(group));
      return {};
-@@ -1957,10 +1959,24 @@ void WebContentClient::set_audio_playback_mute_state(Web::PageId page_id, Web::H
+@@ -1958,10 +1960,24 @@ void WebContentClient::set_audio_playback_mute_state(Web::PageId page_id, Web::H
      }
  }
  
@@ -1544,7 +1544,7 @@ index 9cb65665..66ad8629 100644
          [this](Audio::PlaybackGroupId group, Audio::Audibility audibility) { did_change_audio_playback_audibility(group, audibility); },
          [this] { update_audio_capture_indicators(); },
 diff --git a/Libraries/LibWebView/WebContentPage.cpp b/Libraries/LibWebView/WebContentPage.cpp
-index bb189196..6c645970 100644
+index a84ba218..03a09673 100644
 --- a/Libraries/LibWebView/WebContentPage.cpp
 +++ b/Libraries/LibWebView/WebContentPage.cpp
 @@ -55,6 +55,7 @@
@@ -1563,7 +1563,7 @@ index bb189196..6c645970 100644
      ExtensionWebRequests::page_did_close(*this);
      ExtensionWebNavigation::page_did_close(*this);
      // NB: What the user is being asked for a request of this page goes away with the page.
-@@ -2662,6 +2664,8 @@ void WebContentPage::did_reply_to_extension_event(Web::HTML::CrossProcessId docu
+@@ -2673,6 +2675,8 @@ void WebContentPage::did_reply_to_extension_event(Web::HTML::CrossProcessId docu
  
  void WebContentPage::did_inject_extension_content(Web::HTML::CrossProcessId document_id, u64 token, Web::WebExtensions::ContentInjectionOutcome outcome, Optional<String> result)
  {
@@ -1573,10 +1573,10 @@ index bb189196..6c645970 100644
  }
  
 diff --git a/Libraries/LibWebView/WebContentPage.h b/Libraries/LibWebView/WebContentPage.h
-index f65d8444..f75b473a 100644
+index 54d7cda2..1a118b8a 100644
 --- a/Libraries/LibWebView/WebContentPage.h
 +++ b/Libraries/LibWebView/WebContentPage.h
-@@ -425,6 +425,9 @@ private:
+@@ -427,6 +427,9 @@ private:
      virtual void did_request_get_assertion(u64 request_id, Web::HTML::CrossProcessId document_id, Web::WebAuthentication::GetAssertionRequest request) override;
      virtual void did_cancel_web_authentication_request(u64 request_id) override;
      virtual void did_focus_web_authentication_field(Web::HTML::CrossProcessId document_id) override;
@@ -1586,7 +1586,7 @@ index f65d8444..f75b473a 100644
      virtual void did_request_file_picker(Web::HTML::FileFilter accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple_files) override;
      virtual void did_finish_handling_input_event(u64 event_id, Web::EventResult event_result, Optional<Web::HTML::CrossProcessId> scrolling_navigable_id) override;
      virtual void did_update_input_method_state(Optional<Web::DevicePixelRect> caret_rect, bool is_enabled, bool is_sensitive, i32 cursor_position, i32 anchor_position, Utf16String text_before_cursor, Utf16String text_after_cursor, Web::HTML::InputMode input_mode) override;
-@@ -506,6 +509,7 @@ private:
+@@ -508,6 +511,7 @@ private:
      virtual void did_request_image_context_menu(Web::HTML::CrossProcessId local_root_id, Web::HTML::CrossProcessId navigable_id, Gfx::IntPoint content_position, Web::HTML::PreparedNavigationDescriptor navigation, ByteString, unsigned, bool image_can_be_copied, Optional<Web::HTML::PreparedNavigationDescriptor> link_navigation, Optional<String> image_mime_type) override;
      virtual void did_request_media_context_menu(Web::HTML::CrossProcessId local_root_id, Web::HTML::CrossProcessId navigable_id, Gfx::IntPoint content_position, ByteString, unsigned, Web::MediaContextMenu menu, Optional<Web::HTML::PreparedNavigationDescriptor> navigation) override;
      virtual void did_get_highlighted_source(String html) override;
@@ -1742,7 +1742,7 @@ index 2687849d..7b44c084 100644
      int m_next_client_id { 1 };
      Audio::AudioOutput m_audio_output { Audio::AudioOutput::Platform };
 diff --git a/Services/WebContent/ConnectionFromClient.cpp b/Services/WebContent/ConnectionFromClient.cpp
-index d69e37a0..63653d0e 100644
+index 782de71f..acf83cf7 100644
 --- a/Services/WebContent/ConnectionFromClient.cpp
 +++ b/Services/WebContent/ConnectionFromClient.cpp
 @@ -70,6 +70,7 @@
@@ -1753,7 +1753,7 @@ index d69e37a0..63653d0e 100644
  #include <LibWeb/HTML/NavigableContainer.h>
  #include <LibWeb/HTML/RemoteNavigable.h>
  #include <LibWeb/HTML/Scripting/DevToolsConsole.h>
-@@ -1716,6 +1717,33 @@ void ConnectionFromClient::get_source(Web::PageId page_id)
+@@ -1717,6 +1718,33 @@ void ConnectionFromClient::get_source(Web::PageId page_id)
      }
  }
  
@@ -1787,7 +1787,7 @@ index d69e37a0..63653d0e 100644
  void ConnectionFromClient::inspect_dom_tree(Web::PageId page_id)
  {
      if (auto page = this->page(page_id); page.has_value()) {
-@@ -3012,6 +3040,12 @@ void ConnectionFromClient::take_document_screenshot(Web::PageId page_id, Composi
+@@ -3013,6 +3041,12 @@ void ConnectionFromClient::take_document_screenshot(Web::PageId page_id, Composi
      page->queue_screenshot_task(request_id, {}, from_the_viewport ? Web::ScreenshotOrigin::Viewport : Web::ScreenshotOrigin::Document);
  }
  
@@ -1801,7 +1801,7 @@ index d69e37a0..63653d0e 100644
  {
      auto page = this->page(page_id);
 diff --git a/Services/WebContent/ConnectionFromClient.h b/Services/WebContent/ConnectionFromClient.h
-index dbd5e839..2a292867 100644
+index e69fc2af..deafc545 100644
 --- a/Services/WebContent/ConnectionFromClient.h
 +++ b/Services/WebContent/ConnectionFromClient.h
 @@ -194,6 +194,9 @@ private:
@@ -1823,7 +1823,7 @@ index dbd5e839..2a292867 100644
      virtual void screenshot_finished(Web::PageId page_id, Compositing::ScreenshotRequestId) override;
  
 diff --git a/Services/WebContent/PageClient.cpp b/Services/WebContent/PageClient.cpp
-index 38f5982f..545b58a5 100644
+index 6a9b10f6..56323656 100644
 --- a/Services/WebContent/PageClient.cpp
 +++ b/Services/WebContent/PageClient.cpp
 @@ -1555,6 +1555,21 @@ void PageClient::page_did_focus_web_authentication_field(Web::HTML::CrossProcess
@@ -1849,10 +1849,10 @@ index 38f5982f..545b58a5 100644
  {
      return client().did_request_is_user_verifying_platform_authenticator_available(m_id);
 diff --git a/Services/WebContent/PageClient.h b/Services/WebContent/PageClient.h
-index 0f9e75f3..2e759f70 100644
+index 29ed98af..f16e65b5 100644
 --- a/Services/WebContent/PageClient.h
 +++ b/Services/WebContent/PageClient.h
-@@ -376,6 +376,9 @@ private:
+@@ -379,6 +379,9 @@ private:
      virtual void page_did_request_get_assertion(u64 request_id, Web::HTML::CrossProcessId document_id, Web::WebAuthentication::GetAssertionRequest const&) override;
      virtual void page_did_cancel_web_authentication_request(u64 request_id) override;
      virtual void page_did_focus_web_authentication_field(Web::HTML::CrossProcessId document_id) override;
@@ -1863,7 +1863,7 @@ index 0f9e75f3..2e759f70 100644
      virtual void page_did_finish_test(Utf16String const& text) override;
      virtual void page_did_receive_reference_test_metadata(JsonValue) override;
 diff --git a/Services/WebContent/WebContentClient.ipc b/Services/WebContent/WebContentClient.ipc
-index ffa89014..d1649afe 100644
+index d868c608..67e96766 100644
 --- a/Services/WebContent/WebContentClient.ipc
 +++ b/Services/WebContent/WebContentClient.ipc
 @@ -84,6 +84,7 @@
@@ -1882,7 +1882,7 @@ index ffa89014..d1649afe 100644
  
      did_inspect_dom_tree(Web::PageId page_id, String dom_tree) =|
      did_inspect_storage(Web::PageId page_id, u64 request_id, String storage_items) =|
-@@ -309,6 +311,9 @@ endpoint WebContentClient routed by Web::PageId page_id
+@@ -314,6 +316,9 @@ endpoint WebContentClient routed by Web::PageId page_id
      did_request_get_assertion(Web::PageId page_id, u64 request_id, Web::HTML::CrossProcessId document_id, Web::WebAuthentication::GetAssertionRequest request) =|
      did_cancel_web_authentication_request(Web::PageId page_id, u64 request_id) =|
      did_focus_web_authentication_field(Web::PageId page_id, Web::HTML::CrossProcessId document_id) =|
@@ -1893,10 +1893,10 @@ index ffa89014..d1649afe 100644
      [NotRouted] did_request_virtual_authenticator_command_for_testing(Web::PageId page_id, String command, String parameters) => (String result)
      did_request_file_picker(Web::PageId page_id, Web::HTML::FileFilter accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple_files) =|
 diff --git a/Services/WebContent/WebContentServer.ipc b/Services/WebContent/WebContentServer.ipc
-index 5507e847..6a683573 100644
+index 53bcc044..1e25fda8 100644
 --- a/Services/WebContent/WebContentServer.ipc
 +++ b/Services/WebContent/WebContentServer.ipc
-@@ -190,6 +190,9 @@ endpoint WebContentServer routed by Web::PageId page_id
+@@ -191,6 +191,9 @@ endpoint WebContentServer routed by Web::PageId page_id
  
      debug_request(Web::PageId page_id, ByteString request, ByteString argument) =|
      get_source(Web::PageId page_id) =|
@@ -1906,7 +1906,7 @@ index 5507e847..6a683573 100644
      inspect_dom_tree(Web::PageId page_id) =|
      inspect_storage(Web::PageId page_id, Web::StorageAPI::StorageEndpointType storage_endpoint, u64 request_id) =|
      storage_area_changed(Web::StorageAPI::StorageAreaId area_id, Optional<Utf16String> key, Optional<Utf16String> old_value, Optional<Utf16String> new_value, String url) =|
-@@ -259,6 +262,8 @@ endpoint WebContentServer routed by Web::PageId page_id
+@@ -260,6 +263,8 @@ endpoint WebContentServer routed by Web::PageId page_id
  
      // Has the compositor take the screenshot the Browser asked it for.
      take_document_screenshot(Web::PageId page_id, Compositing::ScreenshotRequestId request_id, bool from_the_viewport) =|
