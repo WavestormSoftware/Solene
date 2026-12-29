@@ -83,6 +83,10 @@ impl State {
         .then_some(view_id)
     }
 
+    pub(crate) fn is_window_visible(&self) -> bool {
+        self.window_visible
+    }
+
     pub(crate) fn page_can_receive_clipboard_action(&self, view_id: ViewId) -> bool {
         self.window_visible
             && self.window_focused

@@ -183,15 +183,7 @@ pub(super) fn launch(s: &mut State, tx: &mut Tx) {
 /// The link is one argument and starts with its scheme, so it is neither a
 /// shell command nor an option.
 fn xdg_open(url: &str) -> bool {
-    let child = std::process::Command::new("xdg-open")
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .spawn();
-    let Ok(mut child) = child else { return false };
-    let _ = std::thread::Builder::new()
-        .name("solene-child-reaper".into())
-        .spawn(move || child.wait());
-    true
+    crate::launch::open(url).is_ok()
 }
 
 fn app(scheme: &str) -> String {

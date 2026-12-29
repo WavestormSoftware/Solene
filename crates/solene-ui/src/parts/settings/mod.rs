@@ -20,6 +20,8 @@ use crate::state::{SceneEntry, State};
 use crate::theme::ThemeTokens;
 use crate::ui::{self, Field, MEDIUM, REGULAR, STRONG, Tone, size, sp};
 
+pub(crate) use rows::set;
+
 const PAGE: &str = "solene://settings";
 const NAV: f32 = 184.0;
 /// Below this the sections move into a list above the rows.
@@ -227,6 +229,13 @@ fn frame(section: Section, query: &str, body: El) -> El {
 fn show(s: &mut State, section: &str) {
     s.parts.settings.find.clear();
     s.navigate_active(&format!("{PAGE}/{section}"));
+}
+
+/// Lead to one setting: it stands alone, as if somebody searched for it.
+pub(crate) fn show_setting(s: &mut State, setting: &Setting) {
+    s.open_settings_page();
+    show(s, setting.section.id());
+    s.parts.settings.find = TextEdit::new(setting.label.to_string());
 }
 
 fn nav(t: &ThemeTokens, now: Section, marked: bool, find: El) -> El {

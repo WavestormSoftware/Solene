@@ -228,7 +228,7 @@ fn keep_focus(s: &mut State, tx: &mut Tx) {
         || s.popover.is_some()
         || s.parts.start.tiles.menu.is_some()
         || s.parts.start.tiles.form.is_some()
-        || s.palette.open
+        || crate::parts::extras::palette_is_open(s)
         || s.pending_focus.is_some()
         || s.address_focused
         || crate::parts::tools::menu_is_open(s)

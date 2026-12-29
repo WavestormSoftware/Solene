@@ -77,6 +77,10 @@ pub(crate) fn run_action(
             state.reload_or_stop();
             true
         }
+        "page.hard_reload" => {
+            state.reload(true);
+            true
+        }
         "page.stop" => {
             if state.active_is_loading() {
                 state.reload_or_stop();
@@ -148,12 +152,6 @@ pub(crate) fn run_action(
             state.open_extensions_install();
             true
         }
-        "palette.open" => {
-            let _ = ev;
-            state.palette_open();
-            state.apply_pending_focus(tx);
-            true
-        }
         _ => {
             let _ = ev;
             false
@@ -177,21 +175,8 @@ pub(crate) fn on_app_key(state: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool 
     if crate::parts::tools::has_keyboard(state) {
         return matches!(ev.key, Key::Escape) && crate::parts::tools::dismiss(state, tx);
     }
-    if state.palette.open {
-        if state.focused_key.as_deref() == Some("palette-input") {
-            // The palette text input handles typing, arrows, Enter and Escape.
-            return false;
-        }
-        match ev.key {
-            Key::Escape => {
-                state.palette_close();
-                state.apply_pending_focus(tx);
-                return true;
-            }
-            Key::Down => return state.palette_move(1),
-            Key::Up => return state.palette_move(-1),
-            _ => {}
-        }
+    // The palette takes every key itself, and the page behind it none.
+    if crate::parts::extras::palette_is_open(state) {
         return false;
     }
     if state.stop_autoscroll() {

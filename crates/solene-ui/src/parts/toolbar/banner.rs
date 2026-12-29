@@ -100,16 +100,10 @@ fn banner(
 }
 
 fn open_file(s: &mut State, path: &std::path::Path) {
-    let opened = std::process::Command::new("xdg-open").arg(path).spawn();
-    match opened {
-        Ok(mut child) => {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-        }
-        Err(_) => s.notify(
+    if crate::launch::open(path).is_err() {
+        s.notify(
             crate::state::Notice::new(format!("Couldn't open {}", path.display()))
                 .icon(&icons::TRIANGLE_ALERT),
-        ),
+        );
     }
 }

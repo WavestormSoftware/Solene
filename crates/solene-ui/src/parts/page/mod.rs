@@ -15,7 +15,7 @@ mod split;
 mod tests;
 
 use rune::{Cx, El, Tx};
-use solene_core::TabId;
+use solene_core::{TabId, Value};
 use solene_engine::EngineEvent;
 
 use crate::shell::Shell;
@@ -48,7 +48,13 @@ pub(crate) fn action(s: &mut State, action: &str, tx: &mut Tx) -> bool {
     match action {
         "split.toggle" => s.toggle_split(tx),
         "split.swap" => s.swap_split(tx),
-        "split.focus" => return s.focus_other_half(),
+        "split.focus" => {
+            s.focus_other_half();
+        }
+        "layout.frameless" => {
+            let on = s.config.layout.frameless;
+            crate::parts::settings::set(s, "layout.frameless", Value::Bool(!on), tx);
+        }
         "window.fullscreen" => {
             // F11 first leaves the page's own full screen.
             if !s.leave_page_fullscreen() {

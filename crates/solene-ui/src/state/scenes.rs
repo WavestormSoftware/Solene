@@ -21,7 +21,6 @@ static SCENES: &[SceneEntry] = &[
     ("wavestorm", |s| scene_wavestorm(s)),
     ("horizontal-tabs", |s| scene_horizontal_tabs(s)),
     ("layout-wide", |s| scene_layout_wide(s)),
-    ("palette", |s| scene_palette(s)),
     ("settings", |s| scene_settings(s)),
     ("sidebar-collapsed", |s| scene_sidebar_collapsed(s)),
     ("sidebar-right", |s| scene_sidebar_right(s)),
@@ -418,11 +417,6 @@ pub(crate) fn scene_layout_wide(state: &mut State) {
     state.config.layout.sidebar_width = 320;
     state.config.toolbar.address_bar = solene_core::AddressBarLayout::Fill;
     state.config.appearance.theme = "wavestorm".to_string();
-}
-
-pub(crate) fn scene_palette(state: &mut State) {
-    scene_tabs_one(state);
-    let _ = state.palette_open();
 }
 
 pub(crate) fn scene_settings(state: &mut State) {

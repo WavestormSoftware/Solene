@@ -51,7 +51,7 @@ pub(super) fn id(key: &str) -> String {
     format!("set-{}", key.replace(['.', '_'], "-"))
 }
 
-pub(super) fn set(s: &mut State, key: &'static str, value: Value, tx: &mut Tx) {
+pub(crate) fn set(s: &mut State, key: &'static str, value: Value, tx: &mut Tx) {
     s.update_settings(|config| {
         config.set(key, value);
     });

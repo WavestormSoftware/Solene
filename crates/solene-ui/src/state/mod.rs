@@ -48,7 +48,6 @@ mod find_zoom;
 mod frames;
 mod input;
 mod page;
-mod palette;
 mod scenes;
 mod session;
 mod settings;
@@ -69,7 +68,6 @@ pub(crate) use find_zoom::*;
 pub(crate) use frames::*;
 pub(crate) use input::*;
 pub(crate) use page::*;
-pub(crate) use palette::*;
 pub(crate) use scenes::*;
 pub(crate) use session::*;
 pub(crate) use settings::*;
@@ -226,7 +224,6 @@ pub(crate) struct State {
     pub(crate) session: SessionUi,
     pub(crate) downloads: DownloadsState,
     pub(crate) find_zoom: FindZoomState,
-    pub(crate) palette: PaletteUi,
     pub(crate) settings: SettingsUi,
     pub(crate) frame_callbacks: Arc<FrameCallbackQueue>,
     pub(crate) gpu: GpuDiagnostics,
@@ -403,7 +400,6 @@ impl State {
             session: SessionUi::default(),
             downloads: DownloadsState::default(),
             find_zoom: FindZoomState::default(),
-            palette: PaletteUi::default(),
             settings: SettingsUi::default(),
             frame_callbacks: Arc::new(FrameCallbackQueue::default()),
             gpu: GpuDiagnostics::default(),

@@ -4,6 +4,7 @@ pub(crate) mod app;
 pub(crate) mod icons;
 pub(crate) mod input_map;
 pub(crate) mod keyring;
+pub(crate) mod launch;
 pub(crate) mod parts;
 mod shell;
 pub(crate) mod state;

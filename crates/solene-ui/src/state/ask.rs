@@ -13,6 +13,12 @@ pub(crate) struct Answers {
 }
 
 impl State {
+    pub(crate) fn apply_pending_focus(&mut self, tx: &mut Tx) {
+        if let Some(key) = self.pending_focus.take() {
+            tx.focus(key, true);
+        }
+    }
+
     /// Send a command and forget the reply.
     pub(crate) fn tell(&mut self, command: impl FnOnce(RequestId) -> EngineCommand) {
         let request_id = self.next_request();

@@ -135,11 +135,8 @@ fn spawn_in_other_browser(url: &str, env_override: Option<&str>) -> bool {
         let Some((program, args)) = argv.split_first() else {
             continue;
         };
-        match Command::new(program).args(args).spawn() {
-            Ok(child) => {
-                reap_child(child);
-                return true;
-            }
+        match crate::launch::start(Command::new(program).args(args)) {
+            Ok(()) => return true,
             Err(error) => {
                 if explicit {
                     eprintln!("solene: failed to launch {program}: {error}");
@@ -149,14 +146,6 @@ fn spawn_in_other_browser(url: &str, env_override: Option<&str>) -> bool {
         }
     }
     false
-}
-
-fn reap_child(mut child: std::process::Child) {
-    let _ = std::thread::Builder::new()
-        .name("solene-child-reaper".to_string())
-        .spawn(move || {
-            let _ = child.wait();
-        });
 }
 
 impl State {
@@ -216,9 +205,8 @@ impl State {
         if let Some(url) = url.filter(|url| is_http_or_https(url)) {
             command.env("SOLENE_URL", url);
         }
-        match command.spawn() {
-            Ok(child) => reap_child(child),
-            Err(error) => eprintln!("solene: failed to open a private window: {error}"),
+        if let Err(error) = crate::launch::start(&mut command) {
+            eprintln!("solene: failed to open a private window: {error}");
         }
     }
 

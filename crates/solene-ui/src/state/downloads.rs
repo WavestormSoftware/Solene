@@ -46,14 +46,8 @@ impl State {
             ));
             return;
         }
-        match std::process::Command::new("xdg-open").arg(path).spawn() {
-            Ok(mut child) => {
-                let _ = std::thread::Builder::new()
-                    .name("solene-child-reaper".to_string())
-                    .spawn(move || {
-                        let _ = child.wait();
-                    });
-            }
+        match crate::launch::open(path) {
+            Ok(()) => {}
             Err(_) => {
                 self.notify(Notice::new(
                     "Couldn't open the download location.".to_string(),

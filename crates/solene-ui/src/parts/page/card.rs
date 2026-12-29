@@ -254,7 +254,6 @@ fn content(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, tab: &TabState) -> El
         return page;
     }
     match path.split(['/', '?', '#']).next().unwrap_or_default() {
-        "diagnostics" => return view::diagnostics::diagnostics_page(s, t, tab),
         "extensions" => return view::extensions::manager_page(s, t, tab),
         _ => {}
     }
