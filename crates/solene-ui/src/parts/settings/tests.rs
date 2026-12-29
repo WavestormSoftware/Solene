@@ -314,3 +314,17 @@ fn the_overview_opens_and_closes() {
     page.press(Key::Escape, false);
     assert!(!page.rt.state.parts.settings.overview);
 }
+
+#[test]
+fn the_transparency_setting_makes_the_window_see_through() {
+    let dir = Dir::new("");
+    let mut page = Page::new(&dir, "appearance", TALL);
+    assert_eq!(page.rt.state.tokens(true).shell_alpha, 1.0);
+    page.click("set-appearance-transparency-strong");
+    let strong = page.rt.state.tokens(true).shell_alpha;
+    page.click("set-appearance-transparency-subtle");
+    let subtle = page.rt.state.tokens(true).shell_alpha;
+    assert!(strong < subtle && subtle < 1.0, "{strong} {subtle}");
+    page.click("set-appearance-transparency-off");
+    assert_eq!(page.rt.state.tokens(true).shell_alpha, 1.0);
+}

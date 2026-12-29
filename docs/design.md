@@ -35,7 +35,7 @@ Weights: 400 for text, 500 for controls, 600 for headings. Titles close up a lit
 
 Inner radius = outer radius minus the gap, continuous where the theme is round.
 
-- Window 16, page card 10 with a gap of 6.
+- Window 16 when see-through, else the 10 that Rune cuts itself, page card 10 with a gap of 6.
 - Popover = card + 4, its padding 6, its items the rest.
 - Controls 8 to 9, address field 10, search field on the start page 18.
 - Maximized, tiled and full screen windows have square outer corners.

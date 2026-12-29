@@ -1162,7 +1162,7 @@ impl State {
         if let Some(full) = self.window_fullscreen_wanted.take() {
             tx.set_full_screen(self.window_full_for_page(full));
         }
-        self.sync_transparency(tx);
+        changed |= self.sync_transparency(tx);
         changed |= self.session_tick(t);
         changed |= self.poll_notices(t, tx);
         changed |= crate::parts::poll(self, t, tx);

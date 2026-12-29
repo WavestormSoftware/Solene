@@ -15,7 +15,7 @@ keyboard in the running browser with the real engine, in a private desktop.
 | `Ctrl+Tab` in recent order with pictures | works | real |  |
 | Groups, multi-select, close others or below | works | test | Groups can be named, coloured and folded |
 | Search in open tabs | works | test |  |
-| Sleeping tabs | works | SLEEP | Tabs with typed text or sound stay awake |
+| Sleeping tabs | works | real | Tabs with typed text or sound stay awake |
 | Sidebar left, right, icons only, or tabs on top | works | real |  |
 | Undo notice after closing | works | test |  |
 
@@ -85,7 +85,7 @@ keyboard in the running browser with the real engine, in a private desktop.
 | Feature | State | Tested | Note |
 |---|---|---|---|
 | Install from a file, switch on and off | works | real |  |
-| Remove | REMOVE | REMOVET | Asks first |
+| Remove | works | real | Asks first |
 | With only a service worker | skipped |  | The engine can not run these |
 
 ## Browser

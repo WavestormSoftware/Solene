@@ -27,8 +27,8 @@ pub(crate) fn is_x11() -> bool {
 impl State {
     /// Follow the transparency setting. The view keeps its solid colours until
     /// the window really is see-through.
-    pub(super) fn sync_transparency(&mut self, tx: &mut Tx) {
-        let wanted = self.theme_tokens(true).shell_alpha < 1.0;
+    pub(crate) fn sync_transparency(&mut self, tx: &mut Tx) -> bool {
+        let wanted = self.wanted_alpha(&self.theme_tokens(true)) < 1.0;
         if wanted != self.asked_see_through {
             self.asked_see_through = wanted;
             tx.set_window_transparent(wanted);
@@ -38,22 +38,27 @@ impl State {
                 rune::WindowBackdrop::None
             });
         }
-        self.see_through = wanted;
+        std::mem::replace(&mut self.see_through, wanted) != wanted
+    }
+
+    /// How solid the shell should be. A theme file decides for itself.
+    fn wanted_alpha(&self, theme: &ThemeTokens) -> f32 {
+        if theme.shell_alpha < 1.0 {
+            return theme.shell_alpha;
+        }
+        let amount = self.config.int("appearance.transparency_amount") as f32;
+        match self.config.text("appearance.transparency").as_str() {
+            "subtle" => crate::theme::shell_alpha(amount * 0.5),
+            "strong" => crate::theme::shell_alpha(40.0 + amount * 0.6),
+            _ => 1.0,
+        }
     }
 
     /// The theme with the window settings applied.
     pub(crate) fn tokens(&self, system_dark: bool) -> ThemeTokens {
         let mut tokens = self.theme_tokens(system_dark);
         tokens.motion = crate::theme::Motion::from_setting(&self.config.text("appearance.motion"));
-        // A theme file decides for itself.
-        if tokens.shell_alpha >= 1.0 {
-            let amount = self.config.int("appearance.transparency_amount") as f32;
-            tokens.shell_alpha = match self.config.text("appearance.transparency").as_str() {
-                "subtle" => crate::theme::shell_alpha(amount * 0.5),
-                "strong" => crate::theme::shell_alpha(40.0 + amount * 0.6),
-                _ => 1.0,
-            };
-        }
+        tokens.shell_alpha = self.wanted_alpha(&tokens);
         if !self.see_through {
             tokens.solid();
         }

@@ -35,7 +35,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<Shell>) -> El {
         return page::video::view(s, &t, cx, square);
     }
 
-    let corner = if window_is_square(cx) || s.is_page_fullscreen() {
+    // Rune rounds a solid window itself. A second, rounder corner inside that one
+    // would leave a bright edge when a dialog dims the window.
+    let corner = if window_is_square(cx) || s.is_page_fullscreen() || !s.see_through {
         0.0
     } else {
         t.radius_window
@@ -61,7 +63,8 @@ pub(crate) fn view(s: &State, cx: &mut Cx<Shell>) -> El {
             }
         },
     ));
-    let root = crate::ui::rounded(&t, root, corner).clip_rounded(crate::ui::radius(&t, corner));
+    let root =
+        crate::ui::rounded(&t, root, corner).clip_corners([crate::ui::radius(&t, corner); 4]);
     let root = if s.is_page_fullscreen() {
         root.child(page::area(s, &t, cx))
     } else {
