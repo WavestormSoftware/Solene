@@ -237,6 +237,9 @@ fn the_keyboard_walks_the_menu_and_leaves_it() {
         "https://example.com/",
     )));
     assert_eq!(rt.focused().as_deref(), Some("ctx-open-link-new-tab"));
+    // Opened by the pointer, no row is lit yet: the first key lights the first one.
+    rt.press(Key::Down);
+    assert_eq!(rt.focused().as_deref(), Some("ctx-open-link-new-tab"));
     rt.press(Key::Down);
     assert_eq!(rt.focused().as_deref(), Some("ctx-open-link-window"));
     rt.press(Key::Up);
