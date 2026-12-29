@@ -20,31 +20,24 @@ Horizon design (`docs/design.md`) and Ladybird patches allowed.
 |---|---|
 | Work list | `docs/ui-audit.md`, all visible faults of the old version |
 | Design tokens and component library | In `theme.rs` and `ui/`, used by the new screens only |
-| Engine protocol | One schema (`bridge/protocol.schema`) generates both sides. Every command has a C++ handler. Tested with the unpatched engine (`bridge-smoke`, `bridge-features`, `real-smoke`, `extension-smoke`, ASan). The branches that call the patches are only type-checked against the patched headers, never built or run |
-| Ladybird patches | Five in `engine/patches/`: PDF, proxy, blocking, page state, host hooks. **Not yet through CI** |
-| Storage | `solene-store` (SQLite): history, bookmarks, sites, icons, downloads, session, groups. Imports the old files once |
-| Services | `solene-services`: address ranking, sun, filter lists, sleep rules, reader, file names, passwords |
-| Tabs and history | One trail per tab, pages survive behind Solene's own pages, sleep and wake with state (mock tested) |
-| Several windows | One engine through `shell.rs`; size and place remembered. Not yet tried by hand |
-| Screens | Being rebuilt, one folder per feature in `crates/solene-ui/src/parts/` |
+| Engine protocol | One schema generates both sides. The C++ handlers exist (branch `try-engine`); **an independent review is still due before they go into `phase-5-polish`** |
+| Ladybird patches | Five in `engine/patches/`, built by CI, key `e6a293d2...`. Branch `engine-next` fixes form text that was lost when a link left the page; its build has to be fetched and tested |
+| Storage, services | `solene-store` (times in **milliseconds**) and `solene-services` (times in **seconds**) |
+| Screens done | page area, toolbar, tabs, start page, privacy, page tools (`parts/`) |
+| Screens to do | settings, downloads, library, site panel with permissions and dialogs (started in worktree `agent-a22c5018fe53d5aac`), passwords, extras (palette, extensions, tasks) |
 
 ## What works and what doesn't
 
-Until the new engine is built, only the mock runs the new code. The real browser
-was last tested at tag `polish-0`; its faults are in `docs/ui-audit.md`.
+Branch `try-engine` holds everything together: 398 interface tests pass on the
+mock engine.
 
-Engine limits the interface has to live with:
+Tried by real mouse and keyboard on the patched engine: dragging and maximizing
+the window by the toolbar, back and forward across web and Solene pages, split
+view, sums in the address bar, the sky and clock, select lists, find, the link
+menu, view source, reader view, opening the print dialog.
 
-- No headers or page ranges in a PDF, and no proxy scripts: these commands
-  reply with an error.
-- Suggestions of a text field (`<datalist>`) are not shown; the bridge closes
-  the list, as there is no event for one yet.
-- Long screenshots are encoded on the engine thread, so frames wait meanwhile.
-- `SetPreferences` allows a default zoom of 0.3 to 5; 0 is refused.
-- A manual `socks5://` proxy also looks up the names.
-
-Measured 29 December 2026, release build: one mouse event costs 60 ns to encode
-and decode in Rust and 52 ns in C++. A click needs about half of each.
+Not tried on the real engine: saving a PDF, screenshots, ad blocking, proxy,
+HTTPS-only, clearing data, sleeping tabs, a second window, the keyring.
 
 ## Commands
 
