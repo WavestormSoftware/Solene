@@ -130,12 +130,14 @@ private:
 
 class Host {
 public:
-    Host()
+    // With a profile folder this is a normal browser, without one a test engine that keeps nothing.
+    explicit Host(std::string const& profile)
     {
         solene_bridge_options options {};
         options.api_version = SOLENE_BRIDGE_API_VERSION;
         options.protocol_hash = solene_bridge_protocol_hash();
-        options.mode = SOLENE_BRIDGE_MODE_SMOKE_TEST;
+        options.mode = profile.empty() ? SOLENE_BRIDGE_MODE_SMOKE_TEST : SOLENE_BRIDGE_MODE_NORMAL;
+        options.profile_directory = { profile.data(), profile.size() };
         check(solene_bridge_create(&options, &Host::on_event, this, &m_bridge) == SOLENE_STATUS_OK, "the bridge did not start");
     }
 
@@ -601,10 +603,37 @@ void check_downloads_and_processes(Host& host, Server& server)
     }
 }
 
+// The test engine opens no other apps and has no database, so these need a normal one.
+void check_with_a_profile(Host& host, Server& server)
+{
+    auto view = host.open(server.url("/links"));
+    for (auto link : { std::pair { 20.0f, "mailto:someone@example.com" }, std::pair { 70.0f, "solene-test:hello" } }) {
+        host.click(view, 20, link.first);
+        host.expect<events::ExternalLinkRequested>(link.second, [&](auto const& event) { return event.view_id == view && to_std(event.url) == link.second; });
+    }
+
+    host.go(view, server.url("/store"));
+    host.title(view, "stored");
+    // The engine writes to its database a moment later.
+    for (int attempt = 0;; ++attempt) {
+        auto request = host.run_ok("site list", commands::ListSiteData {});
+        auto sites = host.expect<events::SiteDataResult>("the sites", [&](auto const& event) { return event.request_id == request; }).sites;
+        if (sites.size() == 1 && sites[0].site == "127.0.0.1"sv && sites[0].stored_bytes >= 1000)
+            break;
+        check(attempt < 100, "the stored data is not listed");
+        std::this_thread::sleep_for(100ms);
+    }
+    host.run_ok("forgetting the site", commands::ClearSite { .site = "127.0.0.1"_string });
+    auto request = host.run_ok("site list", commands::ListSiteData {});
+    check(host.expect<events::SiteDataResult>("no sites", [&](auto const& event) { return event.request_id == request; }).sites.is_empty(), "the site was not forgotten");
 }
 
-int main()
+}
+
+int main(int argc, char** argv)
 {
+    std::string profile = argc == 3 && std::string_view(argv[1]) == "--profile" ? argv[2] : "";
+    check(argc == 1 || !profile.empty(), "usage: bridge-features [--profile <new folder>]");
     ::signal(SIGPIPE, SIG_IGN);
     auto directory = std::filesystem::temp_directory_path() / ("solene-feature-smoke-" + std::to_string(::getpid()));
     std::filesystem::create_directories(directory);
@@ -623,23 +652,30 @@ int main()
         { "/login", Response { .body = "<!doctype html><title>Login</title><style>input{position:fixed;left:0;width:200px;height:40px;box-sizing:border-box}</style>"
                                       "<form><input name=u style='top:0' autocomplete=username><input name=p type=password style='top:50px'></form>"
                                       "<script>oninput=()=>document.title=document.forms[0].u.value+':'+document.forms[0].p.value</script>" } },
+        { "/links", Response { .body = "<!doctype html><title>Links</title><style>a{position:fixed;left:0;width:200px;height:40px}</style>"
+                                      "<a style='top:0' href='mailto:someone@example.com'>mail</a><a style='top:50px' href='solene-test:hello'>app</a>" } },
+        { "/store", Response { .body = "<!doctype html><script>localStorage.setItem('k', 'v'.repeat(1000)); document.title = 'stored'</script>" } },
         { "/file", { .headers = "Content-Type: text/plain\r\n", .body = "0123456789" } },
         { "/redirect", { .status = "302 Found", .headers = "Location: /file\r\n" } },
         { "/loop", { .status = "302 Found", .headers = "Location: /loop\r\n" } },
     } };
 
-    Host host;
+    Host host { profile };
     auto run = [&](char const* name, auto&& checks) {
         host.mark();
         checks();
         std::cout << name << " ok" << std::endl;
     };
-    run("page features", [&] { check_page_features(host, server); });
-    run("page contents", [&] { check_page_contents(host, server, directory.string()); });
-    run("sites", [&] { check_sites(host, server); });
-    run("preferences and blocking", [&] { check_preferences_and_blocking(host, server); });
-    run("logins", [&] { check_logins(host, server); });
-    run("downloads and processes", [&] { check_downloads_and_processes(host, server); });
+    if (!profile.empty()) {
+        run("a normal profile", [&] { check_with_a_profile(host, server); });
+    } else {
+        run("page features", [&] { check_page_features(host, server); });
+        run("page contents", [&] { check_page_contents(host, server, directory.string()); });
+        run("sites", [&] { check_sites(host, server); });
+        run("preferences and blocking", [&] { check_preferences_and_blocking(host, server); });
+        run("logins", [&] { check_logins(host, server); });
+        run("downloads and processes", [&] { check_downloads_and_processes(host, server); });
+    }
     host.stop();
     std::filesystem::remove_all(directory);
     std::cout << "bridge feature test passed (" << (PATCHED ? "patched" : "stock") << " engine)" << std::endl;
