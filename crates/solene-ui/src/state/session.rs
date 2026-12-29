@@ -635,10 +635,16 @@ mod tests {
 
     #[test]
     fn a_sleeping_tab_gives_up_its_page_and_wakes_with_its_state() {
+        sleep_and_wake("https://example.com/", Some(&[9]));
+        // The engine refuses these with a state.
+        sleep_and_wake("moz-extension://an-id/options.html", None);
+    }
+
+    fn sleep_and_wake(url: &str, expected: Option<&[u8]>) {
         let dir = TempDir::new("sleep");
         let (mut state, commands, _events) = state_in(dir.path());
         let tab = state.browser.active_tab_id().unwrap();
-        state.navigate_tab(tab, "https://example.com/".into());
+        state.navigate_tab(tab, url.into());
         state.browser.set_view(tab, Some(ViewId::new(7)));
         state.new_tab();
         take_commands(&commands);
@@ -662,7 +668,8 @@ mod tests {
         let sent = take_commands(&commands);
         assert!(sent.iter().any(|command| matches!(
             command,
-            EngineCommand::CreateView { options, .. } if options.state.as_deref() == Some(&[9][..])
+            EngineCommand::CreateView { options, .. }
+                if options.url == url && options.state.as_deref() == expected
         )));
     }
 

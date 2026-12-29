@@ -225,9 +225,8 @@ void BridgeEngine::handle(commands::ExtensionOpenOptions const& command)
         reply_error(command, Failure::Backend, "The extension does not run in private browsing"sv);
         return;
     }
-    if (auto result = WebView::ExtensionTabs::open_options_page(*extension, *opener); result.is_error()) {
-        auto error = result.error().to_byte_string();
-        reply_error(command, Failure::Backend, error.view());
+    if (auto result = WebView::ExtensionActions::open_options_page(*opener, command.extension_id.bytes_as_string_view()); result.is_error()) {
+        reply_error(command, Failure::Backend, result.error().bytes_as_string_view());
         return;
     }
     reply_ok(command);

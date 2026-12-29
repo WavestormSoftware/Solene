@@ -323,6 +323,11 @@ impl State {
         let Some(url) = tab.trail.page().map(|(url, _)| url.to_string()) else {
             return;
         };
+        // The engine gives the pages of an extension only to someone who opens
+        // the address, not to a kept history.
+        if url.starts_with("moz-extension:") {
+            tab.snapshot = None;
+        }
         let traverse = if tab.snapshot.is_some() {
             traverse
         } else {
