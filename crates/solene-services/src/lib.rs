@@ -4,6 +4,7 @@
 //! bytes, so the engine does the fetching and the user's proxy applies.
 #![forbid(unsafe_code)]
 
+pub mod adblock;
 pub mod omnibox;
 pub mod sun;
 mod url;
