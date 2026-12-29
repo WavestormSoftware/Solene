@@ -622,94 +622,16 @@ fn dispatch(state: &mut MockState, command: EngineCommand) {
         EngineCommand::GoBack {
             request_id,
             view_id,
-        } => {
-            let moved = match state.views.get_mut(&view_id) {
-                Some(view) if view.history_index > 0 => {
-                    view.history_index -= 1;
-                    Some(view.history[view.history_index].clone())
-                }
-                Some(_) => None,
-                None => {
-                    enqueue_reply(state, request_id, Err(EngineError::InvalidView(view_id)));
-                    return;
-                }
-            };
-            enqueue_reply(state, request_id, Ok(EngineReply::Empty));
-            if let Some(url) = moved {
-                start_load(state, view_id, url, false);
-            } else {
-                let (position, length) = history_place(state, view_id);
-                let (can_go_back, can_go_forward) = (position > 0, position + 1 < length);
-                enqueue(
-                    state,
-                    Instant::now(),
-                    Some(view_id),
-                    EngineEvent::HistoryChanged {
-                        view_id,
-                        can_go_back,
-                        can_go_forward,
-                        position,
-                        length,
-                    },
-                );
-            }
-        }
+        } => traverse(state, request_id, view_id, -1),
         EngineCommand::GoForward {
             request_id,
             view_id,
-        } => {
-            let moved = match state.views.get_mut(&view_id) {
-                Some(view) if view.history_index + 1 < view.history.len() => {
-                    view.history_index += 1;
-                    Some(view.history[view.history_index].clone())
-                }
-                Some(_) => None,
-                None => {
-                    enqueue_reply(state, request_id, Err(EngineError::InvalidView(view_id)));
-                    return;
-                }
-            };
-            enqueue_reply(state, request_id, Ok(EngineReply::Empty));
-            if let Some(url) = moved {
-                start_load(state, view_id, url, false);
-            } else {
-                let (position, length) = history_place(state, view_id);
-                let (can_go_back, can_go_forward) = (position > 0, position + 1 < length);
-                enqueue(
-                    state,
-                    Instant::now(),
-                    Some(view_id),
-                    EngineEvent::HistoryChanged {
-                        view_id,
-                        can_go_back,
-                        can_go_forward,
-                        position,
-                        length,
-                    },
-                );
-            }
-        }
+        } => traverse(state, request_id, view_id, 1),
         EngineCommand::Traverse {
             request_id,
             view_id,
             delta,
-        } => {
-            let Some(view) = state.views.get_mut(&view_id) else {
-                enqueue_reply(state, request_id, Err(EngineError::InvalidView(view_id)));
-                return;
-            };
-            let target = view.history_index as i64 + i64::from(delta);
-            let url = usize::try_from(target)
-                .ok()
-                .and_then(|index| Some((index, view.history.get(index)?.clone())));
-            enqueue_reply(state, request_id, Ok(EngineReply::Empty));
-            if let Some((index, url)) = url {
-                if let Some(view) = state.views.get_mut(&view_id) {
-                    view.history_index = index;
-                }
-                start_load(state, view_id, url, false);
-            }
-        }
+        } => traverse(state, request_id, view_id, delta),
         EngineCommand::Resize {
             request_id,
             view_id,
@@ -1113,10 +1035,40 @@ fn dispatch(state: &mut MockState, command: EngineCommand) {
     }
 }
 
-fn history_place(state: &MockState, view_id: ViewId) -> (u32, u32) {
-    state.views.get(&view_id).map_or((0, 0), |view| {
-        (view.history_index as u32, view.history.len() as u32)
-    })
+/// Moves `delta` entries through the history. A step past either end stays put.
+fn traverse(state: &mut MockState, request_id: RequestId, view_id: ViewId, delta: i32) {
+    let Some(view) = state.views.get_mut(&view_id) else {
+        enqueue_reply(state, request_id, Err(EngineError::InvalidView(view_id)));
+        return;
+    };
+    let target = view
+        .history_index
+        .checked_add_signed(delta as isize)
+        .filter(|index| *index != view.history_index && *index < view.history.len());
+    let url = target.map(|index| {
+        view.history_index = index;
+        view.history[index].clone()
+    });
+    enqueue_reply(state, request_id, Ok(EngineReply::Empty));
+    if let Some(url) = url {
+        start_load(state, view_id, url, false);
+    } else {
+        enqueue_history(state, view_id, Instant::now());
+    }
+}
+
+fn enqueue_history(state: &mut MockState, view_id: ViewId, at: Instant) {
+    let Some(view) = state.views.get(&view_id) else {
+        return;
+    };
+    let event = EngineEvent::HistoryChanged {
+        view_id,
+        can_go_back: view.history_index > 0,
+        can_go_forward: view.history_index + 1 < view.history.len(),
+        position: view.history_index as u32,
+        length: view.history.len() as u32,
+    };
+    enqueue(state, at, Some(view_id), event);
 }
 
 fn start_load(state: &mut MockState, view_id: ViewId, url: String, push_history: bool) {
@@ -1132,8 +1084,6 @@ fn start_load(state: &mut MockState, view_id: ViewId, url: String, push_history:
     view.url = url.clone();
     let viewport = view.viewport;
     let private = view.private;
-    let (position, length) = (view.history_index as u32, view.history.len() as u32);
-    let (can_go_back, can_go_forward) = (position > 0, position + 1 < length);
     if !private && !url.starts_with("solene://") {
         let title = title_for_url(&url);
         if let Some(entry) = state.history.iter_mut().find(|entry| entry.url == url) {
@@ -1172,18 +1122,7 @@ fn start_load(state: &mut MockState, view_id: ViewId, url: String, push_history:
                 url: url.clone(),
             },
         );
-        enqueue(
-            state,
-            now,
-            Some(view_id),
-            EngineEvent::HistoryChanged {
-                view_id,
-                can_go_back,
-                can_go_forward,
-                position,
-                length,
-            },
-        );
+        enqueue_history(state, view_id, now);
         enqueue(
             state,
             now,
@@ -1226,18 +1165,7 @@ fn start_load(state: &mut MockState, view_id: ViewId, url: String, push_history:
             url: url.clone(),
         },
     );
-    enqueue(
-        state,
-        now,
-        Some(view_id),
-        EngineEvent::HistoryChanged {
-            view_id,
-            can_go_back,
-            can_go_forward,
-            position,
-            length,
-        },
-    );
+    enqueue_history(state, view_id, now);
     for (slots, progress) in [(1, 0.3_f32), (2, 0.6_f32), (3, 0.85_f32)] {
         enqueue(
             state,
@@ -1418,6 +1346,34 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn traverse_reports_position_and_length() {
+        let engine = instant_engine();
+        let view_id = create_view(&engine, "https://start.test/", 1);
+        for (request, url) in [(2, "https://a.test/"), (3, "https://b.test/")] {
+            navigate(&engine, request, view_id, url);
+        }
+        engine.drain_events(usize::MAX);
+        // A step past either end stays put.
+        for (request, delta, expected) in [(4, -2, 0), (5, -1, 0), (6, 2, 2), (7, 1, 2)] {
+            engine
+                .send(EngineCommand::Traverse {
+                    request_id: RequestId::new(request),
+                    view_id,
+                    delta,
+                })
+                .unwrap();
+            let events = engine.drain_events(usize::MAX);
+            let reported = events.iter().find_map(|event| match event {
+                EngineEvent::HistoryChanged {
+                    position, length, ..
+                } => Some((*position, *length)),
+                _ => None,
+            });
+            assert_eq!(reported, Some((expected, 3)), "delta {delta}: {events:?}");
+        }
     }
 
     #[test]

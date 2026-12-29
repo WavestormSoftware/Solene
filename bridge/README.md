@@ -5,6 +5,58 @@ SDK and exposes the small pure C ABI in `include/solene_bridge.h` for
 `crates/solene-engine/src/real.rs`. It does not touch the UI and builds nothing
 from Ladybird.
 
+## Add a command or an event
+
+`bridge/protocol.schema` is the only place where a message is described. Its
+header lists the types and attributes. For a new command:
+
+1. Add it to the schema, one line per field. `request_id` is implied.
+
+   ```text
+   /// Mutes or unmutes a view.
+   command SetMuted {
+       view_id: view
+       muted: bool
+   }
+   ```
+
+2. Run `cargo xtask protocol`. It writes `crates/solene-engine/src/protocol.rs`,
+   `bridge/src/protocol.h` and `bridge/src/protocol.cpp`. Commit them with the
+   schema. `cargo xtask check` fails when they differ.
+
+3. Write the handler in the `bridge/src` file for its topic. It runs on the
+   engine thread. The declaration already exists; a missing handler is a link
+   error. Reply exactly once, before any event the command causes.
+
+   ```cpp
+   void BridgeEngine::handle(commands::SetMuted& command)
+   {
+       auto* view = view_for(command);
+       if (!view)
+           return; // view_for() has replied with "unknown view"
+       view->set_muted(command.muted);
+       reply_ok(command);
+   }
+   ```
+
+4. Use it in Rust: `engine.send(EngineCommand::SetMuted { .. })`. Give it an arm
+   in `crates/solene-engine/src/mock/`; the compiler asks for it.
+
+Put limits on plain values in the schema (`@nonzero`, `@max(1000)`, `@absolute`).
+The bridge then refuses a bad command before it is queued. Checks that need a
+view or the engine belong in the handler, as an error reply.
+
+An event is the same in the other direction: add `event Name { .. }`, run
+`cargo xtask protocol`, and emit it with designated initializers.
+
+```cpp
+emit(events::MutedChanged { .view_id = m_bridge_id, .muted = true });
+```
+
+The names after `command` and `event` become the variants of `EngineCommand` and
+`EngineEvent`. `EngineEvent::view_id()` finds a field called `view_id`; mark
+another field with `@about` when the event belongs to that view.
+
 ## Layout
 
 - `include/solene_bridge.h` — C ABI: opaque `solene_bridge` engine handle,

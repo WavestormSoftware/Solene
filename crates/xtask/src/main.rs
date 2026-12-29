@@ -2,6 +2,7 @@ mod agents;
 mod check;
 mod config;
 mod engine;
+mod protocol;
 mod sha256;
 #[cfg(test)]
 mod test_support;
@@ -19,6 +20,7 @@ usage:
   cargo xtask dev [--mock] [-- <app args>...]
   cargo xtask check
   cargo xtask agents
+  cargo xtask protocol
 ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +31,7 @@ enum Command {
     Dev { mock: bool, args: Vec<String> },
     Check,
     Agents,
+    Protocol,
     Help,
 }
 
@@ -64,6 +67,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
         }
         [command] if command == "check" => Ok(Command::Check),
         [command] if command == "agents" => Ok(Command::Agents),
+        [command] if command == "protocol" => Ok(Command::Protocol),
         [] => Err("missing command".to_string()),
         _ => Err(format!("unknown command: {}", args.join(" "))),
     }
@@ -87,6 +91,7 @@ fn execute(command: Command) -> Result<(), String> {
         }
         Command::Check => run_check(&root),
         Command::Agents => agents::write(&root),
+        Command::Protocol => protocol::write(&root),
         Command::EngineStatus => {
             let home = home_dir()?;
             let status = engine::collect_status(&root, &home)?;
