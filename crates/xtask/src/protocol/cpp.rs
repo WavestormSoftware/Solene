@@ -126,9 +126,12 @@ fn declare_fields(fields: &[Field], indent: &str, out: &mut String) {
     }
 }
 
-fn declare_case(variant: &Variant, indent: &str, out: &mut String) {
+fn declare_case(variant: &Variant, tag: Option<usize>, indent: &str, out: &mut String) {
     docs(&variant.docs, indent, out);
     out.push_str(&format!("{indent}struct {} {{\n", variant.name));
+    if let Some(tag) = tag {
+        out.push_str(&format!("{indent}    static constexpr u16 TAG = {tag};\n"));
+    }
     match &variant.payload {
         Payload::Unit => {}
         Payload::Wrap(ty) => {
@@ -159,7 +162,7 @@ fn declare_item(item: &Item, out: &mut String) {
         Kind::Union(variants) => {
             out.push_str(&format!("struct {name} {{\n"));
             for variant in variants {
-                declare_case(variant, "    ", out);
+                declare_case(variant, None, "    ", out);
             }
             let names: Vec<_> = variants.iter().map(|v| v.name.as_str()).collect();
             out.push_str(&format!(
@@ -199,8 +202,8 @@ pub fn render_header(schema: &Schema) -> String {
     }
     for group in groups(schema) {
         out.push_str(&format!("namespace {} {{\n\n", group.namespace));
-        for variant in group.variants {
-            declare_case(variant, "", &mut out);
+        for (tag, variant) in group.variants.iter().enumerate() {
+            declare_case(variant, Some(tag), "", &mut out);
             out.push('\n');
         }
         out.push_str("}\n\n");
@@ -363,14 +366,19 @@ pub fn render_source(schema: &Schema) -> String {
             alias.to_lowercase()
         ));
     }
+    out.push_str(
+        "template<typename Message>\nvoid encode(Vector<u8>& out, Message const& message)\n{\n    \
+         wire::Writer writer { out };\n    writer.write(Message::TAG);\n    writer.write(message);\n}\n\n",
+    );
     for group in groups(schema) {
-        for (index, variant) in group.variants.iter().enumerate() {
-            let name = format!("{}::{}", group.namespace, variant.name);
+        for variant in group.variants {
             out.push_str(&format!(
-                "template<>\nvoid encode(Vector<u8>& out, {name} const& message)\n{{\n    wire::encode_message(out, {index}, message);\n}}\n\n"
+                "template void encode(Vector<u8>&, {}::{} const&);\n",
+                group.namespace, variant.name
             ));
         }
     }
+    out.push('\n');
     out.push_str("}\n");
     out
 }
