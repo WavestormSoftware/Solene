@@ -157,7 +157,7 @@ fn header_parameters(header: &str) -> Vec<(String, String)> {
 }
 
 /// One visible path component, or empty when nothing usable is left.
-fn sanitize(name: &str) -> String {
+pub fn sanitize(name: &str) -> String {
     let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let clean: String = last
         .chars()
@@ -225,17 +225,22 @@ fn shorten(name: &str) -> String {
     format!("{}{extension}", stem[..end].trim_end())
 }
 
+/// The name itself for 0, else `name (1).ext` and so on.
+pub fn numbered(name: &str, count: u32) -> String {
+    if count == 0 {
+        return name.to_string();
+    }
+    let (stem, extension) = split_name(name);
+    format!("{stem} ({count}){extension}")
+}
+
 /// Creates a new file, as `name (1).ext` and so on when the name is taken.
 /// Never opens or follows something that already exists.
 pub fn create_unique(dir: &Path, name: &str) -> io::Result<(File, PathBuf)> {
     let name = shorten(&sanitize(name));
     let name = if name.is_empty() { "download" } else { &name };
-    let (stem, extension) = split_name(name);
     for count in 0..10_000 {
-        let candidate = match count {
-            0 => dir.join(name),
-            count => dir.join(format!("{stem} ({count}){extension}")),
-        };
+        let candidate = dir.join(numbered(name, count));
         match OpenOptions::new()
             .write(true)
             .create_new(true)

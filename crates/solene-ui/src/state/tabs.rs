@@ -79,9 +79,7 @@ impl State {
             });
             if let Some(url) = internal_refresh {
                 if url.starts_with("solene://downloads") {
-                    self.downloads.open = true;
-                    let request_id = self.next_request();
-                    self.send_untracked(EngineCommand::SyncDownloads { request_id });
+                    crate::parts::downloads::shown(self);
                 } else {
                     self.request_history_list();
                 }

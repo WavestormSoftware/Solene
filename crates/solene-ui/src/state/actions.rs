@@ -148,10 +148,6 @@ pub(crate) fn run_action(
             state.import_bookmarks_dialog();
             true
         }
-        "downloads.open" => {
-            state.open_downloads_page();
-            true
-        }
         "window.private" => {
             state.open_private_window();
             true

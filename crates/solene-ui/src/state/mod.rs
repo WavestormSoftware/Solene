@@ -857,11 +857,13 @@ impl State {
             EngineEvent::AuthenticationCancelled { auth_id, view_id } => {
                 self.on_authentication_cancelled(auth_id, view_id)
             }
-            EngineEvent::FilePickerRequested(request) => self.on_file_picker_requested(request),
+            EngineEvent::FilePickerRequested(request) => {
+                crate::parts::downloads::ask_files(self, request)
+            }
             EngineEvent::DownloadPathRequested {
                 path_id,
                 suggested_path,
-            } => self.on_download_path_requested(path_id, suggested_path),
+            } => crate::parts::downloads::ask_path(self, path_id, suggested_path),
             EngineEvent::DownloadChanged { change, download } => {
                 self.on_download_changed(change, download)
             }

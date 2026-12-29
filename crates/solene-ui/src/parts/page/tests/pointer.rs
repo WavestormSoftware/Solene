@@ -88,6 +88,16 @@ fn the_link_preview_waits_and_leaves() {
     window.event(hover(None));
     window.run(0.8);
     assert!(window.rt.find("link-preview-aside").is_none());
+    // One of our own pages comes in front of the link.
+    window.event(hover(Some("https://next.example/page")));
+    window.run(0.6);
+    window
+        .rt
+        .update(|s, _| s.navigate_active("solene://settings"));
+    window.run(0.8);
+    for key in ["link-preview", "link-preview-aside"] {
+        assert!(window.rt.find(key).is_none(), "{key}");
+    }
 }
 
 #[test]

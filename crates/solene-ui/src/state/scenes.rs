@@ -49,7 +49,6 @@ static SCENES: &[SceneEntry] = &[
     ("history", |s| scene_history_page(s)),
     ("bookmarks", |s| scene_bookmarks_page(s)),
     ("bookmarks-import", |s| scene_bookmarks_import(s)),
-    ("downloads", |s| scene_downloads_page(s)),
     ("popup-blocked", |s| scene_popup_blocked(s)),
     ("prompt-permission", |s| scene_prompt_permission(s)),
     ("prompt-auth", |s| scene_prompt_auth(s)),
@@ -504,72 +503,6 @@ pub(crate) fn scene_bookmarks_import(state: &mut State) {
     state.pending_focus = Some("bookmarks-import-path".to_string());
 }
 
-pub(crate) fn scene_downloads_page(state: &mut State) {
-    scene_single_page(state, "Downloads", "solene://downloads", LoadState::Loaded);
-    state.downloads.open = true;
-    let entries = [
-        solene_engine::DownloadEntry {
-            id: 1,
-            url: "https://example.com/report.pdf".to_string(),
-            destination: "/home/user/Downloads/report.pdf".to_string(),
-            status: solene_engine::DownloadStatus::InProgress,
-            is_private: false,
-            downloaded_size: 1_572_864,
-            total_size: Some(4_294_967),
-            can_resume: false,
-            can_retry: false,
-            waiting_to_retry: false,
-            bytes_per_second: 0,
-            error: None,
-        },
-        solene_engine::DownloadEntry {
-            id: 2,
-            url: "https://example.com/archive.tar.gz".to_string(),
-            destination: "/home/user/Downloads/archive.tar.gz".to_string(),
-            status: solene_engine::DownloadStatus::Paused,
-            is_private: false,
-            downloaded_size: 812_000,
-            total_size: Some(2_000_000),
-            can_resume: true,
-            can_retry: false,
-            waiting_to_retry: false,
-            bytes_per_second: 0,
-            error: None,
-        },
-        solene_engine::DownloadEntry {
-            id: 3,
-            url: "https://example.com/notes.txt".to_string(),
-            destination: "/home/user/Downloads/notes.txt".to_string(),
-            status: solene_engine::DownloadStatus::Completed,
-            is_private: false,
-            downloaded_size: 4_096,
-            total_size: Some(4_096),
-            can_resume: false,
-            can_retry: false,
-            waiting_to_retry: false,
-            bytes_per_second: 0,
-            error: None,
-        },
-        solene_engine::DownloadEntry {
-            id: 4,
-            url: "https://example.com/failed.zip".to_string(),
-            destination: "/home/user/Downloads/failed.zip".to_string(),
-            status: solene_engine::DownloadStatus::Failed,
-            is_private: false,
-            downloaded_size: 0,
-            total_size: None,
-            can_resume: false,
-            can_retry: true,
-            waiting_to_retry: false,
-            bytes_per_second: 0,
-            error: Some("Network error".to_string()),
-        },
-    ];
-    for entry in entries {
-        state.downloads.entries.insert(entry.id, entry);
-    }
-}
-
 pub(crate) fn scene_popup_blocked(state: &mut State) {
     scene_single_page(
         state,
@@ -649,7 +582,7 @@ pub(crate) fn scene_prompt_download_path(state: &mut State) {
         "https://example.com/report.pdf",
         LoadState::Loaded,
     );
-    state.on_download_path_requested(
+    state.show_download_path_prompt(
         solene_core::DownloadPathId::new(1),
         "/home/user/Downloads/report.pdf".to_string(),
     );

@@ -2459,17 +2459,15 @@ mod tests {
         std::fs::write(temp.join("b.txt"), "hello").unwrap();
         std::fs::write(temp.join("a.png"), "png").unwrap();
 
-        let (mut state, commands, events) = prompt_state(ViewId::new(3));
-        queue(
-            &events,
-            EngineEvent::FilePickerRequested(solene_engine::FilePickerRequest {
+        let (mut state, commands, _events) = prompt_state(ViewId::new(3));
+        assert!(
+            state.on_file_picker_requested(solene_engine::FilePickerRequest {
                 picker_id: solene_core::FilePickerId::new(7),
                 view_id: ViewId::new(3),
                 allow_multiple: false,
                 accepted_types: "image/*,.png".to_string(),
-            }),
+            })
         );
-        assert!(state.drain_engine());
         let prompt = state.current_prompt().expect("file picker prompt");
         assert_eq!(prompt.site, "example.com");
         assert_eq!(prompt.title, "Choose a file");
@@ -2544,17 +2542,15 @@ mod tests {
         std::fs::write(temp.join("one.txt"), "1").unwrap();
         std::fs::write(temp.join("two.txt"), "2").unwrap();
 
-        let (mut state, commands, events) = prompt_state(ViewId::new(3));
-        queue(
-            &events,
-            EngineEvent::FilePickerRequested(solene_engine::FilePickerRequest {
+        let (mut state, commands, _events) = prompt_state(ViewId::new(3));
+        assert!(
+            state.on_file_picker_requested(solene_engine::FilePickerRequest {
                 picker_id: solene_core::FilePickerId::new(8),
                 view_id: ViewId::new(3),
                 allow_multiple: true,
                 accepted_types: String::new(),
-            }),
+            })
         );
-        assert!(state.drain_engine());
         assert_eq!(state.current_prompt().unwrap().title, "Choose files");
         assert!(state.file_picker_navigate_to(&temp));
         let resolved = state.current_file_picker().unwrap().dir.clone();
@@ -2589,15 +2585,11 @@ mod tests {
 
     #[test]
     fn download_path_prompt_prefills_validates_and_answers() {
-        let (mut state, commands, events) = prompt_state(ViewId::new(3));
-        queue(
-            &events,
-            EngineEvent::DownloadPathRequested {
-                path_id: solene_core::DownloadPathId::new(9),
-                suggested_path: "/home/user/Downloads/report.pdf".to_string(),
-            },
-        );
-        assert!(state.drain_engine());
+        let (mut state, commands, _events) = prompt_state(ViewId::new(3));
+        assert!(state.show_download_path_prompt(
+            solene_core::DownloadPathId::new(9),
+            "/home/user/Downloads/report.pdf".to_string()
+        ));
         let prompt = state.current_prompt().expect("download path prompt");
         assert_eq!(prompt.site, "Solene");
         assert_eq!(prompt.title, "Save download as");
@@ -2667,15 +2659,11 @@ mod tests {
         assert!(rt.state.dialogs.path_inputs.is_empty());
 
         // Cancel answers with None.
-        let (mut state, commands, events) = prompt_state(ViewId::new(3));
-        queue(
-            &events,
-            EngineEvent::DownloadPathRequested {
-                path_id: solene_core::DownloadPathId::new(10),
-                suggested_path: "/tmp/other.bin".to_string(),
-            },
-        );
-        assert!(state.drain_engine());
+        let (mut state, commands, _events) = prompt_state(ViewId::new(3));
+        assert!(state.show_download_path_prompt(
+            solene_core::DownloadPathId::new(10),
+            "/tmp/other.bin".to_string()
+        ));
         let mut tx = Tx::default();
         state.dismiss_current_prompt(&mut tx);
         let sent = take_commands(&commands);
@@ -2693,15 +2681,11 @@ mod tests {
     #[test]
     fn download_path_prompt_is_app_level_and_duplicate_requests_are_ignored() {
         let (mut state, _commands, events) = prompt_state(ViewId::new(3));
-        queue(
-            &events,
-            EngineEvent::DownloadPathRequested {
-                path_id: solene_core::DownloadPathId::new(11),
-                suggested_path: "/tmp/one.bin".to_string(),
-            },
-        );
-        assert!(state.drain_engine());
-        assert!(!state.on_download_path_requested(
+        assert!(state.show_download_path_prompt(
+            solene_core::DownloadPathId::new(11),
+            "/tmp/one.bin".to_string()
+        ));
+        assert!(!state.show_download_path_prompt(
             solene_core::DownloadPathId::new(11),
             "/tmp/duplicate.bin".to_string()
         ));

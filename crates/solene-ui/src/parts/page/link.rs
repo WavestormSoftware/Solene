@@ -78,7 +78,10 @@ pub(super) fn show_now(s: &mut State, view: ViewId, url: &str) {
 
 pub(super) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let quiet = s.parts.page.scroller.is_some();
-    let view = s.pointed_view().filter(|_| !quiet);
+    // One of Solene's own pages can be in front of the page under the pointer.
+    let view = s
+        .pointed_view()
+        .filter(|view| !quiet && s.visible_views().contains(view));
     let link = view
         .filter(|_| s.config.on("pages.link_preview"))
         .and_then(|view| Some((view, s.page(view)?.hovered_link.clone()?)))

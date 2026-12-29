@@ -403,10 +403,7 @@ impl State {
             self.session.import_error = None;
             self.session.import_status = None;
         } else if url.starts_with("solene://downloads") {
-            self.downloads.open = true;
-            self.downloads.open_error = None;
-            let request_id = self.next_request();
-            self.send_untracked(EngineCommand::SyncDownloads { request_id });
+            crate::parts::downloads::shown(self);
         }
     }
 

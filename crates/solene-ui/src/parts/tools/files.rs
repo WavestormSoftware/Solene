@@ -10,7 +10,7 @@ use crate::icons;
 use crate::state::{Notice, State};
 
 /// The folder for downloads: yours, else the desktop's, else `~/Downloads`.
-pub(super) fn downloads(s: &State) -> Option<PathBuf> {
+pub(crate) fn downloads(s: &State) -> Option<PathBuf> {
     let chosen = s.config.text("downloads.folder");
     let home = std::env::var_os("HOME").map(PathBuf::from);
     if let Some(rest) = chosen.strip_prefix("~/") {

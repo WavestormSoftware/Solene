@@ -22,6 +22,8 @@ mod syntax;
 mod testing;
 mod zoom;
 
+pub(crate) use files::downloads as downloads_folder;
+
 use std::collections::HashMap;
 
 use rune::{Cx, El, TextEdit, Tx};
