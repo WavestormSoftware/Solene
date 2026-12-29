@@ -70,6 +70,13 @@ namespace commands = protocol::commands;
 namespace events = protocol::events;
 
 // Text from the engine, made valid UTF-8 for the host.
+inline Vector<u8> to_vector(ReadonlyBytes bytes)
+{
+    Vector<u8> copy;
+    copy.append(bytes.data(), bytes.size());
+    return copy;
+}
+
 inline String to_text(StringView text)
 {
     return String::from_utf8_with_replacement_character(text, String::WithBOMHandling::No);
@@ -211,6 +218,9 @@ private:
     void install_login_callbacks();
     void detach_login_callbacks();
     bool restore_pending_state();
+    void report_load_failure();
+    bool is_blocked_by_filters() const;
+    void finish_load_failure(u64 failure, Optional<String> reason);
     void report_theme_color(Optional<u32> color);
     void report_fullscreen(bool fullscreen);
     void report_picker_closed();
@@ -277,6 +287,9 @@ private:
         protocol::Indicators indicators;
     };
     PageFeatures m_features;
+    u64 m_failure_id { 0 };
+    bool m_failure_is_pending { false };
+    RefPtr<Core::Timer> m_failure_deadline;
     Function<void(bool)> m_before_unload_answer;
     Optional<u64> m_select_request;
     bool m_color_picker_open { false };

@@ -13,15 +13,7 @@ namespace solene {
 
 namespace {
 
-Vector<u8> to_vector(ReadonlyBytes bytes)
-{
-    Vector<u8> copy;
-    copy.append(bytes.data(), bytes.size());
-    return copy;
-}
-
 #if SOLENE_ENGINE_PATCHED
-constexpr auto SCREENSHOT_LIMIT = AK::Duration::from_seconds(30);
 constexpr auto SCRIPT_LIMIT = AK::Duration::from_seconds(30);
 constexpr auto SOURCE_LIMIT = AK::Duration::from_seconds(30);
 // The engine asks the pages for one second at most.
@@ -77,51 +69,6 @@ void BridgeEngine::handle(commands::ExitFullscreen const& command)
         view->exit_fullscreen();
         reply_ok(command);
     }
-}
-
-void BridgeEngine::handle(commands::Screenshot const& command)
-{
-    auto* view = view_for(command);
-    if (!view)
-        return;
-#if SOLENE_ENGINE_PATCHED
-    Optional<Gfx::IntRect> area;
-    if (command.rect.has_value()) {
-        auto const& rect = *command.rect;
-        bool in_range = all_of(rect, [](float value) { return std::isfinite(value) && std::abs(value) <= 1'000'000.0f; });
-        if (!in_range || rect[2] <= 0 || rect[3] <= 0) {
-            reply_error(command, Failure::InvalidRequest, "invalid rectangle"sv);
-            return;
-        }
-        area = Gfx::enclosing_int_rect(Gfx::FloatRect { rect[0], rect[1], rect[2], rect[3] });
-    }
-    auto send = when_answered(command, SCREENSHOT_LIMIT, [this, command](ErrorOr<NonnullRefPtr<Gfx::Bitmap const>> bitmap) {
-        if (bitmap.is_error()) {
-            reply_error(command, Failure::Backend, MUST(String::formatted("{}", bitmap.error())));
-            return;
-        }
-        auto png = Gfx::PNGWriter::encode(*bitmap.value());
-        if (png.is_error()) {
-            reply_error(command, Failure::Backend, MUST(String::formatted("{}", png.error())));
-            return;
-        }
-        reply_ok(command);
-        emit(events::ScreenshotReady {
-            .request_id = command.request_id,
-            .view_id = command.view_id,
-            .width = static_cast<u32>(bitmap.value()->width()),
-            .height = static_cast<u32>(bitmap.value()->height()),
-            .png = to_vector(png.value()),
-        });
-    });
-    using Type = WebView::ViewImplementation::ScreenshotType;
-    if (area.has_value())
-        view->take_area_screenshot_to_memory(*area, move(send));
-    else
-        view->take_screenshot_to_memory(command.area == protocol::ScreenshotArea::FullPage ? Type::Full : Type::Visible, move(send));
-#else
-    reply_needs_patched_engine(command);
-#endif
 }
 
 void BridgeEngine::handle(commands::PrintToPdf const& command)

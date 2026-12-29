@@ -597,7 +597,6 @@ struct Preferences default {
     global_privacy_control: bool
     dns_mode: DnsMode
     dns_server: str
-    autoscroll: bool
     javascript: bool
     /// 1.0 is 100%.
     default_zoom: f64
@@ -989,6 +988,15 @@ command Screenshot {
     area: ScreenshotArea
     /// Page points relative to the document: x, y, width, height. Wins over `area`.
     rect: opt<(f32, f32, f32, f32)>
+}
+
+/// A small picture of what the view shows, `width` by at most `height` pixels.
+/// What does not fit is cut off at the bottom. Works for CPU and GPU frames, but
+/// not for a hidden view: take it before hiding. Answers `ThumbnailReady`.
+command Thumbnail {
+    view_id: view
+    width: u32
+    height: u32
 }
 
 /// Replies when the file is written.
@@ -1396,6 +1404,15 @@ event ScreenshotReady {
     width: u32
     height: u32
     png: bytes
+}
+
+/// Opaque RGBA, 8 bits each, rows without padding.
+event ThumbnailReady {
+    request_id: request
+    view_id: view
+    width: u32
+    height: u32
+    rgba: bytes
 }
 
 event PageSource {

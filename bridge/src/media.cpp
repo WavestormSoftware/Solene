@@ -61,7 +61,8 @@ void BridgeEngine::report_media(u64 internal_view_id)
         return;
     protocol::MediaInfo info { .view_id = view->bridge_id() };
     if (auto state = WebView::Application::the().media_session_coordinator().state_for_view(internal_view_id); state.has_value()) {
-        info.title = state->title;
+        // The engine hides what plays in a private window from the desktop, but this goes to that window itself.
+        info.title = view->is_private() == WebView::IsPrivate::Yes ? view->title().to_well_formed_utf8() : state->title;
         info.artist = state->artist;
         info.playing = state->playback_state == Web::Bindings::MediaSessionPlaybackState::Playing;
         info.can_previous = state->supported_actions.contains_slow(MediaAction::Previoustrack);

@@ -905,7 +905,7 @@ struct Wire<protocol::PageScheme> : EnumWire<protocol::PageScheme, 3> { };
 
 template<>
 struct Wire<protocol::Preferences> {
-    static constexpr size_t min_size = Wire<Vector<String>>::min_size + Wire<protocol::PageScheme>::min_size + Wire<bool>::min_size + Wire<protocol::AutoplayMode>::min_size + Wire<bool>::min_size + Wire<bool>::min_size + Wire<protocol::DnsMode>::min_size + Wire<String>::min_size + Wire<bool>::min_size + Wire<bool>::min_size + Wire<f64>::min_size + Wire<bool>::min_size + Wire<bool>::min_size;
+    static constexpr size_t min_size = Wire<Vector<String>>::min_size + Wire<protocol::PageScheme>::min_size + Wire<bool>::min_size + Wire<protocol::AutoplayMode>::min_size + Wire<bool>::min_size + Wire<bool>::min_size + Wire<protocol::DnsMode>::min_size + Wire<String>::min_size + Wire<bool>::min_size + Wire<f64>::min_size + Wire<bool>::min_size + Wire<bool>::min_size;
     static void write(Writer& writer, protocol::Preferences const& value)
     {
         writer.write(value.languages);
@@ -916,7 +916,6 @@ struct Wire<protocol::Preferences> {
         writer.write(value.global_privacy_control);
         writer.write(value.dns_mode);
         writer.write(value.dns_server);
-        writer.write(value.autoscroll);
         writer.write(value.javascript);
         writer.write(value.default_zoom);
         writer.write(value.report_logins);
@@ -933,7 +932,6 @@ struct Wire<protocol::Preferences> {
         value.global_privacy_control = reader.read<bool>();
         value.dns_mode = reader.read<protocol::DnsMode>();
         value.dns_server = reader.read<String>();
-        value.autoscroll = reader.read<bool>();
         value.javascript = reader.read<bool>();
         value.default_zoom = reader.read<f64>();
         value.report_logins = reader.read<bool>();
@@ -2381,6 +2379,27 @@ struct Wire<protocol::commands::Screenshot> {
 };
 
 template<>
+struct Wire<protocol::commands::Thumbnail> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size + Wire<u32>::min_size + Wire<u32>::min_size;
+    static void write(Writer& writer, protocol::commands::Thumbnail const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.view_id);
+        writer.write(value.width);
+        writer.write(value.height);
+    }
+    static protocol::commands::Thumbnail read(Reader& reader)
+    {
+        protocol::commands::Thumbnail value;
+        value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
+        value.width = reader.read<u32>();
+        value.height = reader.read<u32>();
+        return value;
+    }
+};
+
+template<>
 struct Wire<protocol::commands::PrintToPdf> {
     static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size + Wire<protocol::PrintOptions>::min_size;
     static void write(Writer& writer, protocol::commands::PrintToPdf const& value)
@@ -3701,6 +3720,29 @@ struct Wire<protocol::events::ScreenshotReady> {
 };
 
 template<>
+struct Wire<protocol::events::ThumbnailReady> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size + Wire<u32>::min_size + Wire<u32>::min_size + Wire<Vector<u8>>::min_size;
+    static void write(Writer& writer, protocol::events::ThumbnailReady const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.view_id);
+        writer.write(value.width);
+        writer.write(value.height);
+        writer.write(value.rgba);
+    }
+    static protocol::events::ThumbnailReady read(Reader& reader)
+    {
+        protocol::events::ThumbnailReady value;
+        value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
+        value.width = reader.read<u32>();
+        value.height = reader.read<u32>();
+        value.rgba = reader.read<Vector<u8>>();
+        return value;
+    }
+};
+
+template<>
 struct Wire<protocol::events::PageSource> {
     static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size + Wire<String>::min_size + Wire<String>::min_size;
     static void write(Writer& writer, protocol::events::PageSource const& value)
@@ -3968,6 +4010,7 @@ template void encode(Vector<u8>&, commands::SetVolume const&);
 template void encode(Vector<u8>&, commands::MediaCommand const&);
 template void encode(Vector<u8>&, commands::ExitFullscreen const&);
 template void encode(Vector<u8>&, commands::Screenshot const&);
+template void encode(Vector<u8>&, commands::Thumbnail const&);
 template void encode(Vector<u8>&, commands::PrintToPdf const&);
 template void encode(Vector<u8>&, commands::GetPageSource const&);
 template void encode(Vector<u8>&, commands::RunScript const&);
@@ -4050,6 +4093,7 @@ template void encode(Vector<u8>&, events::LoginSubmitted const&);
 template void encode(Vector<u8>&, events::PageBlockedChanged const&);
 template void encode(Vector<u8>&, events::RequestsBlocked const&);
 template void encode(Vector<u8>&, events::ScreenshotReady const&);
+template void encode(Vector<u8>&, events::ThumbnailReady const&);
 template void encode(Vector<u8>&, events::PageSource const&);
 template void encode(Vector<u8>&, events::ScriptResult const&);
 template void encode(Vector<u8>&, events::ViewHistory const&);

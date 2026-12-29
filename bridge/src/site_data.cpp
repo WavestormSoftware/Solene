@@ -190,7 +190,7 @@ protocol::ConnectionInfo connection_of(BridgeView const& view)
     connection.state = tls.may_rely_on_certificate_exception ? State::BadCertificate : State::Secure;
     if (tls.may_rely_on_certificate_exception)
         connection.problem = "The certificate was accepted by hand."_string;
-    connection.protocol = tls.protocol_version;
+    connection.protocol = MUST(tls.protocol_version.replace("TLSv"sv, "TLS "sv, ReplaceMode::FirstOnly));
     connection.cipher = tls.cipher;
     connection.subject = tls.subject_common_name.is_empty() ? tls.subject_organization : tls.subject_common_name;
     connection.issuer = tls.issuer_organization.is_empty() ? tls.issuer_common_name : tls.issuer_organization;

@@ -135,10 +135,6 @@ void BridgeEngine::handle(commands::SetPreferences const& command)
     content.default_zoom_level_factor = preferences.default_zoom;
     settings.set_content_settings(move(content));
 
-    auto behavior = settings.browsing_behavior();
-    behavior.enable_autoscroll = preferences.autoscroll;
-    settings.set_browsing_behavior(behavior);
-
     settings.set_autoplay_policy(to_web(preferences.autoplay));
     settings.set_global_privacy_control(preferences.global_privacy_control ? WebView::GlobalPrivacyControl::Yes : WebView::GlobalPrivacyControl::No);
     settings.set_dns_settings(*dns);

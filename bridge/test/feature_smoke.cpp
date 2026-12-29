@@ -1,312 +1,49 @@
 // Checks the commands and events around a page: what it shows, what it asks for, sites, data and downloads.
 // What needs the patched engine must say so on a stock one, and work on a patched one.
-#include "client.h"
+#include "feature_host.h"
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
-#include <atomic>
-#include <chrono>
-#include <condition_variable>
-#include <csignal>
 #include <filesystem>
 #include <fstream>
-#include <functional>
-#include <iostream>
 #include <iterator>
-#include <map>
-#include <mutex>
-#include <optional>
-#include <thread>
-#include <vector>
 
-#if __has_include(<LibWebView/HostHooks.h>)
-constexpr bool PATCHED = true;
-#else
-constexpr bool PATCHED = false;
-#endif
+namespace solene::feature_test {
+
+std::string read_file(std::string const& path)
+{
+    std::ifstream file(path, std::ios::binary);
+    return { std::istreambuf_iterator<char>(file), {} };
+}
 
 namespace {
 
-using namespace std::chrono_literals;
-using namespace solene::client;
-using solene::protocol::EngineError;
-using solene::protocol::EngineReply;
-namespace protocol = solene::protocol;
-
-[[noreturn]] void fail(std::string const& message)
+// A page that does not load says why.
+void check_failures(Host& host, Server& server)
 {
-    std::cerr << "FAIL: " << message << std::endl;
-    // The engine thread still runs, so skip the destructors.
-    ::_exit(1);
+    auto view = host.open(server.url("/other"));
+    DeadPort closed { false };
+    DeadPort no_tls { true };
+    for (auto const& [url, reason] : std::vector<std::pair<std::string, std::string>> {
+             { "http://127.0.0.1:1/", "Request was blocked" },
+             { "http://" + closed.address(), "Unable to connect" },
+             { "http://nobody.invalid/", "Unable to resolve host" },
+             { "https://" + no_tls.address(), "SSL handshake failed" },
+             { server.url("/broken"), "HTTP error: 500 Broken" },
+         }) {
+        host.mark();
+        host.run_ok("navigate", commands::Navigate { .view_id = view, .url = text(url) });
+        auto message = to_std(host.expect<events::LoadFailed>("the failure of " + url).message);
+        check(message == reason, url + " failed with: " + message);
+        check(host.count<events::LoadFailed>() == 1, "a failure was reported twice");
+    }
+    host.run_ok("rules", commands::SetBlockRules { .rules = "/broken$document\n"_string });
+    host.mark();
+    host.run_ok("navigate", commands::Navigate { .view_id = view, .url = text(server.url("/broken")) });
+    auto message = to_std(host.expect<events::LoadFailed>("the blocked page").message);
+    check(message == "Blocked by the content blocker", "a blocked page failed with: " + message);
+    host.run_ok("no rules", commands::SetBlockRules {});
+    host.go(view, server.url("/other"));
+    host.run_ok("close", commands::CloseView { .view_id = view });
 }
-
-void check(bool ok, std::string const& message)
-{
-    if (!ok)
-        fail(message);
-}
-
-// Answers every request from a table and keeps the header lines it got.
-class Server {
-public:
-    struct Response {
-        std::string status { "200 OK" };
-        std::string headers;
-        std::string body;
-    };
-
-    explicit Server(std::map<std::string, Response> pages)
-        : m_pages(std::move(pages))
-    {
-        m_socket = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-        sockaddr_in address {};
-        address.sin_family = AF_INET;
-        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        socklen_t length = sizeof(address);
-        check(::bind(m_socket, reinterpret_cast<sockaddr*>(&address), length) == 0 && ::listen(m_socket, 32) == 0
-                && ::getsockname(m_socket, reinterpret_cast<sockaddr*>(&address), &length) == 0,
-            "the test server did not start");
-        m_port = ntohs(address.sin_port);
-        std::thread([this] {
-            for (;;) {
-                int client = ::accept(m_socket, nullptr, nullptr);
-                if (client >= 0)
-                    std::thread([this, client] { serve(client); }).detach();
-            }
-        }).detach();
-    }
-
-    std::string url(std::string const& path) const { return "http://127.0.0.1:" + std::to_string(m_port) + path; }
-
-    std::vector<std::string> requests(std::string const& path)
-    {
-        std::lock_guard lock(m_mutex);
-        return m_requests[path];
-    }
-
-private:
-    void serve(int client)
-    {
-        std::string request;
-        char buffer[4096];
-        while (request.find("\r\n\r\n") == std::string::npos) {
-            auto count = ::read(client, buffer, sizeof(buffer));
-            if (count <= 0) {
-                ::close(client);
-                return;
-            }
-            request.append(buffer, static_cast<size_t>(count));
-        }
-        auto start = request.find(' ') + 1;
-        auto path = request.substr(start, request.find(' ', start) - start);
-        Response response { .status = "404 Not Found", .headers = {}, .body = "nothing here" };
-        {
-            std::lock_guard lock(m_mutex);
-            m_requests[path].push_back(request);
-            if (auto page = m_pages.find(path); page != m_pages.end())
-                response = page->second;
-        }
-        auto type = response.headers.find("Content-Type") == std::string::npos ? "Content-Type: text/html\r\n" : "";
-        auto text = "HTTP/1.1 " + response.status + "\r\nConnection: close\r\n" + type + response.headers
-            + "Content-Length: " + std::to_string(response.body.size()) + "\r\n\r\n" + response.body;
-        for (size_t sent = 0; sent < text.size();) {
-            auto count = ::write(client, text.data() + sent, text.size() - sent);
-            if (count <= 0)
-                break;
-            sent += static_cast<size_t>(count);
-        }
-        ::close(client);
-    }
-
-    std::map<std::string, Response> m_pages;
-    std::map<std::string, std::vector<std::string>> m_requests;
-    std::mutex m_mutex;
-    int m_socket { -1 };
-    uint16_t m_port { 0 };
-};
-
-class Host {
-public:
-    // With a profile folder this is a normal browser, without one a test engine that keeps nothing.
-    explicit Host(std::string const& profile)
-    {
-        solene_bridge_options options {};
-        options.api_version = SOLENE_BRIDGE_API_VERSION;
-        options.protocol_hash = solene_bridge_protocol_hash();
-        options.mode = profile.empty() ? SOLENE_BRIDGE_MODE_SMOKE_TEST : SOLENE_BRIDGE_MODE_NORMAL;
-        options.profile_directory = { profile.data(), profile.size() };
-        check(solene_bridge_create(&options, &Host::on_event, this, &m_bridge) == SOLENE_STATUS_OK, "the bridge did not start");
-    }
-
-    void stop()
-    {
-        check(solene_bridge_shutdown(m_bridge) == SOLENE_STATUS_OK, "shutdown failed");
-        solene_bridge_destroy(m_bridge);
-    }
-
-    template<typename Command>
-    u64 post(Command command)
-    {
-        auto request_id = m_next_request++;
-        check(send(m_bridge, request_id, std::move(command)) == SOLENE_STATUS_OK, "a command was refused");
-        return request_id;
-    }
-
-    // The first event of this kind since the last mark() that fits. Fails when none comes.
-    template<typename Event>
-    Event expect(std::string const& what, std::function<bool(Event const&)> fits = [](auto const&) { return true; })
-    {
-        std::unique_lock lock(m_mutex);
-        std::optional<Event> found;
-        auto done = m_condition.wait_for(lock, 20s, [&] {
-            for (auto i = m_mark; i < m_events.size(); ++i) {
-                if (auto const* event = m_events[i].template get_pointer<Event>(); event && fits(*event)) {
-                    found = *event;
-                    return true;
-                }
-            }
-            return false;
-        });
-        if (!done)
-            fail("no event: " + what);
-        return *found;
-    }
-
-    template<typename Event>
-    size_t count()
-    {
-        std::lock_guard lock(m_mutex);
-        size_t count = 0;
-        for (auto i = m_mark; i < m_events.size(); ++i)
-            count += m_events[i].template has<Event>();
-        return count;
-    }
-
-    // Forgets the events up to here.
-    void mark()
-    {
-        std::lock_guard lock(m_mutex);
-        m_mark = m_events.size();
-    }
-
-    // Empty when the command worked, else the error.
-    template<typename Command>
-    std::optional<EngineError> run(Command command, u64* request_id = nullptr)
-    {
-        auto id = post(std::move(command));
-        if (request_id)
-            *request_id = id;
-        auto reply = expect<events::Reply>("a reply", [&](auto const& reply) { return reply.request_id == id; });
-        if (auto const* error = reply.reply.template get_pointer<EngineError>())
-            return *error;
-        return {};
-    }
-
-    template<typename Command>
-    u64 run_ok(std::string const& what, Command command)
-    {
-        u64 request_id = 0;
-        check(!run(std::move(command), &request_id).has_value(), what + " failed");
-        return request_id;
-    }
-
-    template<typename Command>
-    void run_invalid(std::string const& what, Command command)
-    {
-        auto error = run(std::move(command));
-        check(error.has_value() && error->value.template has<EngineError::InvalidRequest>(), what + " was not refused as invalid");
-    }
-
-    // Whether it worked; on a stock engine it must be refused as unsupported.
-    template<typename Command>
-    bool run_patched(std::string const& what, Command command, u64* request_id = nullptr)
-    {
-        auto error = run(std::move(command), request_id);
-        if (PATCHED) {
-            check(!error.has_value(), what + " failed");
-            return true;
-        }
-        check(error.has_value() && error->value.template has<EngineError::Unsupported>(), what + " did not say that it is unsupported");
-        return false;
-    }
-
-    u64 open(std::string const& url)
-    {
-        auto id = post(commands::CreateView { .options = { .url = text(url), .viewport = { 800, 600, 1.0f } } });
-        auto reply = expect<events::Reply>("a new view", [&](auto const& reply) { return reply.request_id == id; });
-        check(reply.reply.template has<EngineReply>(), "no view for " + url);
-        auto view_id = reply.reply.template get<EngineReply>().value.template get<EngineReply::ViewCreated>().view_id;
-        loaded(view_id, url);
-        run_ok("focus", commands::SetFocus { .view_id = view_id, .focused = true });
-        return view_id;
-    }
-
-    void go(u64 view_id, std::string const& url)
-    {
-        mark();
-        run_ok("navigate", commands::Navigate { .view_id = view_id, .url = text(url) });
-        loaded(view_id, url);
-    }
-
-    void loaded(u64 view_id, std::string const& url)
-    {
-        expect<events::LoadFinished>("load of " + url, [&](auto const& event) { return event.view_id == view_id && to_std(event.url) == url; });
-    }
-
-    void title(u64 view_id, std::string const& title)
-    {
-        expect<events::TitleChanged>("title '" + title + "'", [&](auto const& event) { return event.view_id == view_id && to_std(event.title) == title; });
-    }
-
-    void move(u64 view_id, float x, float y) { mouse(view_id, protocol::MouseEventType::Move, x, y, false); }
-
-    void click(u64 view_id, float x, float y)
-    {
-        move(view_id, x, y);
-        mouse(view_id, protocol::MouseEventType::Down, x, y, true);
-        mouse(view_id, protocol::MouseEventType::Up, x, y, false);
-    }
-
-private:
-    void mouse(u64 view_id, protocol::MouseEventType type, float x, float y, bool pressed)
-    {
-        protocol::MouseInput event { .event_type = type, .x = x, .y = y };
-        if (type != protocol::MouseEventType::Move) {
-            event.button = protocol::MouseButton::Primary;
-            event.click_count = 1;
-        }
-        if (pressed)
-            event.buttons.bits = protocol::MouseButtons::PRIMARY;
-        run_ok("mouse input", commands::MouseInput { .view_id = view_id, .event = event });
-    }
-
-    static void on_event(void* user_data, uint8_t const* message, size_t length, int const*, size_t, void const*, size_t)
-    {
-        auto& self = *static_cast<Host*>(user_data);
-        auto decoded = protocol::decode_event({ message, length });
-        check(!decoded.is_error(), "an event does not decode");
-        auto event = decoded.release_value();
-        if (auto const* frame = event.get_pointer<events::FrameReady>()) {
-            solene_bridge_release_frame(self.m_bridge, frame->view_id, frame->frame_id);
-            return;
-        }
-        {
-            std::lock_guard lock(self.m_mutex);
-            self.m_events.push_back(std::move(event));
-        }
-        self.m_condition.notify_all();
-    }
-
-    solene_bridge* m_bridge { nullptr };
-    std::atomic<u64> m_next_request { 1 };
-    std::mutex m_mutex;
-    std::condition_variable m_condition;
-    std::vector<protocol::Event> m_events;
-    size_t m_mark { 0 };
-};
 
 char const* const FEATURES_PAGE = R"html(<!doctype html><title>Features</title>
 <link rel="icon" href="/icon.svg"><meta name="theme-color" content="#336699">
@@ -329,6 +66,22 @@ char const* const NOTIFY_PAGE = R"html(<!doctype html><title>Notify</title><scri
 const n = new Notification('Hello', { body: 'there' });
 n.onshow = () => document.title = 'shown'; n.onclick = () => document.title = 'clicked';
 n.onclose = () => document.title += '+closed';</script>)html";
+
+// Ten seconds of a quiet sound in 8 bits. The engine offers no controls for less than five.
+std::string tone()
+{
+    auto number = [](uint32_t value, int bytes) {
+        std::string out;
+        for (int i = 0; i < bytes; ++i)
+            out.push_back(static_cast<char>(value >> (8 * i)));
+        return out;
+    };
+    std::string samples(80000, '\x80');
+    for (size_t i = 0; i < samples.size(); i += 20)
+        std::fill_n(samples.begin() + static_cast<ptrdiff_t>(i), 10, '\x84');
+    return "RIFF" + number(36 + 80000, 4) + "WAVEfmt " + number(16, 4) + number(1, 2) + number(1, 2) + number(8000, 4) + number(8000, 4)
+        + number(1, 2) + number(8, 2) + "data" + number(80000, 4) + samples;
+}
 
 void check_page_features(Host& host, Server& server)
 {
@@ -406,12 +159,6 @@ void check_page_features(Host& host, Server& server)
     auto history = host.expect<events::ViewHistory>("the history", [&](auto const& event) { return event.request_id == request; });
     check(history.entries.size() == 2 && history.position == 1 && to_std(history.entries[0].url) == url && history.entries[1].title == "Other"sv, "wrong history");
     host.run_ok("close", commands::CloseView { .view_id = view });
-}
-
-std::string read_file(std::string const& path)
-{
-    std::ifstream file(path, std::ios::binary);
-    return { std::istreambuf_iterator<char>(file), {} };
 }
 
 void check_page_contents(Host& host, Server& server, std::string const& directory)
@@ -629,6 +376,9 @@ void check_with_a_profile(Host& host, Server& server)
 }
 
 }
+}
+
+using namespace solene::feature_test;
 
 int main(int argc, char** argv)
 {
@@ -648,13 +398,20 @@ int main(int argc, char** argv)
         { "/blocking", Response { .body = "<!doctype html><title>B</title><script>result='blocked'</script><script src=/ad.js></script>"
                                          "<script>document.title=(matchMedia('(prefers-color-scheme: dark)').matches?'dark:':'light:')+result</script>" } },
         { "/ad.js", { .headers = "Content-Type: text/javascript\r\nCache-Control: no-store\r\n", .body = "result='script ran'" } },
+        { "http://proxied.example/other", Response { .body = "<!doctype html><title>Through the proxy</title>" } },
+        { "/media", Response { .body = "<!doctype html><title>Media</title><audio id=a src=/tone.wav loop></audio><button style='position:fixed;inset:0' onclick=\"a.play();"
+                                      "navigator.mediaSession.metadata=new MediaMetadata({title:'Song',artist:'Band'});navigator.mediaSession.setActionHandler('nexttrack',()=>document.title='next')\">play</button>"
+                                      "<script>a.onvolumechange=()=>document.title='volume:'+a.volume; a.onpause=()=>document.title='paused'</script>" } },
+        { "/tone.wav", { .headers = "Content-Type: audio/wav\r\n", .body = tone() } },
+        { "/colors", Response { .body = "<!doctype html><title>Colors</title><style>body{margin:0;background:#00f}div{height:300px;background:#f00}</style><div></div>" } },
         { "/icon.svg", { .headers = "Content-Type: image/svg+xml\r\n", .body = "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><rect width='16' height='16' fill='red'/></svg>" } },
         { "/login", Response { .body = "<!doctype html><title>Login</title><style>input{position:fixed;left:0;width:200px;height:40px;box-sizing:border-box}</style>"
-                                      "<form><input name=u style='top:0' autocomplete=username><input name=p type=password style='top:50px'></form>"
+                                      "<form action=/other><input name=u style='top:0' autocomplete=username><input name=p type=password style='top:50px'><input type=submit style='top:100px'></form>"
                                       "<script>oninput=()=>document.title=document.forms[0].u.value+':'+document.forms[0].p.value</script>" } },
         { "/links", Response { .body = "<!doctype html><title>Links</title><style>a{position:fixed;left:0;width:200px;height:40px}</style>"
                                       "<a style='top:0' href='mailto:someone@example.com'>mail</a><a style='top:50px' href='solene-test:hello'>app</a>" } },
         { "/store", Response { .body = "<!doctype html><script>localStorage.setItem('k', 'v'.repeat(1000)); document.title = 'stored'</script>" } },
+        { "/broken", { .status = "500 Broken" } },
         { "/file", { .headers = "Content-Type: text/plain\r\n", .body = "0123456789" } },
         { "/redirect", { .status = "302 Found", .headers = "Location: /file\r\n" } },
         { "/loop", { .status = "302 Found", .headers = "Location: /loop\r\n" } },
@@ -669,11 +426,14 @@ int main(int argc, char** argv)
     if (!profile.empty()) {
         run("a normal profile", [&] { check_with_a_profile(host, server); });
     } else {
+        run("failures", [&] { check_failures(host, server); });
         run("page features", [&] { check_page_features(host, server); });
         run("page contents", [&] { check_page_contents(host, server, directory.string()); });
         run("sites", [&] { check_sites(host, server); });
         run("preferences and blocking", [&] { check_preferences_and_blocking(host, server); });
         run("logins", [&] { check_logins(host, server); });
+        if (PATCHED)
+            run("the patched engine", [&] { check_patched_engine(host, server, directory.string()); });
         run("downloads and processes", [&] { check_downloads_and_processes(host, server); });
     }
     host.stop();

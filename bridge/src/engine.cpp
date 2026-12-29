@@ -197,6 +197,10 @@ void BridgeEngine::run()
                 settings.set_crash_report_sending(WebView::CrashReportSending::NeverSend);
                 settings.set_background_networking_enabled(false);
                 settings.set_filter_list_updates_enabled(false);
+                // Solene scrolls by middle click itself.
+                auto browsing_behavior = settings.browsing_behavior();
+                browsing_behavior.enable_autoscroll = false;
+                settings.set_browsing_behavior(browsing_behavior);
 #if defined(LADYBIRD_HAS_UPDATE_CHECK)
                 settings.set_update_checks_enabled(false);
 #endif

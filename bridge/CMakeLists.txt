@@ -49,12 +49,14 @@ add_library(solene_bridge SHARED
     src/helper_processes.cpp
     src/view.cpp
     src/view_commands.cpp
+    src/load_failure.cpp
     src/input.cpp
     src/frames.cpp
     src/basics.cpp
     src/prompts.cpp
     src/find_zoom_context.cpp
     src/page_features.cpp
+    src/pictures.cpp
     src/pickers.cpp
     src/media.cpp
     src/notifications.cpp
@@ -107,8 +109,8 @@ option(SOLENE_BRIDGE_BUILD_TESTS "Build the headless bridge smoke test" ON)
 if (SOLENE_BRIDGE_BUILD_TESTS)
     get_filename_component(SOLENE_BRIDGE_PNG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../target/bridge-smoke" ABSOLUTE)
 
-    function(solene_bridge_test name source)
-        add_executable(${name} ${source} src/protocol.cpp)
+    function(solene_bridge_test name)
+        add_executable(${name} ${ARGN} src/protocol.cpp)
         target_compile_features(${name} PRIVATE cxx_std_23)
         target_compile_definitions(${name} PRIVATE
             "SOLENE_BRIDGE_PNG_DIR=\"${SOLENE_BRIDGE_PNG_DIR}\""
@@ -138,5 +140,5 @@ if (SOLENE_BRIDGE_BUILD_TESTS)
     endfunction()
 
     solene_bridge_test(bridge-smoke test/bridge_smoke.cpp)
-    solene_bridge_test(bridge-features test/feature_smoke.cpp)
+    solene_bridge_test(bridge-features test/feature_smoke.cpp test/feature_patched.cpp)
 endif()
