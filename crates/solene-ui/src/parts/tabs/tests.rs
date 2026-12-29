@@ -539,3 +539,100 @@ fn a_tab_dropped_outside_gets_its_own_window() {
     assert_eq!(there.browser.tabs[0].title, "Site 83");
     assert_eq!(rt.state.window(Some("main")).browser.tabs.len(), 4);
 }
+
+/// A page with its video in a window of its own, and the key of that window.
+fn video_window() -> (Runtime<Shell>, CommandLog, EventQueue, TabId, String) {
+    let (mut rt, commands, events) = app();
+    let id = live_tab(&mut rt.state, 71);
+    queue(
+        &events,
+        EngineEvent::VideoWindowOpened {
+            view_id: ViewId::new(71),
+            video: ViewId::new(72),
+            width: 480,
+            height: 270,
+        },
+    );
+    settle(&mut rt);
+    let keys = rt.shared_window_keys();
+    assert_eq!(keys.len(), 1, "no window for the video");
+    let key = keys[0].to_string();
+    rt.with_window(&key, settle);
+    (rt, commands, events, id, key)
+}
+
+fn closed_video(commands: &CommandLog) -> Option<bool> {
+    take_commands(commands)
+        .iter()
+        .find_map(|command| match command {
+            EngineCommand::CloseVideoWindow {
+                view_id,
+                keep_playing,
+                ..
+            } if view_id.get() == 72 => Some(*keep_playing),
+            _ => None,
+        })
+}
+
+#[test]
+fn a_video_window_shows_no_tabs_and_is_nobodys_target() {
+    let (mut rt, _commands, _events, id, key) = video_window();
+    rt.with_window(&key, |rt| {
+        assert!(rt.find("video-page").is_some() && rt.find("tab-list").is_none());
+    });
+    settle(&mut rt);
+    let main = rt.state.window(Some("main"));
+    assert!(main.browser.tab(id).is_some(), "the page left its tab");
+    assert!(main.other_windows.is_empty(), "tabs could move to a video");
+    // A link from another app lands in a window with tabs.
+    rt.state.focus(Some(&key));
+    assert!(!rt.state.is_video_window());
+    assert!(rt.state.window(Some(&key)).is_video_window());
+}
+
+#[test]
+fn the_buttons_and_keys_of_a_video_stop_it_or_send_it_back() {
+    let (mut rt, commands, _events, id, key) = video_window();
+    take_commands(&commands);
+    let escape = KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    };
+    let video = rt.state.window_mut(Some(&key));
+    assert!(crate::state::on_app_key(video, &escape, &mut Tx::default()));
+    assert_eq!(closed_video(&commands), Some(false));
+    rt.with_window(&key, |rt| rt.click("video-back"));
+    assert_eq!(closed_video(&commands), Some(true));
+    rt.with_window(&key, settle);
+    let front = rt.state.window(Some("main")).browser.active_tab_id();
+    assert_eq!(front, Some(id), "its tab isn't in front");
+
+    rt.with_window(&key, |rt| rt.click("video-close"));
+    assert_eq!(closed_video(&commands), Some(false));
+}
+
+#[test]
+fn a_video_window_goes_with_its_video_and_is_never_restored() {
+    let (mut rt, _commands, events, _id, key) = video_window();
+    let saved = rt.state.window(Some(&key)).session_window();
+    assert!(saved.tabs.iter().all(|tab| tab.url == "about:blank"));
+    queue(
+        &events,
+        EngineEvent::ViewClosed {
+            view_id: ViewId::new(72),
+        },
+    );
+    settle(&mut rt);
+    rt.with_window(&key, settle);
+    settle(&mut rt);
+    assert!(rt.shared_window_keys().is_empty(), "an empty window stayed");
+    assert_eq!(rt.state.len(), 1);
+    assert!(
+        rt.state
+            .window(Some("main"))
+            .store
+            .closed()
+            .list()
+            .is_empty()
+    );
+}

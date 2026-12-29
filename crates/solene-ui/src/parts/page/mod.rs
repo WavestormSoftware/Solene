@@ -13,6 +13,7 @@ mod scenes;
 mod split;
 #[cfg(test)]
 mod tests;
+pub(crate) mod video;
 
 use rune::{Cx, El, Tx};
 use solene_core::{TabId, Value};

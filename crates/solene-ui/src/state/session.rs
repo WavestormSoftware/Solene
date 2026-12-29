@@ -176,6 +176,9 @@ impl State {
     }
 
     fn save_session(&mut self, window: SessionWindow) {
+        if self.is_video_window() {
+            return;
+        }
         self.session.saved = Some(window.clone());
         self.session.save_at = None;
         let windows = match &self.hub {
@@ -302,6 +305,9 @@ impl State {
     }
 
     pub(super) fn remember_closed_window(&mut self) {
+        if self.is_video_window() {
+            return;
+        }
         let window = self.session_window();
         if !self.private_window && window.tabs.iter().any(|tab| !is_new_tab_url(&tab.url)) {
             self.store

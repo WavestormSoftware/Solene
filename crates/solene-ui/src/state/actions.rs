@@ -152,6 +152,9 @@ pub(crate) fn run_action(
 }
 
 pub(crate) fn on_app_key(state: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if state.is_video_window() {
+        return crate::parts::page::video::key(state, ev, tx);
+    }
     if crate::parts::tabs::switch_key(state, ev, tx) {
         return true;
     }

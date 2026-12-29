@@ -97,6 +97,7 @@ void BridgeEngine::apply_resize(commands::Resize const& command, bool is_latest)
     }
     if (is_latest)
         view->resize(*device_size, static_cast<double>(command.viewport.scale));
+    video_window_resized(command.view_id);
     reply_ok(command);
 }
 
@@ -182,6 +183,12 @@ void BridgeEngine::handle(commands::CreateView const& command)
 
 void BridgeEngine::handle(commands::CloseView const& command)
 {
+    // The engine ends the page of a video itself, and `ViewClosed` comes from there.
+    if (m_video_windows.contains(command.view_id)) {
+        reply_ok(command);
+        close_video_window(command.view_id, false);
+        return;
+    }
     if (!destroy_view(command.view_id, false)) {
         reply_error(command, Failure::InvalidView, "unknown view"sv);
         return;
@@ -345,13 +352,18 @@ void BridgeEngine::destroy_all_views(bool notify)
 {
     Vector<u64> view_ids;
     view_ids.ensure_capacity(m_views.size());
-    for (auto const& entry : m_views)
-        view_ids.append(entry.first);
+    for (auto const& entry : m_views) {
+        // A page that ends still works with the page of its video, so that one goes last, with its window.
+        if (!m_video_windows.contains(entry.first))
+            view_ids.append(entry.first);
+    }
     for (auto view_id : view_ids) {
         auto view = m_views.find(view_id);
         bool notify_closed = notify && view != m_views.end() && !view->second->is_suppressed();
         destroy_view(view_id, notify_closed);
     }
+    if (WebView::Application::is_initialized())
+        WebView::PictureInPictureManager::the().destroy_all_windows();
     m_pending_popups.clear();
     m_pending_dialogs.clear();
     fail_expected_answers({});

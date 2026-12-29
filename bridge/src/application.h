@@ -92,6 +92,15 @@ public:
             WebView::Application::show_extension_notice(title, text);
     }
 
+    virtual bool supports_picture_in_picture() const override { return true; }
+
+    virtual OwnPtr<WebView::PictureInPictureWindow> create_picture_in_picture_window(WebView::WebContentPage& page, WebView::CanonicalTraversable& traversable, Gfx::IntSize video_size) override
+    {
+        if (m_engine)
+            return m_engine->create_video_window(page, traversable, video_size);
+        return {};
+    }
+
     virtual OwnPtr<WebView::ExtensionPopup> create_extension_popup(WebView::ViewImplementation& owner_view, String extension_id) override
     {
         if (m_engine)

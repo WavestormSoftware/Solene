@@ -988,6 +988,13 @@ command MediaCommand {
     action: MediaCommand
 }
 
+/// The user closes the window of a video, to stop it or to go on in its tab.
+/// `CloseView` for such a view stops the video too.
+command CloseVideoWindow {
+    view_id: view
+    keep_playing: bool
+}
+
 /// Leaves page fullscreen after the user pressed Escape or F11.
 command ExitFullscreen {
     view_id: view
@@ -1217,6 +1224,22 @@ event PopupRequested {
     url: str
     activate: bool
     is_popup: bool
+}
+
+/// A page asked for a small window with its video, which is a view of its own.
+/// Show it right away; `ViewClosed` tells when the window has to go.
+event VideoWindowOpened {
+    view_id: view
+    video: view
+    width: u32
+    height: u32
+}
+
+/// The video changed its shape. The size is a wish, in points.
+event VideoWindowResized {
+    view_id: view
+    width: u32
+    height: u32
 }
 
 event ViewClosed {

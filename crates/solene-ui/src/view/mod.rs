@@ -29,6 +29,12 @@ pub(crate) fn view(s: &State, cx: &mut Cx<Shell>) -> El {
         }
     }
 
+    if s.is_video_window() {
+        // A picture would show the corners that X11 can't cut off.
+        let square = window_is_square(cx) || crate::state::is_x11();
+        return page::video::view(s, &t, cx, square);
+    }
+
     let corner = if window_is_square(cx) || s.is_page_fullscreen() {
         0.0
     } else {

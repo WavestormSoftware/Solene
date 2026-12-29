@@ -1687,6 +1687,10 @@ impl State {
         key: ExtensionWindowReportKey,
         moved_view_id: Option<ViewId>,
     ) -> bool {
+        // Extensions only know windows with tabs.
+        if self.is_video_window() {
+            return false;
+        }
         let json = self.extension_window_report_json(&key, moved_view_id);
         let request_id = self.next_request();
         self.send_untracked(EngineCommand::ExtensionWindowReport { request_id, json });

@@ -153,6 +153,20 @@ pub(crate) fn window_spec(key: String, geometry: Option<Geometry>) -> SharedWind
         .titlebar(titlebar())
 }
 
+/// A small window for one video, above the others where the desktop allows it.
+pub(crate) fn video_spec(key: String, size: (f32, f32)) -> SharedWindowSpec<Shell> {
+    SharedWindowSpec::new(key, "Picture in picture", size, shell::view)
+        .options(rune::WindowOptions::default().always_on_top(true))
+        .min_size(crate::parts::page::video::smallest(size))
+        .aspect_ratio(size)
+        .poll(shell::poll)
+        .on_key(shell::key)
+        .on_focus(shell::focus)
+        .on_visibility(shell::visibility)
+        .on_close(shell::closed)
+        .titlebar(titlebar())
+}
+
 pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, options: RunOptions) {
     // A private window keeps its session, bookmarks and downloads off the
     // normal data folder. The ephemeral folder is removed when the window exits.

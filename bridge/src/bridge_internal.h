@@ -37,6 +37,8 @@
 #include <LibWebView/FileDownloader.h>
 #include <LibWebView/HistoryStore.h>
 #include <LibWebView/NotificationBackend.h>
+#include <LibWebView/PictureInPictureManager.h>
+#include <LibWebView/PictureInPictureWindow.h>
 #include <LibWebView/SearchEngine.h>
 #include <LibWebView/ViewImplementation.h>
 
@@ -167,6 +169,10 @@ public:
     void forget_frames_of_another_page();
     void mark_as_extension_popup(WebView::ViewImplementation& owner_view);
     void mark_as_extension_sidebar(u64 window_id);
+    void mark_as_video_window(WebView::ViewImplementation& owner_view);
+    // Closed for the host, while its page still has to end.
+    void retire() { m_suppressed = m_retired = true; }
+    bool is_retired() const { return m_retired; }
     void request_repaint_from_host();
 
     // Input hooks implemented in input.cpp.
@@ -251,6 +257,7 @@ private:
     Web::DevicePixelSize m_viewport_size;
     Core::AnonymousBuffer m_theme;
     bool m_suppressed { false };
+    bool m_retired { false };
     bool m_detached { false };
     bool m_visible { true };
     bool m_waiting_for_initial_about_blank { false };
@@ -360,6 +367,8 @@ public:
     BridgeView* view_for(Command const& command)
     {
         auto* view = find_bridge_view(command.view_id);
+        if (view && view->is_retired())
+            view = nullptr;
         if (!view)
             reply_error(command, Failure::InvalidView, "unknown view"sv);
         return view;
@@ -511,6 +520,11 @@ public:
     void handle_show_extension_permission_prompt(WebView::ExtensionPermissionPrompt const& prompt);
     void handle_close_extension_permission_prompt(u64 request_id);
     void handle_show_extension_notice(String const& title, String const& text);
+    OwnPtr<WebView::PictureInPictureWindow> create_video_window(WebView::WebContentPage&, WebView::CanonicalTraversable&, Gfx::IntSize video_size);
+    void video_window_hidden(u64 view_id);
+    void video_window_destroyed(u64 view_id);
+    void video_window_resized(u64 view_id);
+    void close_video_window(u64 view_id, bool keep_playing);
     OwnPtr<WebView::ExtensionPopup> create_extension_popup(WebView::ViewImplementation& owner_view, String extension_id);
     OwnPtr<WebView::ExtensionSidebar> create_extension_sidebar(WebView::ViewImplementation& owner, u64 window_id, String extension_id);
     Vector<String> browser_shortcuts() const;
@@ -644,6 +658,9 @@ private:
     std::unordered_map<u64, GpuFrameInfo> m_frame_info;
     std::unordered_map<u64, std::unordered_map<i32, int>> m_bitmap_frame_refs;
     std::unordered_map<u64, std::unordered_set<i32>> m_deferred_bitmap_releases;
+
+    // Windows of videos by view. The engine owns them, and each owns its view.
+    std::unordered_map<u64, WebView::PictureInPictureWindow*> m_video_windows;
 
     // WebExtensions.
     u64 m_destroying_aux_view { 0 };

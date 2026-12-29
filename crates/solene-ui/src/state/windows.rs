@@ -135,6 +135,13 @@ impl State {
         }
     }
 
+    /// Fill a new window with the video of a page in another one.
+    pub(crate) fn adopt_video(&mut self, view: ViewId, owner: ViewId, hub: &Hub) {
+        hub.hear_only_own_views(self.window_id);
+        let tab = self.become_video(view, owner);
+        self.adopt_only_tab(MovedTab { tab, zoom: None }, hub);
+    }
+
     /// The window is gone while others stay.
     pub(crate) fn window_closed(&mut self) {
         self.send_closing_extension_window_report();

@@ -5,7 +5,7 @@
 //! [`Shell`], and [`on`], [`on1`] and [`edit`] take a handler to the window it
 //! ran in.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -85,8 +85,16 @@ impl Shell {
     }
 
     pub(crate) fn add(&mut self, key: String, state: State) {
+        let takes_over = !state.is_video_window();
         self.windows.push((key, state));
-        self.focused = self.windows.len() - 1;
+        if takes_over {
+            self.focused = self.windows.len() - 1;
+        }
+    }
+
+    /// Links from other apps and the like go to a window with tabs.
+    fn has_tabs(&self, at: usize) -> bool {
+        !self.windows[at].1.is_video_window()
     }
 
     pub(crate) fn remove(&mut self, key: &str) -> Option<State> {
@@ -98,11 +106,19 @@ impl Shell {
         if self.focused >= at && self.focused > 0 {
             self.focused -= 1;
         }
+        if !self.has_tabs(self.focused)
+            && let Some(at) = (0..self.windows.len()).find(|at| self.has_tabs(*at))
+        {
+            self.focused = at;
+        }
         Some(state)
     }
 
     pub(crate) fn focus(&mut self, key: Option<&str>) {
-        self.focused = self.index(key);
+        let at = self.index(key);
+        if self.has_tabs(at) {
+            self.focused = at;
+        }
     }
 
     pub(crate) fn move_tab(&mut self, from: &str, to: &str, tab: TabId) -> Option<TabId> {
@@ -214,6 +230,7 @@ pub(crate) fn poll(shell: &mut Shell, t: f64, tx: &mut Tx) -> bool {
     let key = tx.window_key().map(str::to_string);
     let index = shell.index(key.as_deref());
     let mut changed = crate::state::poll_state(&mut shell.windows[index].1, t, tx);
+    crate::parts::page::video::poll(&mut shell.windows[index].1, tx);
     for ask in std::mem::take(&mut shell.windows[index].1.asks) {
         shell.answer(index, ask, tx);
         changed = true;
@@ -221,7 +238,7 @@ pub(crate) fn poll(shell: &mut Shell, t: f64, tx: &mut Tx) -> bool {
     if shell.windows.len() > 1 || !shell.windows[index].1.other_windows.is_empty() {
         let others = shell.windows.iter().enumerate();
         shell.windows[index].1.other_windows = others
-            .filter(|(at, _)| *at != index)
+            .filter(|(at, (_, state))| *at != index && !state.is_video_window())
             .map(|(_, (key, state))| {
                 let tab = state.browser.active_tab();
                 let title = tab.map_or_else(String::new, |tab| tab.title.clone());
@@ -274,7 +291,10 @@ pub(crate) fn placement(shell: &mut Shell, at: rune::WindowPlacement, _tx: &mut 
 
 pub(crate) fn closed(shell: &mut Shell, tx: &mut Tx) {
     let key = tx.window_key().unwrap_or(MAIN).to_string();
-    if shell.windows.len() == 1 {
+    let at = shell.index(Some(&key));
+    let others = (0..shell.windows.len()).any(|other| other != at && shell.has_tabs(other));
+    // A video doesn't keep the browser open.
+    if !others && (shell.has_tabs(at) || shell.windows.len() == 1) {
         shell.leave();
         tx.quit();
         return;
@@ -298,6 +318,8 @@ pub(crate) enum Ask {
     },
     /// Come to the front.
     Raise,
+    /// Show the tab with this page, in whichever window it is.
+    ShowPage(ViewId),
 }
 
 /// What a new window starts with.
@@ -307,6 +329,12 @@ pub(crate) enum Open {
     Tabs(Vec<TabId>),
     Url(String),
     Session(SessionWindow),
+    /// Only the video of a page.
+    Video {
+        view: ViewId,
+        owner: ViewId,
+        size: (f32, f32),
+    },
 }
 
 impl Shell {
@@ -319,6 +347,7 @@ impl Shell {
                 self.opened += 1;
                 let id = self.opened;
                 let mut state = self.windows[from].1.sibling(hub.port(id), id);
+                let mut video = None;
                 match open {
                     Open::Empty => {}
                     Open::Tabs(tabs) => {
@@ -341,16 +370,38 @@ impl Shell {
                     }
                     Open::Url(url) => state.navigate_active(&url),
                     Open::Session(window) => state.restore_window(window),
+                    Open::Video { view, owner, size } => {
+                        if !hub.has_view(view) {
+                            // It ended before it had a window.
+                            hub.close(id);
+                            return;
+                        }
+                        state.adopt_video(view, owner, &hub);
+                        video = Some(size);
+                    }
                 }
                 if let Some(waker) = &self.waker {
                     state.install_render_waker(waker.clone());
                 }
                 let key = format!("window-{id}");
                 self.add(key.clone(), state);
+                if let Some(size) = video {
+                    tx.open_shared_window(crate::app::video_spec(key, size));
+                    return;
+                }
                 let geometry = self.windows[self.focused].1.geometry;
                 tx.open_shared_window(crate::app::window_spec(key, geometry));
             }
             Ask::Raise => tx.focus_window(self.windows[from].0.clone()),
+            Ask::ShowPage(view) => {
+                for (key, state) in &mut self.windows {
+                    if let Some(tab) = state.tab_for_view(view) {
+                        state.select_tab(tab);
+                        tx.focus_window(key.clone());
+                        return;
+                    }
+                }
+            }
             Ask::MoveTabs { tabs, window } => {
                 let all = self.windows[from].1.browser.tabs.len();
                 let from = self.windows[from].0.clone();
@@ -375,7 +426,7 @@ impl Shell {
             state.send_closing_extension_window_report();
             state.save_session_on_exit();
         }
-        if let Some((_, state)) = self.windows.first_mut() {
+        if let Some((_, state)) = self.windows.iter_mut().find(|(_, s)| !s.is_video_window()) {
             crate::parts::privacy::on_exit(state);
         }
         for (_, state) in &mut self.windows {
@@ -396,6 +447,8 @@ struct Routes {
     /// Which window shows a view.
     views: HashMap<ViewId, u32>,
     queues: HashMap<u32, VecDeque<EngineEvent>>,
+    /// Windows that don't want what concerns every window.
+    quiet: HashSet<u32>,
 }
 
 /// One engine, shared by every window.
@@ -426,7 +479,17 @@ impl Hub {
     pub(crate) fn close(&self, window: u32) {
         let mut routes = self.routes();
         routes.queues.remove(&window);
+        routes.quiet.remove(&window);
         routes.views.retain(|_, owner| *owner != window);
+    }
+
+    fn has_view(&self, view: ViewId) -> bool {
+        self.routes().views.contains_key(&view)
+    }
+
+    /// Leave a window out of what concerns every window.
+    pub(crate) fn hear_only_own_views(&self, window: u32) {
+        self.routes().quiet.insert(window);
     }
 
     pub(crate) fn move_view(&self, view: ViewId, window: u32) {
@@ -479,6 +542,12 @@ impl Routes {
         {
             self.views.insert(*view_id, owner);
         }
+        // Until it has a window, the page it came from takes what it says.
+        if let EngineEvent::VideoWindowOpened { video, .. } = &event
+            && let Some(owner) = owner
+        {
+            self.views.insert(*video, owner);
+        }
         if let EngineEvent::ViewClosed { view_id } = &event {
             self.views.remove(view_id);
         }
@@ -487,7 +556,13 @@ impl Routes {
             return;
         }
         // Nobody's page: downloads, extensions and history concern every window.
-        let mut others: Vec<_> = self.queues.values_mut().collect();
+        let quiet = &self.quiet;
+        let mut others: Vec<_> = self
+            .queues
+            .iter_mut()
+            .filter(|(window, _)| !quiet.contains(window))
+            .map(|(_, queue)| queue)
+            .collect();
         let Some(last) = others.pop() else { return };
         for queue in others {
             if let Some(copy) = event.try_clone() {

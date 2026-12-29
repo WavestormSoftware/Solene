@@ -13,7 +13,7 @@
 
 namespace solene::protocol {
 
-inline constexpr u64 HASH = 0xd4e05fdaa1c60344;
+inline constexpr u64 HASH = 0xf79b8b44fd90faf0;
 
 struct ViewportSize {
     u32 width { 0 };
@@ -1141,16 +1141,25 @@ struct MediaCommand {
     protocol::MediaCommand action {};
 };
 
+// The user closes the window of a video, to stop it or to go on in its tab.
+// `CloseView` for such a view stops the video too.
+struct CloseVideoWindow {
+    static constexpr u16 TAG = 66;
+    u64 request_id { 0 };
+    u64 view_id { 0 };
+    bool keep_playing { false };
+};
+
 // Leaves page fullscreen after the user pressed Escape or F11.
 struct ExitFullscreen {
-    static constexpr u16 TAG = 66;
+    static constexpr u16 TAG = 67;
     u64 request_id { 0 };
     u64 view_id { 0 };
 };
 
 // Answers `ScreenshotReady`.
 struct Screenshot {
-    static constexpr u16 TAG = 67;
+    static constexpr u16 TAG = 68;
     u64 request_id { 0 };
     u64 view_id { 0 };
     protocol::ScreenshotArea area {};
@@ -1162,7 +1171,7 @@ struct Screenshot {
 // What does not fit is cut off at the bottom. Works for CPU and GPU frames, but
 // not for a hidden view: take it before hiding. Answers `ThumbnailReady`.
 struct Thumbnail {
-    static constexpr u16 TAG = 68;
+    static constexpr u16 TAG = 69;
     u64 request_id { 0 };
     u64 view_id { 0 };
     u32 width { 0 };
@@ -1171,7 +1180,7 @@ struct Thumbnail {
 
 // Replies when the file is written.
 struct PrintToPdf {
-    static constexpr u16 TAG = 69;
+    static constexpr u16 TAG = 70;
     u64 request_id { 0 };
     u64 view_id { 0 };
     protocol::PrintOptions options {};
@@ -1179,14 +1188,14 @@ struct PrintToPdf {
 
 // Answers `PageSource`.
 struct GetPageSource {
-    static constexpr u16 TAG = 70;
+    static constexpr u16 TAG = 71;
     u64 request_id { 0 };
     u64 view_id { 0 };
 };
 
 // Runs a script beside the page, out of its reach. Answers `ScriptResult`.
 struct RunScript {
-    static constexpr u16 TAG = 71;
+    static constexpr u16 TAG = 72;
     u64 request_id { 0 };
     u64 view_id { 0 };
     String source {};
@@ -1194,21 +1203,21 @@ struct RunScript {
 
 // Answers `ViewHistory`.
 struct GetViewHistory {
-    static constexpr u16 TAG = 72;
+    static constexpr u16 TAG = 73;
     u64 request_id { 0 };
     u64 view_id { 0 };
 };
 
 // Answers `ViewSnapshot`.
 struct SnapshotView {
-    static constexpr u16 TAG = 73;
+    static constexpr u16 TAG = 74;
     u64 request_id { 0 };
     u64 view_id { 0 };
 };
 
 // Closes a `<select>` with an item, or with nothing.
 struct AnswerSelect {
-    static constexpr u16 TAG = 74;
+    static constexpr u16 TAG = 75;
     u64 request_id { 0 };
     u64 view_id { 0 };
     Optional<u32> id {};
@@ -1216,7 +1225,7 @@ struct AnswerSelect {
 
 // `0xRRGGBB`. `done` false previews the colour while the picker stays open.
 struct AnswerColor {
-    static constexpr u16 TAG = 75;
+    static constexpr u16 TAG = 76;
     u64 request_id { 0 };
     u64 view_id { 0 };
     Optional<u32> color {};
@@ -1224,53 +1233,53 @@ struct AnswerColor {
 };
 
 struct AnswerDate {
-    static constexpr u16 TAG = 76;
+    static constexpr u16 TAG = 77;
     u64 request_id { 0 };
     u64 view_id { 0 };
     Optional<String> value {};
 };
 
 struct ClickNotification {
-    static constexpr u16 TAG = 77;
+    static constexpr u16 TAG = 78;
     u64 request_id { 0 };
     u64 notification_id { 0 };
 };
 
 struct CloseNotification {
-    static constexpr u16 TAG = 78;
+    static constexpr u16 TAG = 79;
     u64 request_id { 0 };
     u64 notification_id { 0 };
 };
 
 // The answer to every `LocationRequested` so far.
 struct SetLocation {
-    static constexpr u16 TAG = 79;
+    static constexpr u16 TAG = 80;
     u64 request_id { 0 };
     Variant<protocol::Location, protocol::LocationError> location { protocol::Location {} };
 };
 
 struct SetPreferences {
-    static constexpr u16 TAG = 80;
+    static constexpr u16 TAG = 81;
     u64 request_id { 0 };
     protocol::Preferences preferences {};
 };
 
 struct SetProxy {
-    static constexpr u16 TAG = 81;
+    static constexpr u16 TAG = 82;
     u64 request_id { 0 };
     protocol::ProxyOptions proxy {};
 };
 
 // Answers `SiteInfoResult`.
 struct GetSiteInfo {
-    static constexpr u16 TAG = 82;
+    static constexpr u16 TAG = 83;
     u64 request_id { 0 };
     u64 view_id { 0 };
 };
 
 // Counts for every tab in the session of this view: the private one or the normal one.
 struct SetSitePermission {
-    static constexpr u16 TAG = 83;
+    static constexpr u16 TAG = 84;
     u64 request_id { 0 };
     u64 view_id { 0 };
     String origin {};
@@ -1280,45 +1289,45 @@ struct SetSitePermission {
 
 // Answers `SiteDataResult`.
 struct ListSiteData {
-    static constexpr u16 TAG = 84;
+    static constexpr u16 TAG = 85;
     u64 request_id { 0 };
 };
 
 // Forgets cookies and stored data of one registrable domain.
 struct ClearSite {
-    static constexpr u16 TAG = 85;
+    static constexpr u16 TAG = 86;
     u64 request_id { 0 };
     String site {};
 };
 
 struct ClearData {
-    static constexpr u16 TAG = 86;
+    static constexpr u16 TAG = 87;
     u64 request_id { 0 };
     protocol::ClearDataOptions options {};
 };
 
 // Adds a filter list, replaces its contents, or switches it.
 struct SetBlockList {
-    static constexpr u16 TAG = 87;
+    static constexpr u16 TAG = 88;
     u64 request_id { 0 };
     protocol::BlockList list {};
 };
 
 struct RemoveBlockList {
-    static constexpr u16 TAG = 88;
+    static constexpr u16 TAG = 89;
     u64 request_id { 0 };
     String id {};
 };
 
 // The user's own filter rules, one on each line.
 struct SetBlockRules {
-    static constexpr u16 TAG = 89;
+    static constexpr u16 TAG = 90;
     u64 request_id { 0 };
     String rules {};
 };
 
 struct SetBlockingForSite {
-    static constexpr u16 TAG = 90;
+    static constexpr u16 TAG = 91;
     u64 request_id { 0 };
     String site {};
     bool enabled { false };
@@ -1327,14 +1336,14 @@ struct SetBlockingForSite {
 // Loads something for Solene itself, such as a filter list. No cookies are
 // sent. Answers `Fetched`.
 struct Fetch {
-    static constexpr u16 TAG = 91;
+    static constexpr u16 TAG = 92;
     u64 request_id { 0 };
     String url {};
     u32 max_bytes { 0 };
 };
 
 struct FillLogin {
-    static constexpr u16 TAG = 92;
+    static constexpr u16 TAG = 93;
     u64 request_id { 0 };
     u64 view_id { 0 };
     String document {};
@@ -1345,19 +1354,19 @@ struct FillLogin {
 
 // Answers `Processes`.
 struct GetProcesses {
-    static constexpr u16 TAG = 93;
+    static constexpr u16 TAG = 94;
     u64 request_id { 0 };
 };
 
 struct EndProcess {
-    static constexpr u16 TAG = 94;
+    static constexpr u16 TAG = 95;
     u64 request_id { 0 };
     u32 pid { 0 };
 };
 
 // Starts or stops the server for remote developer tools. Answers `DevTools`.
 struct SetDevTools {
-    static constexpr u16 TAG = 95;
+    static constexpr u16 TAG = 96;
     u64 request_id { 0 };
     bool enabled { false };
 };
@@ -1431,6 +1440,7 @@ using Command = Variant<
     commands::SetMuted,
     commands::SetVolume,
     commands::MediaCommand,
+    commands::CloseVideoWindow,
     commands::ExitFullscreen,
     commands::Screenshot,
     commands::Thumbnail,
@@ -1545,31 +1555,49 @@ struct PopupRequested {
     bool is_popup { false };
 };
 
-struct ViewClosed {
+// A page asked for a small window with its video, which is a view of its own.
+// Show it right away; `ViewClosed` tells when the window has to go.
+struct VideoWindowOpened {
     static constexpr u16 TAG = 11;
+    u64 view_id { 0 };
+    u64 video { 0 };
+    u32 width { 0 };
+    u32 height { 0 };
+};
+
+// The video changed its shape. The size is a wish, in points.
+struct VideoWindowResized {
+    static constexpr u16 TAG = 12;
+    u64 view_id { 0 };
+    u32 width { 0 };
+    u32 height { 0 };
+};
+
+struct ViewClosed {
+    static constexpr u16 TAG = 13;
     u64 view_id { 0 };
 };
 
 struct CursorChanged {
-    static constexpr u16 TAG = 12;
+    static constexpr u16 TAG = 14;
     u64 view_id { 0 };
     protocol::CursorShape cursor {};
 };
 
 struct InputMethodStateChanged {
-    static constexpr u16 TAG = 13;
+    static constexpr u16 TAG = 15;
     u64 view_id { 0 };
     protocol::InputMethodState state {};
 };
 
 struct ClipboardChanged {
-    static constexpr u16 TAG = 14;
+    static constexpr u16 TAG = 16;
     u64 view_id { 0 };
     String text {};
 };
 
 struct DialogRequested {
-    static constexpr u16 TAG = 15;
+    static constexpr u16 TAG = 17;
     u64 dialog_id { 0 };
     u64 view_id { 0 };
     protocol::DialogKind kind {};
@@ -1578,227 +1606,227 @@ struct DialogRequested {
 };
 
 struct ClipboardReadRequested {
-    static constexpr u16 TAG = 16;
+    static constexpr u16 TAG = 18;
     u64 read_id { 0 };
     u64 view_id { 0 };
 };
 
 struct FindInPageResult {
-    static constexpr u16 TAG = 17;
+    static constexpr u16 TAG = 19;
     u64 view_id { 0 };
     u32 current_match { 0 };
     Optional<u32> total_matches {};
 };
 
 struct ZoomChanged {
-    static constexpr u16 TAG = 18;
+    static constexpr u16 TAG = 20;
     u64 view_id { 0 };
     f64 zoom { 0 };
 };
 
 struct ContextMenuRequested {
-    static constexpr u16 TAG = 19;
+    static constexpr u16 TAG = 21;
     protocol::ContextMenuRequested value {};
 };
 
 struct PermissionRequested {
-    static constexpr u16 TAG = 20;
+    static constexpr u16 TAG = 22;
     protocol::PermissionRequest value {};
 };
 
 struct PermissionCancelled {
-    static constexpr u16 TAG = 21;
+    static constexpr u16 TAG = 23;
     u64 permission_id { 0 };
     u64 view_id { 0 };
 };
 
 struct AuthenticationRequested {
-    static constexpr u16 TAG = 22;
+    static constexpr u16 TAG = 24;
     protocol::AuthenticationRequest value {};
 };
 
 struct AuthenticationCancelled {
-    static constexpr u16 TAG = 23;
+    static constexpr u16 TAG = 25;
     u64 auth_id { 0 };
     u64 view_id { 0 };
 };
 
 struct FilePickerRequested {
-    static constexpr u16 TAG = 24;
+    static constexpr u16 TAG = 26;
     protocol::FilePickerRequest value {};
 };
 
 struct DownloadPathRequested {
-    static constexpr u16 TAG = 25;
+    static constexpr u16 TAG = 27;
     u64 path_id { 0 };
     String suggested_path {};
 };
 
 struct DownloadChanged {
-    static constexpr u16 TAG = 26;
+    static constexpr u16 TAG = 28;
     protocol::DownloadChange change {};
     protocol::DownloadEntry download {};
 };
 
 struct HistoryListResult {
-    static constexpr u16 TAG = 27;
+    static constexpr u16 TAG = 29;
     u64 request_id { 0 };
     Vector<protocol::HistoryEntry> entries {};
 };
 
 struct AutocompleteResults {
-    static constexpr u16 TAG = 28;
+    static constexpr u16 TAG = 30;
     u64 request_id { 0 };
     Vector<protocol::AutocompleteEntry> entries {};
 };
 
 struct ExtensionsChanged {
-    static constexpr u16 TAG = 29;
+    static constexpr u16 TAG = 31;
     u32 change { 0 };
 };
 
 struct ExtensionsState {
-    static constexpr u16 TAG = 30;
+    static constexpr u16 TAG = 32;
     u64 request_id { 0 };
     String json {};
 };
 
 struct ExtensionInstallPrompt {
-    static constexpr u16 TAG = 31;
+    static constexpr u16 TAG = 33;
     u64 prompt_id { 0 };
     String json {};
 };
 
 struct ExtensionPermissionPrompt {
-    static constexpr u16 TAG = 32;
+    static constexpr u16 TAG = 34;
     u64 prompt_id { 0 };
     String json {};
 };
 
 struct ExtensionPermissionClosed {
-    static constexpr u16 TAG = 33;
+    static constexpr u16 TAG = 35;
     u64 prompt_id { 0 };
 };
 
 struct ExtensionNotice {
-    static constexpr u16 TAG = 34;
+    static constexpr u16 TAG = 36;
     String title {};
     String text {};
 };
 
 struct ExtensionWindowRequest {
-    static constexpr u16 TAG = 35;
+    static constexpr u16 TAG = 37;
     u64 request_id { 0 };
     String json {};
 };
 
 struct FaviconChanged {
-    static constexpr u16 TAG = 36;
+    static constexpr u16 TAG = 38;
     u64 view_id { 0 };
     // PNG; empty when the page has none.
     Vector<u8> png {};
 };
 
 struct IndicatorsChanged {
-    static constexpr u16 TAG = 37;
+    static constexpr u16 TAG = 39;
     u64 view_id { 0 };
     protocol::Indicators indicators {};
 };
 
 struct MediaChanged {
-    static constexpr u16 TAG = 38;
+    static constexpr u16 TAG = 40;
     protocol::MediaInfo value {};
 };
 
 // The pointer is over a link, or left it.
 struct LinkHovered {
-    static constexpr u16 TAG = 39;
+    static constexpr u16 TAG = 41;
     u64 view_id { 0 };
     Optional<String> url {};
 };
 
 struct TooltipChanged {
-    static constexpr u16 TAG = 40;
+    static constexpr u16 TAG = 42;
     u64 view_id { 0 };
     Optional<String> text {};
 };
 
 // `0xRRGGBB`.
 struct ThemeColorChanged {
-    static constexpr u16 TAG = 41;
+    static constexpr u16 TAG = 43;
     u64 view_id { 0 };
     Optional<u32> color {};
 };
 
 struct FullscreenChanged {
-    static constexpr u16 TAG = 42;
+    static constexpr u16 TAG = 44;
     u64 view_id { 0 };
     bool fullscreen { false };
 };
 
 struct SelectRequested {
-    static constexpr u16 TAG = 43;
+    static constexpr u16 TAG = 45;
     protocol::SelectRequest value {};
 };
 
 struct ColorRequested {
-    static constexpr u16 TAG = 44;
+    static constexpr u16 TAG = 46;
     u64 view_id { 0 };
     u32 color { 0 };
 };
 
 struct DateRequested {
-    static constexpr u16 TAG = 45;
+    static constexpr u16 TAG = 47;
     protocol::DateRequest value {};
 };
 
 // The page closed its own select, colour or date picker.
 struct PickerClosed {
-    static constexpr u16 TAG = 46;
+    static constexpr u16 TAG = 48;
     u64 view_id { 0 };
 };
 
 struct NotificationShown {
-    static constexpr u16 TAG = 47;
+    static constexpr u16 TAG = 49;
     protocol::PageNotification value {};
 };
 
 struct NotificationClosed {
-    static constexpr u16 TAG = 48;
+    static constexpr u16 TAG = 50;
     u64 notification_id { 0 };
 };
 
 // A page that may know the position asks for it. One question at a time.
 struct LocationRequested {
-    static constexpr u16 TAG = 49;
+    static constexpr u16 TAG = 51;
 };
 
 // A page wants to open an address that belongs to another app.
 struct ExternalLinkRequested {
-    static constexpr u16 TAG = 50;
+    static constexpr u16 TAG = 52;
     u64 view_id { 0 };
     String url {};
 };
 
 struct LoginFieldFocused {
-    static constexpr u16 TAG = 51;
+    static constexpr u16 TAG = 53;
     protocol::LoginField value {};
 };
 
 struct LoginFieldBlurred {
-    static constexpr u16 TAG = 52;
+    static constexpr u16 TAG = 54;
     u64 view_id { 0 };
 };
 
 // Sent after a form with a password; it does not mean the login worked.
 struct LoginSubmitted {
-    static constexpr u16 TAG = 53;
+    static constexpr u16 TAG = 55;
     protocol::SubmittedLogin value {};
 };
 
 // Blocked on this page since it started loading.
 struct PageBlockedChanged {
-    static constexpr u16 TAG = 54;
+    static constexpr u16 TAG = 56;
     u64 view_id { 0 };
     u64 total { 0 };
     Vector<protocol::BlockedHost> hosts {};
@@ -1806,13 +1834,13 @@ struct PageBlockedChanged {
 
 // Blocked in the whole browser since the last event.
 struct RequestsBlocked {
-    static constexpr u16 TAG = 55;
+    static constexpr u16 TAG = 57;
     u64 count { 0 };
     bool private_ { false };
 };
 
 struct ScreenshotReady {
-    static constexpr u16 TAG = 56;
+    static constexpr u16 TAG = 58;
     u64 request_id { 0 };
     u64 view_id { 0 };
     u32 width { 0 };
@@ -1822,7 +1850,7 @@ struct ScreenshotReady {
 
 // Opaque RGBA, 8 bits each, rows without padding.
 struct ThumbnailReady {
-    static constexpr u16 TAG = 57;
+    static constexpr u16 TAG = 59;
     u64 request_id { 0 };
     u64 view_id { 0 };
     u32 width { 0 };
@@ -1831,7 +1859,7 @@ struct ThumbnailReady {
 };
 
 struct PageSource {
-    static constexpr u16 TAG = 58;
+    static constexpr u16 TAG = 60;
     u64 request_id { 0 };
     u64 view_id { 0 };
     String url {};
@@ -1839,7 +1867,7 @@ struct PageSource {
 };
 
 struct ScriptResult {
-    static constexpr u16 TAG = 59;
+    static constexpr u16 TAG = 61;
     u64 request_id { 0 };
     u64 view_id { 0 };
     // The value as JSON.
@@ -1848,7 +1876,7 @@ struct ScriptResult {
 };
 
 struct ViewHistory {
-    static constexpr u16 TAG = 60;
+    static constexpr u16 TAG = 62;
     u64 request_id { 0 };
     u64 view_id { 0 };
     Vector<protocol::HistoryStep> entries {};
@@ -1856,7 +1884,7 @@ struct ViewHistory {
 };
 
 struct ViewSnapshot {
-    static constexpr u16 TAG = 61;
+    static constexpr u16 TAG = 63;
     u64 request_id { 0 };
     u64 view_id { 0 };
     // Empty when the page can't be brought back.
@@ -1864,20 +1892,20 @@ struct ViewSnapshot {
 };
 
 struct SiteInfoResult {
-    static constexpr u16 TAG = 62;
+    static constexpr u16 TAG = 64;
     u64 request_id { 0 };
     u64 view_id { 0 };
     protocol::SiteInfo info {};
 };
 
 struct SiteDataResult {
-    static constexpr u16 TAG = 63;
+    static constexpr u16 TAG = 65;
     u64 request_id { 0 };
     Vector<protocol::SiteData> sites {};
 };
 
 struct Fetched {
-    static constexpr u16 TAG = 64;
+    static constexpr u16 TAG = 66;
     u64 request_id { 0 };
     u32 status { 0 };
     Vector<u8> bytes {};
@@ -1885,13 +1913,13 @@ struct Fetched {
 };
 
 struct Processes {
-    static constexpr u16 TAG = 65;
+    static constexpr u16 TAG = 67;
     u64 request_id { 0 };
     Vector<protocol::ProcessInfo> processes {};
 };
 
 struct DevTools {
-    static constexpr u16 TAG = 66;
+    static constexpr u16 TAG = 68;
     u64 request_id { 0 };
     bool enabled { false };
     u32 port { 0 };
@@ -1900,7 +1928,7 @@ struct DevTools {
 // The engine host received a process termination signal (SIGINT/SIGTERM).
 // The host should shut the application down through its normal quit path.
 struct ShutdownRequested {
-    static constexpr u16 TAG = 67;
+    static constexpr u16 TAG = 69;
 };
 
 }
@@ -1917,6 +1945,8 @@ using Event = Variant<
     events::FrameReady,
     events::Crashed,
     events::PopupRequested,
+    events::VideoWindowOpened,
+    events::VideoWindowResized,
     events::ViewClosed,
     events::CursorChanged,
     events::InputMethodStateChanged,
@@ -2053,6 +2083,7 @@ void encode(Vector<u8>&, Message const&);
     M(SetMuted) \
     M(SetVolume) \
     M(MediaCommand) \
+    M(CloseVideoWindow) \
     M(ExitFullscreen) \
     M(Screenshot) \
     M(Thumbnail) \
@@ -2096,6 +2127,8 @@ void encode(Vector<u8>&, Message const&);
     M(FrameReady) \
     M(Crashed) \
     M(PopupRequested) \
+    M(VideoWindowOpened) \
+    M(VideoWindowResized) \
     M(ViewClosed) \
     M(CursorChanged) \
     M(InputMethodStateChanged) \

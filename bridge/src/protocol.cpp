@@ -2361,6 +2361,25 @@ struct Wire<protocol::commands::MediaCommand> {
 };
 
 template<>
+struct Wire<protocol::commands::CloseVideoWindow> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size + Wire<bool>::min_size;
+    static void write(Writer& writer, protocol::commands::CloseVideoWindow const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.view_id);
+        writer.write(value.keep_playing);
+    }
+    static protocol::commands::CloseVideoWindow read(Reader& reader)
+    {
+        protocol::commands::CloseVideoWindow value;
+        value.request_id = reader.read<u64>();
+        value.view_id = reader.read<u64>();
+        value.keep_playing = reader.read<bool>();
+        return value;
+    }
+};
+
+template<>
 struct Wire<protocol::commands::ExitFullscreen> {
     static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size;
     static void write(Writer& writer, protocol::commands::ExitFullscreen const& value)
@@ -3125,6 +3144,46 @@ struct Wire<protocol::events::PopupRequested> {
         value.url = reader.read<String>();
         value.activate = reader.read<bool>();
         value.is_popup = reader.read<bool>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::VideoWindowOpened> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size + Wire<u32>::min_size + Wire<u32>::min_size;
+    static void write(Writer& writer, protocol::events::VideoWindowOpened const& value)
+    {
+        writer.write(value.view_id);
+        writer.write(value.video);
+        writer.write(value.width);
+        writer.write(value.height);
+    }
+    static protocol::events::VideoWindowOpened read(Reader& reader)
+    {
+        protocol::events::VideoWindowOpened value;
+        value.view_id = reader.read<u64>();
+        value.video = reader.read<u64>();
+        value.width = reader.read<u32>();
+        value.height = reader.read<u32>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::VideoWindowResized> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<u32>::min_size + Wire<u32>::min_size;
+    static void write(Writer& writer, protocol::events::VideoWindowResized const& value)
+    {
+        writer.write(value.view_id);
+        writer.write(value.width);
+        writer.write(value.height);
+    }
+    static protocol::events::VideoWindowResized read(Reader& reader)
+    {
+        protocol::events::VideoWindowResized value;
+        value.view_id = reader.read<u64>();
+        value.width = reader.read<u32>();
+        value.height = reader.read<u32>();
         return value;
     }
 };
@@ -4050,6 +4109,7 @@ template void encode(Vector<u8>&, commands::SetZoom const&);
 template void encode(Vector<u8>&, commands::SetMuted const&);
 template void encode(Vector<u8>&, commands::SetVolume const&);
 template void encode(Vector<u8>&, commands::MediaCommand const&);
+template void encode(Vector<u8>&, commands::CloseVideoWindow const&);
 template void encode(Vector<u8>&, commands::ExitFullscreen const&);
 template void encode(Vector<u8>&, commands::Screenshot const&);
 template void encode(Vector<u8>&, commands::Thumbnail const&);
@@ -4091,6 +4151,8 @@ template void encode(Vector<u8>&, events::LoadFailed const&);
 template void encode(Vector<u8>&, events::FrameReady const&);
 template void encode(Vector<u8>&, events::Crashed const&);
 template void encode(Vector<u8>&, events::PopupRequested const&);
+template void encode(Vector<u8>&, events::VideoWindowOpened const&);
+template void encode(Vector<u8>&, events::VideoWindowResized const&);
 template void encode(Vector<u8>&, events::ViewClosed const&);
 template void encode(Vector<u8>&, events::CursorChanged const&);
 template void encode(Vector<u8>&, events::InputMethodStateChanged const&);

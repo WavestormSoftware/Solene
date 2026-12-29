@@ -156,6 +156,8 @@ pub(crate) struct State {
     /// Shared with the other windows; absent in tests.
     pub(crate) hub: Option<Arc<crate::shell::Hub>>,
     window_id: u32,
+    /// Set in a window that only shows one video.
+    pub(crate) video: Option<crate::parts::page::video::Video>,
     pub(crate) asks: Vec<crate::shell::Ask>,
     /// The select or panel that is open, by the key of what opened it.
     pub(crate) popover: Option<String>,
@@ -343,6 +345,7 @@ impl State {
             engine,
             hub: None,
             window_id: 0,
+            video: None,
             asks: Vec::new(),
             popover: None,
             see_through: false,
@@ -888,6 +891,8 @@ impl State {
             EngineEvent::ExtensionWindowRequest { request_id, json } => {
                 self.on_extension_window_request(request_id, json)
             }
+            other @ (EngineEvent::VideoWindowOpened { .. }
+            | EngineEvent::VideoWindowResized { .. }) => self.on_video_event(other),
             other @ (EngineEvent::FaviconChanged { .. }
             | EngineEvent::IndicatorsChanged { .. }
             | EngineEvent::MediaChanged(_)

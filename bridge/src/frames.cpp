@@ -7,8 +7,11 @@ namespace solene {
 
 void BridgeEngine::handle(commands::ReleaseFrame const& command)
 {
-    if (!view_for(command))
+    // Also those of a view that is closed already, which `view_for` no longer knows.
+    if (!find_bridge_view(command.view_id)) {
+        reply_error(command, Failure::InvalidView, "unknown view"sv);
         return;
+    }
     if (!release_frame(command.view_id, command.frame_id)) {
         reply_error(command, Failure::InvalidRequest, "unknown frame"sv);
         return;
