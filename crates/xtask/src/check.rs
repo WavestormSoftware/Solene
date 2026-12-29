@@ -75,9 +75,16 @@ fn text_files_under(dir: &Path, out: &mut Vec<PathBuf>) {
         let path = entry.path();
         let name = entry.file_name();
         let name = name.to_string_lossy();
+        // A worktree is another checkout and has its own check.
         if matches!(
             name.as_ref(),
-            ".git" | "target" | ".engine-work" | ".scratch" | "reference" | "solene-logos"
+            ".git"
+                | "target"
+                | ".engine-work"
+                | ".scratch"
+                | "reference"
+                | "solene-logos"
+                | "worktrees"
         ) {
             continue;
         }
