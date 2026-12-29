@@ -133,6 +133,13 @@ impl State {
                 .iter()
                 .position(|tab| Some(tab.id) == self.browser.active_tab_id())
                 .unwrap_or(0),
+            splits: self
+                .splits()
+                .filter(|split| {
+                    let kept = |id: &u64| tabs.iter().any(|tab| tab.id.get() == *id);
+                    split.tabs.iter().all(kept)
+                })
+                .collect(),
             tabs: tabs.into_iter().map(|tab| self.session_tab(tab)).collect(),
         }
     }
@@ -182,11 +189,18 @@ impl State {
         self.browser.tabs.clear();
         self.browser.active_tab = None;
         let active = window.active.min(window.tabs.len().saturating_sub(1));
+        let saved_ids: Vec<_> = window.tabs.iter().map(|tab| tab.id).collect();
         let ids: Vec<_> = window
             .tabs
             .into_iter()
             .map(|tab| self.restored_tab(tab))
             .collect();
+        for split in window.splits {
+            let now = |id| saved_ids.iter().position(|saved| *saved == id);
+            if let [Some(left), Some(right)] = split.tabs.map(now) {
+                self.restore_split([ids[left], ids[right]], split.share);
+            }
+        }
         if let Some(id) = ids.get(active) {
             self.select_tab(*id);
             if let Some(tab) = self
@@ -794,6 +808,28 @@ mod tests {
         );
         // The page had entries of its own before it.
         assert!(state.browser.active_tab().unwrap().navigation.can_go_back);
+    }
+
+    #[test]
+    fn a_split_comes_back_with_both_pages_loaded() {
+        let dir = TempDir::new("split");
+        {
+            let (mut state, _commands, _events) = state_in(dir.path());
+            let left = state.browser.active_tab_id().unwrap();
+            state.navigate_tab(left, "https://left.example/".into());
+            let right = state.browser.new_tab("https://right.example/", "Right");
+            state.browser.new_tab("https://other.example/", "Other");
+            state.restore_split([right, left], 0.375);
+            state.select_tab(left);
+            state.save_session_on_exit();
+        }
+        let (state, commands, _events) = state_in(dir.path());
+        let tabs = &state.browser.tabs;
+        assert_eq!(state.visible_tabs(), [tabs[1].id, tabs[0].id]);
+        assert_eq!(state.splits().next().unwrap().share, 0.375);
+        let mut loaded = created(&commands);
+        loaded.sort();
+        assert_eq!(loaded, ["https://left.example/", "https://right.example/"]);
     }
 
     #[test]

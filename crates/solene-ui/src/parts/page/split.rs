@@ -3,6 +3,7 @@
 
 use rune::{Cursor, El, Key, KeyEvent, Orientation, Phase, Tx, el};
 use solene_core::{TabId, ViewId};
+use solene_store::SessionSplit;
 
 use super::card::GAP;
 use crate::shell::{on_drag, on_key};
@@ -176,6 +177,22 @@ impl State {
             tabs: [left, right],
             share: 0.5,
         });
+    }
+
+    /// All splits, for the session.
+    pub(crate) fn splits(&self) -> impl Iterator<Item = SessionSplit> + '_ {
+        self.parts.page.split.pairs.iter().map(|pair| SessionSplit {
+            tabs: pair.tabs.map(TabId::get),
+            share: pair.share,
+        })
+    }
+
+    pub(crate) fn restore_split(&mut self, tabs: [TabId; 2], share: f32) {
+        self.split_with(tabs[0], tabs[1]);
+        let pairs = &mut self.parts.page.split.pairs;
+        if let Some(pair) = pairs.iter_mut().find(|pair| pair.tabs == tabs) {
+            pair.share = share;
+        }
     }
 
     fn split_pair_mut(&mut self) -> Option<&mut Pair> {

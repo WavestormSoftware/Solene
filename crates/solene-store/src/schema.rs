@@ -65,6 +65,9 @@ CREATE TABLE closed_tabs (
 CREATE TABLE closed_state (
     owner INTEGER NOT NULL, id INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (owner, id)
 );
+", "
+ALTER TABLE session_windows ADD COLUMN splits TEXT NOT NULL DEFAULT '';
+ALTER TABLE closed ADD COLUMN splits TEXT NOT NULL DEFAULT '';
 "];
 
 pub(crate) fn migrate(conn: &Connection) -> Result<()> {

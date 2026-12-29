@@ -35,6 +35,15 @@ pub struct SessionTab {
     pub history: Option<Arc<[u8]>>,
 }
 
+/// Two tabs of a window that show side by side.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SessionSplit {
+    /// Ids of [`SessionTab`]s, left and right.
+    pub tabs: [u64; 2],
+    /// The left side's part of the width, 0 to 1.
+    pub share: f32,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SessionWindow {
     /// Chosen by the caller; must stay the same while the window is open.
@@ -43,6 +52,29 @@ pub struct SessionWindow {
     /// Index of the active tab.
     pub active: usize,
     pub tabs: Vec<SessionTab>,
+    pub splits: Vec<SessionSplit>,
+}
+
+/// `left right share`, with `;` between splits.
+pub(crate) fn write_splits(splits: &[SessionSplit]) -> String {
+    let parts: Vec<_> = splits
+        .iter()
+        .map(|split| format!("{} {} {}", split.tabs[0], split.tabs[1], split.share))
+        .collect();
+    parts.join(";")
+}
+
+/// Leaves out what it can't read.
+pub(crate) fn read_splits(text: &str) -> Vec<SessionSplit> {
+    let split = |part: &str| {
+        let mut words = part.split(' ');
+        let tabs = [words.next()?.parse().ok()?, words.next()?.parse().ok()?];
+        let share: f32 = words.next()?.parse().ok()?;
+        (0.0..=1.0)
+            .contains(&share)
+            .then_some(SessionSplit { tabs, share })
+    };
+    text.split(';').filter_map(split).collect()
 }
 
 impl SessionTab {
@@ -200,7 +232,7 @@ impl Session {
     pub(crate) fn load(db: Db, conn: &Connection) -> Result<Self> {
         let previous = conn
             .prepare(
-                "SELECT id, active, x, y, width, height, maximized
+                "SELECT id, active, x, y, width, height, maximized, splits
                  FROM session_windows ORDER BY position",
             )?
             .query_map([], |row| {
@@ -210,6 +242,7 @@ impl Session {
                     active: row.get::<_, i64>(1)?.max(0) as usize,
                     geometry: read_geometry(row, 2)?,
                     tabs: SESSION.read(conn, id)?,
+                    splits: read_splits(&row.get::<_, String>(7)?),
                 })
             })?
             .collect::<Result<Vec<_>>>()?;
@@ -257,7 +290,7 @@ impl Session {
 }
 
 enum Change {
-    Window(i64, usize, usize, Option<Geometry>),
+    Window(i64, usize, usize, Option<Geometry>, String),
     DropWindow(i64),
     Row(i64, usize, SessionTab),
     State(i64, SessionTab),
@@ -267,11 +300,11 @@ enum Change {
 impl Change {
     fn apply(&self, conn: &Connection) -> Result<()> {
         match self {
-            Self::Window(id, position, active, geometry) => conn
+            Self::Window(id, position, active, geometry, splits) => conn
                 .prepare_cached(
                     "INSERT OR REPLACE INTO session_windows
-                     (id, position, active, x, y, width, height, maximized)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                     (id, position, active, x, y, width, height, maximized, splits)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 )?
                 .execute(params![
                     id,
@@ -281,7 +314,8 @@ impl Change {
                     geometry.map(|g| g.y),
                     geometry.map(|g| g.width),
                     geometry.map(|g| g.height),
-                    geometry.map(|g| g.maximized)
+                    geometry.map(|g| g.maximized),
+                    splits
                 ])
                 .map(drop),
             Self::DropWindow(id) => {
@@ -310,9 +344,16 @@ fn changes(old: &[SessionWindow], new: &[SessionWindow]) -> Vec<Change> {
             old_position == position
                 && old.active == window.active
                 && old.geometry == window.geometry
+                && old.splits == window.splits
         });
         if !same {
-            changes.push(Change::Window(id, position, window.active, window.geometry));
+            changes.push(Change::Window(
+                id,
+                position,
+                window.active,
+                window.geometry,
+                write_splits(&window.splits),
+            ));
         }
         kept.push((
             id,
@@ -386,6 +427,7 @@ mod tests {
             }),
             active: 1,
             tabs,
+            splits: Vec::new(),
         }
     }
 
@@ -407,12 +449,26 @@ mod tests {
         let mut renamed = moved.clone();
         renamed.reverse();
         renamed[0].tabs[0].title = "New".into();
+        renamed[0].splits.push(SessionSplit {
+            tabs: [2, u64::MAX],
+            share: 0.625,
+        });
         for session in [first, moved, renamed, Vec::new()] {
             let store = Store::open(&dir);
             store.session().save(session.clone());
             drop(store);
             assert_eq!(Store::open(&dir).session().previous(), session);
         }
+    }
+
+    #[test]
+    fn a_damaged_split_is_left_out() {
+        let good = SessionSplit {
+            tabs: [4, 2],
+            share: 0.5,
+        };
+        assert_eq!(read_splits("4 2 0.5;4 x 0.5;1 2;1 2 NaN;1 2 7;"), [good]);
+        assert_eq!(read_splits(""), []);
     }
 
     #[test]
