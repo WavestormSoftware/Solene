@@ -44,6 +44,8 @@ pub(super) struct Item {
     error: Option<String>,
     waiting: bool,
     can_retry: bool,
+    /// The server can go on in the middle of the file.
+    can_pause: bool,
     /// Unix seconds; `None` for one of this session.
     time: Option<i64>,
 }
@@ -69,6 +71,7 @@ impl Item {
             error: entry.error.clone(),
             waiting: entry.waiting_to_retry,
             can_retry: entry.can_retry,
+            can_pause: entry.can_resume,
             time: None,
         }
     }
@@ -147,6 +150,7 @@ pub(super) fn items(s: &State) -> Vec<Item> {
                 speed: 0,
                 error: None,
                 waiting: false,
+                can_pause: false,
                 can_retry: true,
                 time: Some(kept.time / 1000),
             });
@@ -321,6 +325,7 @@ pub(super) fn item_row(t: &ThemeTokens, at: &'static str, item: &Item) -> El {
     };
     let (path, url, id) = (item.path.clone(), item.url.clone(), item.id);
     match item.stage {
+        Stage::Running if !item.can_pause => {}
         Stage::Running => {
             controls = controls
                 .child(small("pause", "Pause", &icons::PAUSE).build(t, act(DownloadAction::Pause)));

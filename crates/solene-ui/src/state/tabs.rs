@@ -333,6 +333,35 @@ impl State {
         self.create_view(tab_id, url, traverse);
     }
 
+    /// An address that turned out to be a file leaves an empty page. Show what
+    /// the tab had before, or close a tab that was opened for the file.
+    pub(crate) fn leave_page_of_download(&mut self, url: &str) {
+        let active = self.browser.active_tab_id();
+        let tabs = &self.browser.tabs;
+        let Some(tab_id) = tabs
+            .iter()
+            .find(|tab| tab.url == url)
+            .or_else(|| {
+                tabs.iter()
+                    .find(|tab| tab.url == "about:blank" && active == Some(tab.id))
+            })
+            .filter(|tab| tab.trail.is_empty_page(url))
+            .map(|tab| tab.id)
+        else {
+            return;
+        };
+        let step = self
+            .browser
+            .tab_mut(tab_id)
+            .and_then(|tab| tab.trail.take_back(url));
+        match step {
+            Some(Step::Internal { url, title }) => self.show_internal(tab_id, url, title),
+            Some(Step::Web { .. }) => self.sync_view_state(),
+            None if self.browser.tabs.len() > 1 => self.close_tab(tab_id),
+            None => self.open_internal(tab_id, TabState::NEW_TAB_URL),
+        }
+    }
+
     pub(crate) fn go_back(&mut self) {
         self.step_trail(Trail::back);
     }

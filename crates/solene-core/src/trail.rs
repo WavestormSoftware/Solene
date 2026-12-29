@@ -384,6 +384,23 @@ impl Trail {
         }
     }
 
+    /// Whether the page was asked for but never arrived, because `file` is a
+    /// download. A new web view starts with an empty page of its own.
+    pub fn is_empty_page(&self, file: &str) -> bool {
+        matches!(&self.stops[self.at], Stop::Web { first, url, .. }
+            if first.is_none() || (*first == Some(self.position) && (url == "about:blank" || url == file)))
+    }
+
+    /// The address was a file to download: forget the stop made for it.
+    pub fn take_back(&mut self, file: &str) -> Option<Step> {
+        if self.at == 0 || !self.is_empty_page(file) {
+            return None;
+        }
+        self.stops.remove(self.at);
+        self.at -= 1;
+        Some(self.step(0))
+    }
+
     /// The web view is gone (closed, or put to sleep). Its entries go with it
     /// unless a snapshot brings them back.
     pub fn forget_engine_entries(&mut self) {
@@ -410,6 +427,29 @@ mod tests {
 
     fn start() -> Trail {
         Trail::internal("solene://newtab", "New Tab")
+    }
+
+    #[test]
+    fn a_download_leaves_no_stop_behind() {
+        const FILE: &str = "https://a.example/file.zip";
+        let mut trail = start();
+        assert!(trail.take_back(FILE).is_none());
+        trail.open_web(FILE, "");
+        assert_eq!(url(trail.take_back(FILE)).0, "solene://newtab");
+        assert!(!trail.can_go_back() && !trail.can_go_forward());
+
+        trail.open_web(FILE, "");
+        trail.moved(0, 1);
+        assert!(trail.take_back(FILE).is_some());
+
+        trail.open_web(FILE, "");
+        trail.moved(0, 1);
+        trail.set_page("about:blank", "");
+        assert!(trail.take_back(FILE).is_some());
+
+        trail.open_web("https://a.example/", "A");
+        trail.moved(1, 2);
+        assert!(trail.take_back(FILE).is_none());
     }
 
     fn url(step: Option<Step>) -> (String, i32) {
