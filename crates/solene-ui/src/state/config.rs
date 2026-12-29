@@ -55,6 +55,29 @@ impl State {
         tokens
     }
 
+    /// The theme on a dark ground, for controls that lie on a picture.
+    pub(crate) fn dark_tokens(&self, t: &ThemeTokens) -> ThemeTokens {
+        if t.dark {
+            return t.clone();
+        }
+        let mut dark = ThemeTokens {
+            square: t.square,
+            uppercase_mono: t.uppercase_mono,
+            spacing: t.spacing,
+            radius_window: t.radius_window,
+            radius_card: t.radius_card,
+            radius_tab: t.radius_tab,
+            radius_address: t.radius_address,
+            radius_button: t.radius_button,
+            font_sans: t.font_sans.clone(),
+            font_mono: t.font_mono.clone(),
+            motion: t.motion,
+            ..ThemeTokens::neutral_dark()
+        };
+        dark.apply_accent(&self.config.appearance.accent);
+        dark
+    }
+
     fn theme_tokens(&self, system_dark: bool) -> ThemeTokens {
         let mode = self.config.appearance.mode;
         let accent = self.config.appearance.accent.as_str();

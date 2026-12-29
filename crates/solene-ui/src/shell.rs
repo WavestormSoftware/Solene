@@ -160,6 +160,26 @@ pub(crate) fn on_clipboard(
     }
 }
 
+/// [`on`] for one answer, such as that of a file dialog.
+pub(crate) fn answer<T>(
+    f: impl FnOnce(&mut State, T, &mut Tx) + 'static,
+) -> impl FnOnce(&mut Shell, T, &mut Tx) + 'static {
+    move |shell, value, tx| {
+        let index = shell.index(tx.window_key());
+        f(&mut shell.windows[index].1, value, tx)
+    }
+}
+
+/// [`on`] for text from another app.
+pub(crate) fn on_text(
+    f: impl Fn(&mut State, &str, &mut Tx) + 'static,
+) -> impl Fn(&mut Shell, &str, &mut Tx) + 'static {
+    move |shell, text, tx| {
+        let index = shell.index(tx.window_key());
+        f(&mut shell.windows[index].1, text, tx)
+    }
+}
+
 /// [`on`] for drags.
 pub(crate) fn on_drag(
     f: impl Fn(&mut State, &mut Drag, &mut Tx) + 'static,

@@ -284,7 +284,7 @@ impl State {
         self.refresh_theme_cache_inner(false)
     }
 
-    fn commit_config(&mut self, next: Config) -> bool {
+    pub(crate) fn commit_config(&mut self, next: Config) -> bool {
         let previous = self.config.clone();
         match self.config_store.save_config(&next) {
             Ok(()) => {

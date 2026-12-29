@@ -86,13 +86,16 @@ impl<'a> Field<'a> {
             .child(input)
             .children(trail);
         let base = rounded(t, base, t.radius_button);
-        match self.error {
-            Some(error) => rune::col()
-                .gap(6.0)
-                .child(base.border(1.0, t.danger))
-                .child(words(t, error, size::SMALL, REGULAR, t.danger).wrap()),
+        // One shape with and without an error, so that the text keeps the
+        // keyboard when the error comes and goes.
+        let base = match self.error {
+            Some(_) => base.border(1.0, t.danger),
             None => base,
-        }
+        };
+        rune::col().w_full().gap(6.0).child(base).children(
+            self.error
+                .map(|error| words(t, error, size::SMALL, REGULAR, t.danger).wrap()),
+        )
     }
 }
 

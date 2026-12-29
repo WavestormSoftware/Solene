@@ -1,12 +1,11 @@
 //! Page card: New Tab, placeholder loaded pages, loading, error and crash states.
 
 use rune::{
-    Align, Cx, Drag, El, KeyEvent, PointerButton, PointerEvent, Tx, WheelEvent, col, el, icon, row,
-    text,
+    Cx, Drag, El, KeyEvent, PointerButton, PointerEvent, Tx, WheelEvent, col, el, icon, row, text,
 };
 use solene_core::{Density, LoadState, TabState};
 
-use crate::icons::{GLOBE, LOCK, SOLENE_LOGO};
+use crate::icons::{GLOBE, LOCK};
 use crate::shell::Shell;
 use crate::state::{PageKind, State, host_of_url};
 use crate::theme::ThemeTokens;
@@ -145,7 +144,7 @@ fn page_content(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, scale: f32) -> E
                 crate::view::extensions::manager_page(s, t, tab)
             } else {
                 match &tab.navigation.load {
-                    LoadState::NewTab => new_tab_page(t, pad),
+                    LoadState::NewTab => crate::parts::start::view(s, t, cx),
                     LoadState::Loading { .. } => loading_page(t, tab, pad),
                     LoadState::Loaded => loaded_page(t, tab, pad),
                     LoadState::Failed { message } => {
@@ -158,7 +157,7 @@ fn page_content(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, scale: f32) -> E
             }
         }
     } else {
-        new_tab_page(t, pad)
+        crate::parts::start::view(s, t, cx)
     };
 
     let mut shell = col()
@@ -168,7 +167,8 @@ fn page_content(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, scale: f32) -> E
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .focusable(true)
+        // The start page has its own field for the keyboard.
+        .focusable(s.page_kind() != PageKind::NewTab)
         .no_focus_ring()
         .on_drawn_layout_tx(crate::shell::on1(
             move |s: &mut State, rect: [f32; 4], _tx: &mut Tx| {
@@ -239,32 +239,6 @@ fn page_shell(key: &'static str) -> El {
         .min_h(0.0)
         .center()
         .padding(24.0)
-}
-
-fn new_tab_page(t: &ThemeTokens, _pad: f32) -> El {
-    page_shell("new-tab-page")
-        .gap(14.0)
-        .child(
-            icon(&SOLENE_LOGO, 96.0)
-                .role("img")
-                .label("Solene split sun logo"),
-        )
-        .child(
-            text(if t.uppercase_mono { "SOLENE" } else { "Solene" })
-                .font(crate::view::widgets::ui_font(t, 24.0, 650.0))
-                .color(t.text)
-                .role("heading"),
-        )
-        .child(
-            ui_text(
-                "Search or enter an address to begin",
-                t,
-                13.0,
-                400.0,
-                t.text_secondary,
-            )
-            .align(Align::Center),
-        )
 }
 
 fn loaded_page(t: &ThemeTokens, tab: &TabState, pad: f32) -> El {
