@@ -7,20 +7,33 @@
 
 pub mod address;
 mod bookmarks;
+mod closed;
 mod db;
+mod downloads;
 mod favourites;
+mod groups;
 mod history;
+mod icons;
+mod legacy;
 mod schema;
+mod session;
 pub mod sites;
+mod stats;
 mod store;
 mod time;
 
 pub use bookmarks::{Bookmark, BookmarkNode, Bookmarks, ImportedBookmark, ROOT};
+pub use closed::{Closed, ClosedEntry, ClosedItem};
+pub use downloads::{Download, DownloadState, Downloads};
 pub use favourites::{Favourite, Favourites};
+pub use groups::{Groups, TabGroup};
 pub use history::{
     History, HistoryDay, HistoryDays, HistoryPage, HistoryVisit, ImportedVisit, TopSite, Transition,
 };
+pub use icons::Icons;
+pub use session::{Geometry, MAX_HISTORY_STATE, Session, SessionTab, SessionWindow};
 pub use sites::{SiteKey, SiteSettings, Sites};
+pub use stats::Stats;
 pub use store::{Area, Store};
 pub use time::now;
 
