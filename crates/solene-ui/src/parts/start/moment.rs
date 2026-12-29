@@ -4,7 +4,7 @@ use std::cell::OnceCell;
 
 use solene_services::sun::{Clock, Place, Sky, SunEvent, Zone, date_text, sky};
 
-/// Read once. A traveller gets a new zone with the next start.
+/// Read once. Someone on a trip gets the new zone with the next start.
 struct Here {
     place: Place,
     zone: Zone,
