@@ -97,6 +97,7 @@ void BridgeView::install_callbacks()
             break;
         }
         m_tracked.crashed = true;
+        m_failure_is_pending = false;
         m_tracked.load_in_progress = false;
         m_tracked.crash_reason = description;
         // Any dialog pending in this renderer can never be answered; drop it
@@ -302,6 +303,7 @@ void BridgeView::handle_navigation_load_start(URL::URL const& url)
 
     auto serialized = url.serialize();
     m_initial_load_started = true;
+    m_failure_is_pending = false;
     m_tracked.load_started = true;
     m_tracked.load_in_progress = true;
     m_tracked.loaded = false;
@@ -382,10 +384,9 @@ void BridgeView::handle_navigation_load_finish(URL::URL const& url)
         m_tracked.loaded = false;
         m_tracked.load_failed = true;
         m_tracked.failure_message = message;
-        if (should_emit()) {
+        if (should_emit())
             m_engine.emit(events::LoadProgress { .view_id = m_bridge_id, .progress = 1.0f });
-            m_engine.emit(events::LoadFailed { .view_id = m_bridge_id, .url = serialized, .message = message });
-        }
+        report_load_failure();
     } else {
         m_tracked.loaded = true;
         m_tracked.load_failed = false;
@@ -487,7 +488,7 @@ void BridgeView::activate_after_popup_accept()
 
     if (m_tracked.crashed) {
         m_engine.emit(events::Crashed { .view_id = m_bridge_id, .reason = m_tracked.crash_reason });
-    } else if (m_tracked.load_failed) {
+    } else if (m_tracked.load_failed && !m_failure_is_pending) {
         auto final_url = m_tracked.final_url.is_empty() ? current_url : m_tracked.final_url;
         m_engine.emit(events::LoadFailed { .view_id = m_bridge_id, .url = final_url, .message = m_tracked.failure_message });
     } else if (m_tracked.loaded) {

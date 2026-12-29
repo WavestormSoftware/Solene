@@ -13,7 +13,7 @@
 
 namespace solene::protocol {
 
-inline constexpr u64 HASH = 0x631dd8ce0e619a38;
+inline constexpr u64 HASH = 0x271cf048085b5054;
 
 struct ViewportSize {
     u32 width { 0 };
@@ -615,7 +615,6 @@ struct Preferences {
     bool global_privacy_control { false };
     protocol::DnsMode dns_mode {};
     String dns_server {};
-    bool autoscroll { false };
     bool javascript { false };
     // 1.0 is 100%.
     f64 default_zoom { 0 };

@@ -2,7 +2,7 @@
 
 `libsolene_bridge.so` hosts Ladybird's `LibWebView` out of an installed engine
 SDK and exposes the small pure C ABI in `include/solene_bridge.h` for
-`crates/solene-engine/src/real.rs`. It does not touch the UI and builds nothing
+`crates/solene-engine/src/real/`. It does not touch the UI and builds nothing
 from Ladybird.
 
 ## Add a command or an event
@@ -29,12 +29,12 @@ header lists the types and attributes. For a new command:
    error. Reply exactly once, before any event the command causes.
 
    ```cpp
-   void BridgeEngine::handle(commands::SetMuted& command)
+   void BridgeEngine::handle(commands::SetMuted const& command)
    {
        auto* view = view_for(command);
        if (!view)
            return; // view_for() has replied with "unknown view"
-       view->set_muted(command.muted);
+       view->set_page_mute_state(command.muted ? Muted : Unmuted);
        reply_ok(command);
    }
    ```
@@ -59,30 +59,58 @@ another field with `@about` when the event belongs to that view.
 
 ## Layout
 
-- `include/solene_bridge.h` — C ABI: opaque `solene_bridge` engine handle,
-  opaque 64-bit view/frame/popup IDs, explicit pointer+length UTF-8 strings,
-  callback events, request-ID replies, version functions.
-- `src/engine.cpp` — engine thread, `WebView::Application` subclass, command
-  queue and wake pipe, event marshalling, C API entry points, clean shutdown.
-- `src/view.cpp` — `WebView::ViewImplementation` subclass: navigation/title/
-  history/load/crash/popup callbacks and CPU frame capture from the displayed
-  backing store.
-- `src/input.cpp` — mouse, wheel, keyboard, IME, focus, visibility, cursor
-  events and input-method state.
-- `src/basics.cpp` — clipboard, page dialogs (alert/confirm/prompt) and
-  visibility commands.
-- `test/bridge_smoke.cpp` — headless C++ smoke test (links the bridge and the
-  SDK's `LibGfx` PNG writer).
+- `include/solene_bridge.h`: the C ABI. Create, send, release a frame, shut
+  down, destroy, and the versions.
+- `src/api.cpp`: the C entry points. Decodes and checks a command, then queues
+  it.
+- `src/protocol.{h,cpp}` (generated) and `src/wire.h`: messages to bytes and
+  back, bounds-checked.
+- `src/engine.cpp`: engine thread, command queue, replies, start and shutdown.
+  `src/application.h`: what LibWebView asks of its host.
+  `src/helper_processes.cpp`: leaves no process behind.
+- `src/view.cpp`, `src/view_commands.cpp`: a page's life. Loading, history,
+  popups, resizing, closing.
+- `src/frames.cpp`, `src/input.cpp`: pixels out, mouse and keys in.
+- `src/basics.cpp`, `src/prompts.cpp`, `src/pickers.cpp`,
+  `src/permissions_auth_files.cpp`: clipboard and everything a page asks.
+- `src/page_features.cpp`, `src/media.cpp`, `src/find_zoom_context.cpp`,
+  `src/logins.cpp`, `src/notifications.cpp`: what a page shows or can do.
+- `src/site_data.cpp`, `src/content_blocking.cpp`, `src/preferences.cpp`,
+  `src/history.cpp`, `src/autocomplete.cpp`, `src/downloads.cpp`,
+  `src/fetch.cpp`, `src/processes.cpp`: the browser around the pages.
+- `src/extension*.cpp`: WebExtensions.
+- `test/`: `bridge-smoke`, `bridge-features` and their small client.
+
+## Commands that need a patched engine
+
+`SOLENE_ENGINE_PATCHED` in `src/bridge_internal.h` is 1 when the SDK carries the
+patches in `engine/patches`. On a stock SDK these commands reply `Unsupported`:
+`Screenshot`, `PrintToPdf`, `GetPageSource`, `RunScript`, `SnapshotView`,
+`SetVolume`, `FillLogin`, `SetBlockList` with contents, `RemoveBlockList`, and
+`SetProxy` with anything but the system proxy. No event comes for logins, media
+or requests blocked in the whole browser, and page history has no titles.
+
+On every engine `PrintToPdf` refuses headers and page ranges, and `SetProxy`
+refuses a proxy script: Ladybird has none of these.
+
+A command that waits for a page (`when_answered()`) replies with an error when
+the page gives no answer in time or its view closes: 120 seconds for a PDF, 30
+for a screenshot, the source or a script.
 
 ## C ABI contract
 
-- Commands may be called from any thread and return after being queued; each
-  queued command emits exactly one `SOLENE_EVENT_REPLY` with its request ID.
-  Synchronous errors (`SOLENE_STATUS_NOT_RUNNING`, `CLOSED`, invalid arguments)
-  emit no reply. Command-level errors (unknown view/popup/frame, bad URL)
-  arrive as non-OK reply events.
-- Strings and frame pixels handed to the event callback are borrowed and valid
-  only during the callback. The Rust wrapper copies them immediately.
+- `solene_bridge_send()` takes one encoded command, from any thread, and returns
+  once it is queued. Each queued command gets exactly one `Reply` event with its
+  request ID.
+- A message that does not decode or breaks a rule of the schema is refused at
+  once with `INVALID_REQUEST` and gets no reply, as do `NOT_RUNNING` and
+  `CLOSED`. What only the engine can judge (unknown view, bad URL) comes back
+  as an error reply.
+- Both sides carry the hash of the schema. `solene_bridge_create()` refuses a
+  host that was built from another one.
+- Messages, pixels and file descriptors handed to the event callback are
+  borrowed and valid only during the callback. Pixels and descriptors come
+  beside the message, never in it.
 - `mode` selects `SOLENE_BRIDGE_MODE_NORMAL` (no headless/test mode, persistent
   `--profile-path` from `profile_directory`, SQL database, helper sandboxes and
   zygote on, normal painting) or `SOLENE_BRIDGE_MODE_SMOKE_TEST`
@@ -120,9 +148,8 @@ another field with `@about` when the event belongs to that view.
   destroy returns. The Rust wrapper backs `user_data` with an own strong `Arc`,
   catches unwinding panics at the FFI boundary and around wake callbacks, and
   lets `Drop` hand destruction to a helper thread if the last handle is dropped
-  on the engine thread. It also acknowledges malformed or rejected
-  `FRAME_READY` events through `solene_bridge_release_frame_silent()`, which
-  releases the frame without emitting a host-visible reply. The Rust wrapper
+  on the engine thread. It gives malformed or rejected frames back through
+  `solene_bridge_release_frame()`, which emits no reply. The Rust wrapper
   recycles owned CPU pixel buffers through an optional `BufferRecycler` and
   pulls events in bounded batches (`Engine::drain_events`) for frame
   coalescing.
@@ -130,15 +157,14 @@ another field with `@about` when the event belongs to that view.
   signal state; sequential engines after destroy are also rejected with
   `BACKEND_ERROR`). View IDs start at 1; 0 means "no view/opener". A view ID
   stops being valid when its `ViewClosed` event is delivered.
-- `SOLENE_EVENT_SHUTDOWN_REQUESTED` is emitted when LibWebView's session signal
+- `ShutdownRequested` is emitted when LibWebView's session signal
   handlers receive SIGINT/SIGTERM (normal persistent-profile mode). The bridge
   overrides `Application::quit_for_signal()` so the engine keeps running until
   the host handles the event and calls shutdown; calling shutdown from the
   engine thread is rejected as above. Smoke/test mode does not install those
   session signal handlers (LibWebView headless/test mode sets
   `m_persists_sessions = false`).
-- Frames: API version 6 emits CPU frames (`SOLENE_FRAME_KIND_CPU`) by default
-  and dma-buf frames (`SOLENE_FRAME_KIND_DMABUF`) after
+- Frames are CPU frames by default and dma-buf frames after
   `ConfigurePresentationGpu` + `SetViewCpuFrames(use_cpu=false)`.
   `BGRA8888` is premultiplied, `RGBA8888` premultiplied,
   and `BGRx8888`/`RGBx8888` are reported with their own opaque format codes
@@ -148,18 +174,16 @@ another field with `@about` when the event belongs to that view.
   from resizing. Outstanding frame IDs are never evicted by newer frames; the
   host must release every emitted frame, and frames remain releasable until
   released or until their view closes. Unknown frames or duplicate releases
-  return `INVALID_REQUEST`; `solene_bridge_release_frame_silent()` is the
-  no-reply variant for internal rejected-frame acknowledgement. With a NULL
+  reply `InvalidRequest`; `solene_bridge_release_frame()` never replies. With a NULL
   callback no frame IDs are recorded.
 - Resizes: consecutive `Resize` commands for the same view in one engine batch
   are coalesced to the last one while each command still replies; the bridge
   skips redundant same-size resizes. The host controls the viewport size; page
   `window.resizeTo()` does not change it. Hidden-to-visible transitions emit
   the current displayed frame immediately.
-- Input validation rejects reserved fields, unknown modifier bits, invalid
-  enums/NaN geometry, malformed UTF-8/WTF-8 text, and any input, focus gain or
-  clipboard copy/cut/paste targeted at a hidden view with
-  `SOLENE_STATUS_INVALID_REQUEST`. Clipboard host text is validated as
+- Unknown flag bits, invalid enum values and malformed UTF-8 do not decode. NaN
+  geometry, and any input, focus gain or clipboard copy/cut/paste for a hidden
+  view get an `InvalidRequest` reply. Clipboard host text is validated as
   well-formed UTF-8 (WTF-8 rejected) and the bridge also updates
   `WebView::Application::m_clipboard` so page reads and paste-origin checks see
   the same text. In normal mode the view installs
@@ -172,10 +196,13 @@ another field with `@about` when the event belongs to that view.
   tracked and replayed; a suppressed popup that closes itself before accept is
   dropped and observed through its opener's `window.closed` before rejection.
   The view's screen rectangles report the actual device viewport size rather
-  than a hardcoded desktop size. Dialog answers validate UTF-8/WTF-8 with
-  `Utf16String::from_well_formed_utf8` and leave the pending dialog open on an
-  invalid reply; the C ABI layout is checked by C++ `static_assert`s (every
-  field offset) as well as the Rust layout test.
+  than a hardcoded desktop size. A dialog answer with malformed text is refused
+  and leaves the dialog open. The layout of the options struct is checked by
+  C++ `static_assert`s and a Rust test.
+- A page that wants to keep the user (`beforeunload`) sends a `BeforeUnload`
+  dialog; closing the view does not ask. A link for another app sends
+  `ExternalLinkRequested`; the engine never opens one itself.
+- Passwords are never written to a log or repeated in an error.
 - The C++ bridge is built with `-fno-exceptions`; allocation failure there
   terminates rather than returning a status.
 
@@ -193,7 +220,7 @@ cmake --build target/solene-bridge
 ```
 
 This builds `target/solene-bridge/libsolene_bridge.so` and
-`target/solene-bridge/bridge-smoke`. The bridge compiles with C++23, the SDK's
+the tests `bridge-smoke` and `bridge-features`. The bridge compiles with C++23, the SDK's
 `engine-flags.cmake` definitions (`USE_VULKAN`, `USE_VULKAN_DMABUF_IMAGES`,
 etc. — class layout depends on them), `-fno-exceptions`, and an RPATH to
 `$sdk/lib`. It links only SDK libraries (`Lagom::WebView`, `Lagom::Gfx`,
@@ -215,9 +242,23 @@ RPATH for the build directory. Environment overrides:
 - `SOLENE_BRIDGE_LIB_DIR` — link this existing `libsolene_bridge.so` without
   running CMake.
 - `SOLENE_BRIDGE_BUILD_DIR` — CMake build directory (default
-  `target/solene-bridge`).
+  `target/solene-bridge`). Each git worktree has its own `target`, so it builds
+  and links its own bridge.
 - `SOLENE_BRIDGE_SKIP_BUILD=1` — skip CMake if the library already exists.
 - `SOLENE_BRIDGE_CXX` / `CXX` — compiler for a fresh CMake configure.
+
+## Feature test
+
+```sh
+env -u DISPLAY -u WAYLAND_DISPLAY ./target/solene-bridge/bridge-features
+env -u DISPLAY -u WAYLAND_DISPLAY ./target/solene-bridge/bridge-features --profile /new/folder
+```
+
+Runs every command in the sections "Page features", "Sites and data" and
+"Logins" of the schema against pages on a local server. What needs a patched
+engine must reply `Unsupported` on a stock one and work on a patched one. The
+second form starts a normal engine for what the test engine lacks: links to
+other apps and data in the database.
 
 ## Smoke test
 
@@ -358,14 +399,14 @@ Checked against Ladybird `2026.52.0` (`839165a3e293f736395ac4268ce3c5ea1f489e99`
   `size`, the painted viewport size used to clamp emitted frames) and
   `displayed_frame()`; `.cpp:11-18` returns the front bitmap or backup.
 - `Libraries/LibGfx/SharedImageBuffer.h:46` `bitmap_if_present()`; `:51`
-  `linux_dmabuf_handle()` (dma-buf, not emitted in API v2);
+  `linux_dmabuf_handle()`;
   `Libraries/LibGfx/SharedImageBuffer.cpp:35-36,89` CPU shared buffers are
   `BGRA8888` premultiplied.
 - `Libraries/LibGfx/Bitmap.h:88-112,244` scanline/pitch/format/data size.
 - `Libraries/LibGfx/ImageFormats/PNGWriter.h:37` `PNGWriter::encode`.
 - `Libraries/LibWebView/WebContentPage.cpp:290-293,4997` error pages have
   `about:error` creation URL; `:5224,5307` dialogs/beforeunload callbacks
-  (forwarded as `SOLENE_EVENT_DIALOG_REQUESTED`; suppressed popup requests
+  (forwarded as `DialogRequested`; suppressed popup requests
   are queued until popup accept).
 - `Libraries/LibWebView/WebContentClient.cpp:886-893` deferred crash callback.
 - `Libraries/LibWebView/Process.cpp:376` `disable_zygote == Yes` skips the

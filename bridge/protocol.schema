@@ -597,7 +597,6 @@ struct Preferences default {
     global_privacy_control: bool
     dns_mode: DnsMode
     dns_server: str
-    autoscroll: bool
     javascript: bool
     /// 1.0 is 100%.
     default_zoom: f64

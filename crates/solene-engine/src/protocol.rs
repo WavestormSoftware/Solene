@@ -8,7 +8,7 @@ use solene_core::{
 use std::os::fd::OwnedFd;
 
 /// Changes with the schema. The bridge refuses to start when its hash differs.
-pub const PROTOCOL_HASH: u64 = 0x631dd8ce0e619a38;
+pub const PROTOCOL_HASH: u64 = 0x271cf048085b5054;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewportSize {
@@ -2531,7 +2531,6 @@ pub struct Preferences {
     pub global_privacy_control: bool,
     pub dns_mode: DnsMode,
     pub dns_server: String,
-    pub autoscroll: bool,
     pub javascript: bool,
     /// 1.0 is 100%.
     pub default_zoom: f64,
@@ -2549,7 +2548,6 @@ impl Wire for Preferences {
         + <DnsMode as Wire>::MIN_SIZE
         + <String as Wire>::MIN_SIZE
         + <bool as Wire>::MIN_SIZE
-        + <bool as Wire>::MIN_SIZE
         + <f64 as Wire>::MIN_SIZE
         + <bool as Wire>::MIN_SIZE
         + <bool as Wire>::MIN_SIZE;
@@ -2563,7 +2561,6 @@ impl Wire for Preferences {
         self.global_privacy_control.encode(out);
         self.dns_mode.encode(out);
         self.dns_server.encode(out);
-        self.autoscroll.encode(out);
         self.javascript.encode(out);
         self.default_zoom.encode(out);
         self.report_logins.encode(out);
@@ -2579,7 +2576,6 @@ impl Wire for Preferences {
         let global_privacy_control = Wire::decode(reader)?;
         let dns_mode = Wire::decode(reader)?;
         let dns_server = Wire::decode(reader)?;
-        let autoscroll = Wire::decode(reader)?;
         let javascript = Wire::decode(reader)?;
         let default_zoom = Wire::decode(reader)?;
         let report_logins = Wire::decode(reader)?;
@@ -2593,7 +2589,6 @@ impl Wire for Preferences {
             global_privacy_control,
             dns_mode,
             dns_server,
-            autoscroll,
             javascript,
             default_zoom,
             report_logins,

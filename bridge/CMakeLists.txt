@@ -49,6 +49,7 @@ add_library(solene_bridge SHARED
     src/helper_processes.cpp
     src/view.cpp
     src/view_commands.cpp
+    src/load_failure.cpp
     src/input.cpp
     src/frames.cpp
     src/basics.cpp

@@ -905,7 +905,7 @@ struct Wire<protocol::PageScheme> : EnumWire<protocol::PageScheme, 3> { };
 
 template<>
 struct Wire<protocol::Preferences> {
-    static constexpr size_t min_size = Wire<Vector<String>>::min_size + Wire<protocol::PageScheme>::min_size + Wire<bool>::min_size + Wire<protocol::AutoplayMode>::min_size + Wire<bool>::min_size + Wire<bool>::min_size + Wire<protocol::DnsMode>::min_size + Wire<String>::min_size + Wire<bool>::min_size + Wire<bool>::min_size + Wire<f64>::min_size + Wire<bool>::min_size + Wire<bool>::min_size;
+    static constexpr size_t min_size = Wire<Vector<String>>::min_size + Wire<protocol::PageScheme>::min_size + Wire<bool>::min_size + Wire<protocol::AutoplayMode>::min_size + Wire<bool>::min_size + Wire<bool>::min_size + Wire<protocol::DnsMode>::min_size + Wire<String>::min_size + Wire<bool>::min_size + Wire<f64>::min_size + Wire<bool>::min_size + Wire<bool>::min_size;
     static void write(Writer& writer, protocol::Preferences const& value)
     {
         writer.write(value.languages);
@@ -916,7 +916,6 @@ struct Wire<protocol::Preferences> {
         writer.write(value.global_privacy_control);
         writer.write(value.dns_mode);
         writer.write(value.dns_server);
-        writer.write(value.autoscroll);
         writer.write(value.javascript);
         writer.write(value.default_zoom);
         writer.write(value.report_logins);
@@ -933,7 +932,6 @@ struct Wire<protocol::Preferences> {
         value.global_privacy_control = reader.read<bool>();
         value.dns_mode = reader.read<protocol::DnsMode>();
         value.dns_server = reader.read<String>();
-        value.autoscroll = reader.read<bool>();
         value.javascript = reader.read<bool>();
         value.default_zoom = reader.read<f64>();
         value.report_logins = reader.read<bool>();

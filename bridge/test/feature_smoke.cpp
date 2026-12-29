@@ -308,6 +308,73 @@ private:
     size_t m_mark { 0 };
 };
 
+// A port that takes connections and says something that is no TLS, or that takes none at all.
+class DeadPort {
+public:
+    explicit DeadPort(bool answers)
+        : m_socket(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0))
+    {
+        sockaddr_in address {};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t size = sizeof(address);
+        check(bind(m_socket, reinterpret_cast<sockaddr*>(&address), size) == 0, "no free port");
+        check(getsockname(m_socket, reinterpret_cast<sockaddr*>(&address), &size) == 0, "no port number");
+        m_address = "127.0.0.1:" + std::to_string(ntohs(address.sin_port)) + "/";
+        if (!answers)
+            return;
+        check(listen(m_socket, 8) == 0, "can't listen");
+        m_thread = std::thread([fd = m_socket] {
+            for (int client; (client = accept(fd, nullptr, nullptr)) >= 0; close(client))
+                (void)!write(client, "no TLS here\n", 12);
+        });
+    }
+
+    ~DeadPort()
+    {
+        shutdown(m_socket, SHUT_RDWR);
+        if (m_thread.joinable())
+            m_thread.join();
+        close(m_socket);
+    }
+
+    std::string const& address() const { return m_address; }
+
+private:
+    int m_socket { -1 };
+    std::string m_address;
+    std::thread m_thread;
+};
+
+// A page that does not load says why.
+void check_failures(Host& host, Server& server)
+{
+    auto view = host.open(server.url("/other"));
+    DeadPort closed { false };
+    DeadPort no_tls { true };
+    for (auto const& [url, reason] : std::vector<std::pair<std::string, std::string>> {
+             { "http://127.0.0.1:1/", "Request was blocked" },
+             { "http://" + closed.address(), "Unable to connect" },
+             { "http://nobody.invalid/", "Unable to resolve host" },
+             { "https://" + no_tls.address(), "SSL handshake failed" },
+             { server.url("/broken"), "HTTP error: 500 Broken" },
+         }) {
+        host.mark();
+        host.run_ok("navigate", commands::Navigate { .view_id = view, .url = text(url) });
+        auto message = to_std(host.expect<events::LoadFailed>("the failure of " + url).message);
+        check(message == reason, url + " failed with: " + message);
+        check(host.count<events::LoadFailed>() == 1, "a failure was reported twice");
+    }
+    host.run_ok("rules", commands::SetBlockRules { .rules = "/broken$document\n"_string });
+    host.mark();
+    host.run_ok("navigate", commands::Navigate { .view_id = view, .url = text(server.url("/broken")) });
+    auto message = to_std(host.expect<events::LoadFailed>("the blocked page").message);
+    check(message == "Blocked by the content blocker", "a blocked page failed with: " + message);
+    host.run_ok("no rules", commands::SetBlockRules {});
+    host.go(view, server.url("/other"));
+    host.run_ok("close", commands::CloseView { .view_id = view });
+}
+
 char const* const FEATURES_PAGE = R"html(<!doctype html><title>Features</title>
 <link rel="icon" href="/icon.svg"><meta name="theme-color" content="#336699">
 <style>body{margin:0} body>*{position:fixed;left:0;width:200px;height:40px;margin:0;box-sizing:border-box}</style>
@@ -655,6 +722,7 @@ int main(int argc, char** argv)
         { "/links", Response { .body = "<!doctype html><title>Links</title><style>a{position:fixed;left:0;width:200px;height:40px}</style>"
                                       "<a style='top:0' href='mailto:someone@example.com'>mail</a><a style='top:50px' href='solene-test:hello'>app</a>" } },
         { "/store", Response { .body = "<!doctype html><script>localStorage.setItem('k', 'v'.repeat(1000)); document.title = 'stored'</script>" } },
+        { "/broken", { .status = "500 Broken" } },
         { "/file", { .headers = "Content-Type: text/plain\r\n", .body = "0123456789" } },
         { "/redirect", { .status = "302 Found", .headers = "Location: /file\r\n" } },
         { "/loop", { .status = "302 Found", .headers = "Location: /loop\r\n" } },
@@ -669,6 +737,7 @@ int main(int argc, char** argv)
     if (!profile.empty()) {
         run("a normal profile", [&] { check_with_a_profile(host, server); });
     } else {
+        run("failures", [&] { check_failures(host, server); });
         run("page features", [&] { check_page_features(host, server); });
         run("page contents", [&] { check_page_contents(host, server, directory.string()); });
         run("sites", [&] { check_sites(host, server); });
