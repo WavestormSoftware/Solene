@@ -167,6 +167,8 @@ pub(crate) struct State {
     pub(crate) popover: Option<String>,
     /// The desktop can show what is behind the window.
     pub(crate) see_through: bool,
+    /// Size and place to open with next time.
+    pub(crate) geometry: Option<solene_store::Geometry>,
     /// What the window was last told about it.
     asked_see_through: bool,
     next_request_id: u64,
@@ -347,6 +349,7 @@ impl State {
             popover: None,
             see_through: false,
             asked_see_through: false,
+            geometry: None,
             next_request_id: 1,
             answers: Answers::default(),
             notices: Vec::new(),

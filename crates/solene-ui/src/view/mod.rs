@@ -62,6 +62,14 @@ pub(crate) fn view(s: &State, cx: &mut Cx<Shell>) -> El {
                 s.on_pointer_move(event, tx);
             },
         ));
+    let full_screen = cx.is_full_screen();
+    let root = root.on_layout_tx(crate::shell::on1(
+        move |s: &mut State, [_, _, width, height]: [f32; 4], tx: &mut Tx| {
+            if !full_screen {
+                s.window_resized(width, height, tx);
+            }
+        },
+    ));
     let root = crate::ui::rounded(&t, root, corner).clip_rounded(crate::ui::radius(&t, corner));
     let root = if s.is_page_fullscreen() {
         root.child(page::page_area(s, &t, cx))
