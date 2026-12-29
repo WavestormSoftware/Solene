@@ -228,6 +228,17 @@ pub(crate) fn clipboard(shell: &mut Shell, tx: &mut Tx) {
     on(crate::state::app_clipboard_change_hook)(shell, tx);
 }
 
+/// Only the first window hears this.
+pub(crate) fn placement(shell: &mut Shell, at: rune::WindowPlacement, _tx: &mut Tx) -> bool {
+    if !at.maximized && !at.full_screen && !at.minimized {
+        let (x, y) = at.logical_position();
+        shell
+            .window_mut(Some(MAIN))
+            .window_moved(x.round() as i32, y.round() as i32);
+    }
+    false
+}
+
 pub(crate) fn closed(shell: &mut Shell, tx: &mut Tx) {
     let key = tx.window_key().unwrap_or(MAIN).to_string();
     if shell.windows.len() == 1 {
@@ -283,7 +294,8 @@ impl Shell {
                 }
                 let key = format!("window-{id}");
                 self.add(key.clone(), state);
-                tx.open_shared_window(crate::app::window_spec(key));
+                let geometry = self.windows[self.focused].1.geometry;
+                tx.open_shared_window(crate::app::window_spec(key, geometry));
             }
             Ask::MoveTab { tab, window } => {
                 let from = self.windows[from].0.clone();

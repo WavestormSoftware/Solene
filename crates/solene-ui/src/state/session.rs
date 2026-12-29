@@ -128,7 +128,7 @@ impl State {
             .collect();
         SessionWindow {
             id: u64::from(self.window_id),
-            geometry: None,
+            geometry: self.geometry,
             active: tabs
                 .iter()
                 .position(|tab| Some(tab.id) == self.browser.active_tab_id())
@@ -178,6 +178,7 @@ impl State {
     }
 
     pub(crate) fn restore_window(&mut self, window: SessionWindow) {
+        self.geometry = window.geometry.or(self.geometry);
         self.browser.tabs.clear();
         self.browser.active_tab = None;
         let active = window.active.min(window.tabs.len().saturating_sub(1));

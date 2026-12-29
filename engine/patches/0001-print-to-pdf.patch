@@ -1,0 +1,2352 @@
+diff --git a/Libraries/LibWeb/CMakeLists.txt b/Libraries/LibWeb/CMakeLists.txt
+index e536ba4c..7130ad92 100644
+--- a/Libraries/LibWeb/CMakeLists.txt
++++ b/Libraries/LibWeb/CMakeLists.txt
+@@ -289,6 +289,7 @@ set(SOURCES
+     HTML/PreparedNavigationDescriptor.cpp
+     HTML/PopStateEvent.cpp
+     HTML/PotentialCORSRequest.cpp
++    HTML/Printing.cpp
+     HTML/RemoteNavigable.cpp
+     HTML/RemoteWindow.cpp
+     HTML/SanitizerConfiguration.cpp
+diff --git a/Libraries/LibWeb/CSS/MediaList.cpp b/Libraries/LibWeb/CSS/MediaList.cpp
+index 8157262a..752eeb3e 100644
+--- a/Libraries/LibWeb/CSS/MediaList.cpp
++++ b/Libraries/LibWeb/CSS/MediaList.cpp
+@@ -74,6 +74,7 @@ MediaEnvironmentSnapshot MediaEnvironmentSnapshot::of_a_page_with_scripting()
+         .prefers_reduced_motion = false,
+         .device_pixel_ratio = 1,
+         .scripting_is_enabled = true,
++        .is_printing = false,
+     };
+     return snapshot;
+ }
+diff --git a/Libraries/LibWeb/CSS/StyleComputer.cpp b/Libraries/LibWeb/CSS/StyleComputer.cpp
+index 1557433f..7e90fe4c 100644
+--- a/Libraries/LibWeb/CSS/StyleComputer.cpp
++++ b/Libraries/LibWeb/CSS/StyleComputer.cpp
+@@ -728,7 +728,7 @@ static void collect_aspect_ratio_from_dimension_values(Vector<PresentationalHint
+ Optional<StyleComputer::SampledAnimationOverlay> StyleComputer::sample_transition_step_for_installed_record(Layout::BegunRead const& read, DOM::AbstractElement abstract_element, InstalledStyle const& before_change_style) const
+ {
+     auto const installed_style = abstract_element.installed_style();
+-    if (!installed_style)
++    if (!installed_style || !m_document->starts_transitions())
+         return {};
+     auto& element = abstract_element.element();
+     auto pseudo_element = abstract_element.pseudo_element();
+diff --git a/Libraries/LibWeb/Compositor/CompositorConnection.cpp b/Libraries/LibWeb/Compositor/CompositorConnection.cpp
+index f7e09c5a..c4c3fa63 100644
+--- a/Libraries/LibWeb/Compositor/CompositorConnection.cpp
++++ b/Libraries/LibWeb/Compositor/CompositorConnection.cpp
+@@ -28,6 +28,7 @@
+ #include <LibWeb/HTML/EventLoop/EventLoop.h>
+ #include <LibWeb/HTML/HTMLCanvasElement.h>
+ #include <LibWeb/HTML/LocalNavigable.h>
++#include <LibWeb/HTML/Printing.h>
+ #include <LibWeb/Layout/LayoutRustFFI.h>
+ #include <LibWeb/MediaClient/Client.h>
+ #include <LibWeb/Page/EventHandler.h>
+@@ -475,6 +476,15 @@ Optional<Snapshot> CompositorConnection::snapshot_element(DOM::Document const& d
+     return Snapshot { *this, token };
+ }
+ 
++bool CompositorConnection::print_document(DOM::Document const& document, Layout::RustFFI::DocumentHost const& document_host, Layout::BegunRead const& read, Compositing::RustFFI::NodeSlotId viewport, Layout::RustFFI::FfiRecordingInputs const& inputs, ReadonlySpan<GC::Ref<DOM::Range>> text_fragment_ranges, Layout::RustFFI::FfiRecordingPublishCallbacks const& publish, Web::CompositorContextId context_id, HTML::PrintSettings const& settings, StringView title)
++{
++    if (!can_send_message_to_compositor())
++        return false;
++
++    auto token = m_next_rasterization_token++;
++    return did_rasterize(Layout::RustFFI::render_state_print_document(m_poster->to_ffi_with_one_reference(), token, &document, &document_host, &read, viewport, inputs, text_fragment_ranges, publish, settings.print_id, context_id.value(), settings.page_size, settings.content_rect, title.bytes()));
++}
++
+ Optional<Gfx::FloatRect> CompositorConnection::drag_image_for_testing(Web::CompositorContextId context_id, Gfx::IntPoint pixel, Optional<Gfx::Color>& pixel_color)
+ {
+     if (!can_send_message_to_compositor())
+diff --git a/Libraries/LibWeb/Compositor/CompositorConnection.h b/Libraries/LibWeb/Compositor/CompositorConnection.h
+index 6cc4337e..695ff3a4 100644
+--- a/Libraries/LibWeb/Compositor/CompositorConnection.h
++++ b/Libraries/LibWeb/Compositor/CompositorConnection.h
+@@ -96,6 +96,7 @@ public:
+     bool rasterize_last_recording(Layout::RustFFI::DocumentHost const&, Layout::BegunRead const&, NonnullRefPtr<Gfx::Bitmap> target);
+     Optional<Snapshot> snapshot_image(Layout::RustFFI::FfiImageRasterization const&, Gfx::IntSize);
+     Optional<Snapshot> snapshot_element(DOM::Document const&, Layout::RustFFI::DocumentHost const&, Layout::BegunRead const&, Compositing::RustFFI::NodeSlotId viewport, Layout::RustFFI::FfiRecordingInputs const&, ReadonlySpan<GC::Ref<DOM::Range>> text_fragment_ranges, Compositing::RustFFI::NodeSlotId element, Layout::RustFFI::FfiRecordingPublishCallbacks const&, Optional<CSSPixelSize> maximum_size, Optional<CSSPixelPoint> point_in_viewport, CSSPixelSize& size, CSSPixelPoint& point_in_raster);
++    bool print_document(DOM::Document const&, Layout::RustFFI::DocumentHost const&, Layout::BegunRead const&, Compositing::RustFFI::NodeSlotId viewport, Layout::RustFFI::FfiRecordingInputs const&, ReadonlySpan<GC::Ref<DOM::Range>> text_fragment_ranges, Layout::RustFFI::FfiRecordingPublishCallbacks const&, Web::CompositorContextId, HTML::PrintSettings const&, StringView title);
+     Optional<Gfx::FloatRect> drag_image_for_testing(Web::CompositorContextId, Gfx::IntPoint pixel, Optional<Gfx::Color>& pixel_color);
+     void invalidate_wheel_event_listener_state(Web::CompositorContextId, u64 generation);
+     void invalidate_keyboard_scroll_state(Web::CompositorContextId, u64 generation);
+diff --git a/Libraries/LibWeb/Compositor/CompositorHost.cpp b/Libraries/LibWeb/Compositor/CompositorHost.cpp
+index f5c0dab7..cda38832 100644
+--- a/Libraries/LibWeb/Compositor/CompositorHost.cpp
++++ b/Libraries/LibWeb/Compositor/CompositorHost.cpp
+@@ -237,6 +237,12 @@ Optional<Snapshot> CompositorHost::snapshot_element(DOM::Document const& documen
+     return connection->snapshot_element(document, document_host, read, viewport, inputs, text_fragment_ranges, element, publish, maximum_size, point_in_viewport, size, point_in_raster);
+ }
+ 
++bool CompositorHost::print_document(DOM::Document const& document, Layout::RustFFI::DocumentHost const& document_host, Layout::BegunRead const& read, Compositing::RustFFI::NodeSlotId viewport, Layout::RustFFI::FfiRecordingInputs const& inputs, ReadonlySpan<GC::Ref<DOM::Range>> text_fragment_ranges, Layout::RustFFI::FfiRecordingPublishCallbacks const& publish, Web::CompositorContextId context_id, HTML::PrintSettings const& settings, StringView title) const
++{
++    auto* connection = compositor_connection();
++    return connection && connection->print_document(document, document_host, read, viewport, inputs, text_fragment_ranges, publish, context_id, settings, title);
++}
++
+ Optional<Gfx::FloatRect> CompositorHost::drag_image_for_testing(Web::CompositorContextId context_id, Gfx::IntPoint pixel, Optional<Gfx::Color>& pixel_color)
+ {
+     if (auto* connection = compositor_connection())
+diff --git a/Libraries/LibWeb/Compositor/CompositorHost.h b/Libraries/LibWeb/Compositor/CompositorHost.h
+index 1c8927d0..2408ab84 100644
+--- a/Libraries/LibWeb/Compositor/CompositorHost.h
++++ b/Libraries/LibWeb/Compositor/CompositorHost.h
+@@ -164,6 +164,9 @@ public:
+     // compositor makes none.
+     Optional<Snapshot> snapshot_image(Layout::RustFFI::FfiImageRasterization const&, Gfx::IntSize) const;
+     Optional<Snapshot> snapshot_element(DOM::Document const&, Layout::RustFFI::DocumentHost const&, Layout::BegunRead const&, Compositing::RustFFI::NodeSlotId viewport, Layout::RustFFI::FfiRecordingInputs const&, ReadonlySpan<GC::Ref<DOM::Range>> text_fragment_ranges, Compositing::RustFFI::NodeSlotId element, Layout::RustFFI::FfiRecordingPublishCallbacks const&, Optional<CSSPixelSize> maximum_size, Optional<CSSPixelPoint> point_in_viewport, CSSPixelSize& size, CSSPixelPoint& point_in_raster) const;
++    // Has the compositor make a PDF document of a document laid out for paper and hand it to the Browser. Returns false
++    // if it won't.
++    bool print_document(DOM::Document const&, Layout::RustFFI::DocumentHost const&, Layout::BegunRead const&, Compositing::RustFFI::NodeSlotId viewport, Layout::RustFFI::FfiRecordingInputs const&, ReadonlySpan<GC::Ref<DOM::Range>> text_fragment_ranges, Layout::RustFFI::FfiRecordingPublishCallbacks const&, Web::CompositorContextId, HTML::PrintSettings const&, StringView title) const;
+     // The rect of the drag image shown over the outermost context that the context is nested in, in device pixels, and
+     // the color of a pixel of its snapshot.
+     Optional<Gfx::FloatRect> drag_image_for_testing(Web::CompositorContextId, Gfx::IntPoint pixel, Optional<Gfx::Color>& pixel_color);
+diff --git a/Libraries/LibWeb/DOM/Document.cpp b/Libraries/LibWeb/DOM/Document.cpp
+index 95aaaec3..44054b18 100644
+--- a/Libraries/LibWeb/DOM/Document.cpp
++++ b/Libraries/LibWeb/DOM/Document.cpp
+@@ -5238,6 +5238,32 @@ void Document::schedule_html_parser_end_check()
+     }
+ }
+ 
++void Document::set_is_printing(bool is_printing)
++{
++    if (m_is_printing == is_printing)
++        return;
++    m_is_printing = is_printing;
++    // NB: A printed document has the media type print, and prefers a light color scheme.
++    style_scope().invalidate_style_cache();
++    record_style_environment_change(StyleEnvironmentChange::ColorScheme | StyleEnvironmentChange::MediaFeatures);
++    set_needs_media_query_evaluation();
++}
++
++void Document::fire_print_event(Utf16FlyString const& event_name)
++{
++    // NB: The events go to the relevant global object of document, and to the active windows of its child navigables
++    //     that are in this process.
++    auto& window = HTML::relevant_window(*this);
++    window.dispatch_event(Event::create(event_name, HighResolutionTime::current_high_resolution_time(HTML::relevant_settings_object(window))));
++    for (auto const& child_navigable : document_tree_child_navigables()) {
++        auto* local_child_navigable = as_if<HTML::LocalNavigable>(*child_navigable);
++        if (!local_child_navigable)
++            continue;
++        if (auto child_window = local_child_navigable->active_window())
++            child_window->dispatch_event(Event::create(event_name, HighResolutionTime::current_high_resolution_time(HTML::relevant_settings_object(*child_window))));
++    }
++}
++
+ // https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#printing-steps
+ void Document::run_the_printing_steps()
+ {
+@@ -5247,19 +5273,13 @@ void Document::run_the_printing_steps()
+     if (has_flag(active_sandboxing_flag_set(), HTML::SandboxingFlagSet::SandboxedModals))
+         return;
+ 
+-    // NB: The events go to the relevant global object of document, and to the active windows of its child navigables
+-    //     that are in this process.
+-    auto fire_print_event = [&](Utf16FlyString const& event_name) {
+-        auto& window = HTML::relevant_window(*this);
+-        window.dispatch_event(Event::create(event_name, HighResolutionTime::current_high_resolution_time(HTML::relevant_settings_object(window))));
+-        for (auto const& child_navigable : document_tree_child_navigables()) {
+-            auto* local_child_navigable = as_if<HTML::LocalNavigable>(*child_navigable);
+-            if (!local_child_navigable)
+-                continue;
+-            if (auto child_window = local_child_navigable->active_window())
+-                child_window->dispatch_event(Event::create(event_name, HighResolutionTime::current_high_resolution_time(HTML::relevant_settings_object(*child_window))));
+-        }
+-    };
++    // AD-HOC: A browser that takes print requests may ask the user first, and then has the document printed, which fires
++    //         the events of steps 3 and 5 around step 4. A page that was not activated by the user asks only once.
++    if (auto& client = page().client(); client.takes_print_requests()) {
++        if (HTML::relevant_window(*this).has_transient_activation() || !exchange(m_has_requested_print_without_activation, true))
++            client.page_did_request_print();
++        return;
++    }
+ 
+     // 3. The user agent must fire an event named beforeprint at the relevant global object of document, as well as
+     //    any child navigable in it.
+diff --git a/Libraries/LibWeb/DOM/Document.h b/Libraries/LibWeb/DOM/Document.h
+index 0141827d..ea809557 100644
+--- a/Libraries/LibWeb/DOM/Document.h
++++ b/Libraries/LibWeb/DOM/Document.h
+@@ -850,6 +850,15 @@ public:
+     void set_print_when_loaded() { set_loading_flag(RustFFI::DocumentLoadingFlag::PrintWhenLoaded, true); }
+ 
+     void run_the_printing_steps();
++    // Fires beforeprint or afterprint at the document's window and those of its child navigables.
++    void fire_print_event(Utf16FlyString const& event_name);
++
++    // Whether the document is laid out for paper, with the media type print, within the task that prints it.
++    bool is_printing() const { return m_is_printing; }
++    void set_is_printing(bool);
++    // A document that is laid out for paper and back again starts no transitions between the two.
++    bool starts_transitions() const { return m_starts_transitions; }
++    void set_starts_transitions(bool starts_transitions) { m_starts_transitions = starts_transitions; }
+ 
+     void completely_finish_loading();
+     bool completely_loaded_deferred() const { return m_completely_loaded_deferred; }
+@@ -2029,6 +2038,9 @@ private:
+ 
+     bool m_is_decoded_svg { false };
+     bool m_is_pdf_viewer { false };
++    bool m_is_printing { false };
++    bool m_starts_transitions { true };
++    bool m_has_requested_print_without_activation { false };
+ 
+     bool m_needs_animated_style_update { false };
+     bool m_cursor_may_be_stale { false };
+diff --git a/Libraries/LibWeb/Forward.h b/Libraries/LibWeb/Forward.h
+index b40517dc..5e681b92 100644
+--- a/Libraries/LibWeb/Forward.h
++++ b/Libraries/LibWeb/Forward.h
+@@ -649,6 +649,7 @@ struct EnvironmentSettingsObject;
+ struct NavigationParams;
+ struct PreparedNavigation;
+ struct PaintConfig;
++struct PrintSettings;
+ struct PolicyContainer;
+ struct SourceSnapshotParams;
+ 
+diff --git a/Libraries/LibWeb/HTML/LocalNavigable.cpp b/Libraries/LibWeb/HTML/LocalNavigable.cpp
+index c5e1004a..601c359a 100644
+--- a/Libraries/LibWeb/HTML/LocalNavigable.cpp
++++ b/Libraries/LibWeb/HTML/LocalNavigable.cpp
+@@ -3127,6 +3127,19 @@ void LocalNavigable::set_viewport_size(CSSPixelSize size, InvalidateDisplayList
+     }
+ }
+ 
++void LocalNavigable::set_viewport_size_for_printing(CSSPixelSize size)
++{
++    auto document = active_document();
++    if (!document)
++        return;
++    auto previous_viewport_size = exchange(m_viewport_size, size);
++    if (previous_viewport_size != size)
++        document->invalidate_style_for_viewport_change(previous_viewport_size);
++    document->set_needs_media_query_evaluation();
++    document->set_needs_layout_update(DOM::SetNeedsLayoutReason::NavigableSetViewportSize);
++    document->set_needs_repaint(Badge<HTML::LocalNavigable> {});
++}
++
+ Optional<CSSPixelRect> LocalNavigable::viewport_intersection() const
+ {
+     if (!parent() || !is_local_root())
+diff --git a/Libraries/LibWeb/HTML/LocalNavigable.h b/Libraries/LibWeb/HTML/LocalNavigable.h
+index 373bd150..0bf372ad 100644
+--- a/Libraries/LibWeb/HTML/LocalNavigable.h
++++ b/Libraries/LibWeb/HTML/LocalNavigable.h
+@@ -263,6 +263,9 @@ public:
+     CSSPixelRect viewport_rect() const { return { m_viewport_scroll_offset, m_viewport_size }; }
+     CSSPixelSize viewport_size() const { return m_viewport_size; }
+     void set_viewport_size(CSSPixelSize, InvalidateDisplayList = InvalidateDisplayList::No);
++    // Has the active document laid out for a page of the size, or for its viewport again, without the compositor or the
++    // page hearing of it. The viewport has its own size again before the task that prints the document ends.
++    void set_viewport_size_for_printing(CSSPixelSize);
+     Gfx::IntSize viewport_size_in_device_pixels() const;
+     Gfx::IntRect present_viewport_rect() const;
+ 
+diff --git a/Libraries/LibWeb/HTML/PaintConfig.h b/Libraries/LibWeb/HTML/PaintConfig.h
+index 6ec15744..fe48e04c 100644
+--- a/Libraries/LibWeb/HTML/PaintConfig.h
++++ b/Libraries/LibWeb/HTML/PaintConfig.h
+@@ -24,6 +24,8 @@ struct PaintConfig {
+     // Records everything the document paints and not just what shows in a window around the viewport. A screenshot,
+     // which may be of more than the viewport, and a dump of the display list ask for it.
+     bool records_whole_document { false };
++    // Leaves out the backgrounds of boxes, but for those that text is cut out of. Printing without backgrounds asks for it.
++    bool omits_backgrounds { false };
+     // Notes beside the records which box and phase recorded each and the text each glyph run draws, which only a
+     // dump of the display list reads.
+     bool notes_record_origins { false };
+diff --git a/Libraries/LibWeb/HTML/Printing.cpp b/Libraries/LibWeb/HTML/Printing.cpp
+new file mode 100644
+index 00000000..51fb1be1
+--- /dev/null
++++ b/Libraries/LibWeb/HTML/Printing.cpp
+@@ -0,0 +1,112 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <AK/ScopeGuard.h>
++#include <LibGC/Function.h>
++#include <LibGC/Heap.h>
++#include <LibWeb/DOM/Document.h>
++#include <LibWeb/HTML/EventLoop/EventLoop.h>
++#include <LibWeb/HTML/EventNames.h>
++#include <LibWeb/HTML/LocalNavigable.h>
++#include <LibWeb/HTML/Printing.h>
++#include <LibWeb/HTML/Scripting/Environments.h>
++#include <LibWeb/HTML/Window.h>
++#include <LibWeb/Layout/Node.h>
++#include <LibWeb/Layout/RenderDocument.h>
++#include <LibWeb/Page/Page.h>
++#include <LibWeb/Painting/BoxViews.h>
++#include <LibWeb/Painting/PaintingRustBridge.h>
++#include <LibWeb/Painting/Scrolling.h>
++
++namespace Web::HTML {
++
++static void lay_out_for_printing(LocalNavigable& navigable, DOM::Document& document, CSSPixelSize size)
++{
++    navigable.set_viewport_size_for_printing(size);
++    Layout::ForcedReadScope read { document };
++    document.update_layout(DOM::UpdateLayoutReason::ProcessScreenshot);
++}
++
++static Optional<CSSPixels> width_of_content(DOM::Document& document)
++{
++    Layout::ForcedReadScope read { document };
++    auto const* layout_node = document.layout_node(read);
++    if (!layout_node || !document.has_committed_viewport_box())
++        return {};
++    auto overflow_rect = Painting::scrollable_overflow_rect(*layout_node);
++    if (!overflow_rect.has_value())
++        return {};
++    return overflow_rect->right();
++}
++
++static bool print_document(Page& page, LocalNavigable& navigable, DOM::Document& document, PrintSettings const& settings)
++{
++    if (!page.has_compositor_host() || !navigable.has_compositor_context())
++        return false;
++
++    // The document is laid out for paper and back again within this task, so that no frame shows it as it is printed.
++    auto& event_loop = main_thread_event_loop();
++    if (event_loop.has_rendering_update_in_flight())
++        event_loop.finish_rendering_update_in_flight();
++    event_loop.take_committed_frames_in();
++
++    auto const viewport_size = navigable.viewport_size();
++    auto const scroll_offset = navigable.viewport_scroll_offset();
++
++    document.set_starts_transitions(false);
++    page.set_prefers_light_color_scheme_for_printing(true);
++    document.set_is_printing(true);
++    ScopeGuard restore = [&] {
++        page.set_prefers_light_color_scheme_for_printing(false);
++        document.set_is_printing(false);
++        lay_out_for_printing(navigable, document, viewport_size);
++        document.set_starts_transitions(true);
++        // The other layout may have had less to scroll.
++        navigable.store_scroll_offset({ .node_id = document.unique_id(), .kind = Web::AsyncScrollNodeKind::Viewport }, scroll_offset, Painting::CompositorScrollRequest::None);
++        navigable.set_needs_repaint();
++    };
++
++    static constexpr double css_pixels_per_point = 96.0 / 72.0;
++    auto width = settings.content_rect.width() * css_pixels_per_point / settings.scale;
++    auto height = settings.content_rect.height() * css_pixels_per_point / settings.scale;
++    auto size_scaled_by = [&](double factor) {
++        return CSSPixelSize { CSSPixels::nearest_value_for(width * factor), CSSPixels::nearest_value_for(height * factor) };
++    };
++    lay_out_for_printing(navigable, document, size_scaled_by(1));
++
++    // What is wider than the paper shrinks to fit on it, up to a point.
++    auto content_width = width_of_content(document);
++    if (!content_width.has_value())
++        return false;
++    static constexpr double maximum_shrinking = 2;
++    if (auto overflow = content_width->to_double() / width; overflow > 1.01)
++        lay_out_for_printing(navigable, document, size_scaled_by(min(overflow, maximum_shrinking)));
++
++    page.prepare_canvas_contexts_for_compositing();
++
++    Layout::ForcedReadScope read { document };
++    return Painting::print_document(read, document, settings);
++}
++
++void queue_print_task(Page& page, PrintSettings const& settings)
++{
++    auto document = page.has_local_traversable() ? page.local_traversable()->active_document() : nullptr;
++    if (!document) {
++        page.client().page_did_fail_to_print(settings.print_id);
++        return;
++    }
++    queue_global_task(Task::Source::UserInteraction, relevant_settings_object(*document), GC::create_function(GC::Heap::the(), GC::captures(page, *document, settings), [](auto& page, auto& document, auto& settings) {
++        document.fire_print_event(EventNames::beforeprint);
++        auto navigable = document.navigable();
++        if (!navigable || !document.is_fully_active() || !print_document(page, *navigable, document, settings))
++            page.client().page_did_fail_to_print(settings.print_id);
++        document.fire_print_event(EventNames::afterprint);
++    }), Task::Priority::Normal, GC::create_function(GC::Heap::the(), GC::captures(page, settings), [](auto& page, auto& settings) {
++        page.client().page_did_fail_to_print(settings.print_id);
++    }));
++}
++
++}
+diff --git a/Libraries/LibWeb/HTML/Printing.h b/Libraries/LibWeb/HTML/Printing.h
+new file mode 100644
+index 00000000..b6035220
+--- /dev/null
++++ b/Libraries/LibWeb/HTML/Printing.h
+@@ -0,0 +1,33 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <AK/Types.h>
++#include <LibGfx/Rect.h>
++#include <LibGfx/Size.h>
++#include <LibWeb/Export.h>
++#include <LibWeb/Forward.h>
++
++namespace Web::HTML {
++
++// How the Browser asked for a PDF document of a page. The sizes are in points.
++struct PrintSettings {
++    // What the Browser knows the document by, which the compositor hands to it.
++    u64 print_id { 0 };
++    Gfx::FloatSize page_size;
++    // The part of a page inside its margins.
++    Gfx::FloatRect content_rect;
++    // The size of a CSS pixel relative to the 1/96 inch it has on paper.
++    double scale { 1 };
++    bool print_backgrounds { false };
++};
++
++// Queues a task that has the compositor make a PDF document of the active document of the page's traversable, laid out
++// for paper. The page's client hears if none will be made.
++WEB_API void queue_print_task(Page&, PrintSettings const&);
++
++}
+diff --git a/Libraries/LibWeb/HTML/Window.cpp b/Libraries/LibWeb/HTML/Window.cpp
+index ddffb466..41143433 100644
+--- a/Libraries/LibWeb/HTML/Window.cpp
++++ b/Libraries/LibWeb/HTML/Window.cpp
+@@ -465,6 +465,7 @@ CSS::Parser::ValueParserFFI::MediaFeatureEnvironment Window::media_feature_envir
+         .prefers_reduced_motion = page().preferred_motion() == CSS::PreferredMotion::Reduce,
+         .device_pixel_ratio = device_pixel_ratio(),
+         .scripting_is_enabled = associated_document().is_scripting_enabled(),
++        .is_printing = associated_document().is_printing(),
+     };
+ }
+ 
+diff --git a/Libraries/LibWeb/Page/Page.cpp b/Libraries/LibWeb/Page/Page.cpp
+index ada79ec8..14cef221 100644
+--- a/Libraries/LibWeb/Page/Page.cpp
++++ b/Libraries/LibWeb/Page/Page.cpp
+@@ -443,6 +443,9 @@ CSS::PreferredColorScheme Page::preferred_color_scheme() const
+     if (m_preferred_color_scheme_override_for_testing.has_value())
+         return *m_preferred_color_scheme_override_for_testing;
+ 
++    if (m_prefers_light_color_scheme_for_printing)
++        return CSS::PreferredColorScheme::Light;
++
+     // Force-dark presents a dark preference, the way Android WebView's force-dark does (Chrome itself leaves the
+     // preference alone and darkens per element): a page that can style itself dark does, the color-scheme opt-out keeps
+     // the filter away from it, and only pages with no dark support get filtered.
+diff --git a/Libraries/LibWeb/Page/Page.h b/Libraries/LibWeb/Page/Page.h
+index c0f46020..bf5b4d08 100644
+--- a/Libraries/LibWeb/Page/Page.h
++++ b/Libraries/LibWeb/Page/Page.h
+@@ -280,6 +280,7 @@ public:
+     CSSPixelRect web_exposed_available_screen_area() const;
+     CSS::PreferredColorScheme preferred_color_scheme() const;
+     void set_preferred_color_scheme_override_for_testing(Optional<CSS::PreferredColorScheme> color_scheme) { m_preferred_color_scheme_override_for_testing = color_scheme; }
++    void set_prefers_light_color_scheme_for_printing(bool prefers_light) { m_prefers_light_color_scheme_for_printing = prefers_light; }
+     CSS::PreferredContrast preferred_contrast() const;
+     CSS::PreferredMotion preferred_motion() const;
+ 
+@@ -760,6 +761,7 @@ private:
+     bool m_is_scripting_enabled { true };
+     bool m_top_level_traversable_is_closable_by_script { true };
+     bool m_is_never_rendered { false };
++    bool m_prefers_light_color_scheme_for_printing { false };
+     WebExtensions::ExtensionViewType m_extension_view_type { WebExtensions::ExtensionViewType::None };
+     Optional<u64> m_extension_tab_id;
+     Optional<u64> m_extension_window_id;
+@@ -1287,6 +1289,11 @@ public:
+ 
+     virtual void page_did_cancel_screenshot(Compositing::ScreenshotRequestId) { }
+ 
++    // Whether the browser hears of print requests of the page, and has it printed if it wants to.
++    virtual bool takes_print_requests() const { return false; }
++    virtual void page_did_request_print() { }
++    virtual void page_did_fail_to_print([[maybe_unused]] u64 print_id) { }
++
+     virtual void received_message_from_web_ui([[maybe_unused]] Utf16String const& name, [[maybe_unused]] JsonValue data) { }
+ 
+     virtual bool is_headless() const = 0;
+diff --git a/Libraries/LibWeb/Painting/PaintingRustBridge.cpp b/Libraries/LibWeb/Painting/PaintingRustBridge.cpp
+index 7425ba52..ecd804ed 100644
+--- a/Libraries/LibWeb/Painting/PaintingRustBridge.cpp
++++ b/Libraries/LibWeb/Painting/PaintingRustBridge.cpp
+@@ -33,6 +33,7 @@
+ #include <LibWeb/HTML/HTMLVideoElement.h>
+ #include <LibWeb/HTML/LocalNavigable.h>
+ #include <LibWeb/HTML/NavigableContainer.h>
++#include <LibWeb/HTML/Printing.h>
+ #include <LibWeb/Layout/LayoutRustFFI.h>
+ #include <LibWeb/Layout/Node.h>
+ #include <LibWeb/Page/EventHandler.h>
+@@ -501,6 +502,7 @@ static void fill_recording_inputs(RecordingInputsStorage& storage, Layout::Begun
+     inputs.should_paint_overlay = config.paint_overlay;
+     inputs.records_in_finest_runs = config.records_in_finest_runs;
+     inputs.records_whole_document = config.records_whole_document;
++    inputs.omits_backgrounds = config.omits_backgrounds;
+     inputs.notes_record_origins = config.notes_record_origins;
+     inputs.has_blocking_wheel_event_region_covering_viewport = has_root_blocking_wheel_event_listener;
+     inputs.wheel_event_listener_state_generation = document.page().wheel_event_listener_state_generation();
+@@ -627,6 +629,39 @@ Optional<ElementSnapshot> snapshot_element(Layout::BegunRead const& read, DOM::D
+     };
+ }
+ 
++bool print_document(Layout::BegunRead const& read, DOM::Document& document, HTML::PrintSettings const& settings)
++{
++    auto navigable = document.navigable();
++    if (!navigable || !navigable->has_compositor_context() || !document.has_committed_viewport_box())
++        return false;
++    auto* host = document_host(document);
++    document.update_highlight_states_if_needed(read);
++    DOM::RustFFI::rust_html_publish_image_map_areas_if_needed(&document, host, read);
++    // Reading the epoch brings the visual context tree up to date, which the recording freezes.
++    (void)Layout::RustFFI::render_state_visual_context_tree_structural_epoch(host, read);
++
++    // NB: The paper is the canvas, so nothing fills it, and its dark colors are not the page's to force.
++    HTML::PaintConfig paint_config { .records_whole_document = true, .omits_backgrounds = !settings.print_backgrounds };
++    RecordingInputsStorage storage;
++    fill_recording_inputs(storage, read, document, {}, PaintCommandCacheMode::ReadOnly, paint_config, {});
++    // The pages begin at the top of the document, wherever the viewport is scrolled to, and show nothing of how the user
++    // interacts with it.
++    auto& inputs = storage.inputs;
++    inputs.css_viewport_rect = CSSPixelRect { {}, navigable->viewport_size() };
++    inputs.device_viewport_rect = Gfx::IntRect { {}, navigable->viewport_size_in_device_pixels() };
++    inputs.caret = {};
++    inputs.dims_page_for_find_in_page = false;
++    inputs.paint_viewport_scrollbars = false;
++    inputs.middle_button_scroll_active = false;
++    inputs.accessibility_focus_target = Layout::Node::slot_id(nullptr);
++    for (auto* color : { &inputs.selection_background_from_palette, &inputs.selection_background_light, &inputs.selection_background_dark, &inputs.inactive_selection_background_from_palette, &inputs.inactive_selection_background_light, &inputs.inactive_selection_background_dark })
++        *color = Gfx::Color::Transparent;
++
++    RecordingPublishContext publish_context { host, read };
++    auto title = document.title().to_byte_string();
++    return document.page().compositor_host().print_document(document, *host, read, viewport_row_slot(read, document), inputs, document.text_fragment_ranges(), recording_publish_callbacks(publish_context), navigable->compositor_context().id(), settings, title);
++}
++
+ void render_vector_images(Layout::BegunRead const& read, DOM::Document& document)
+ {
+     RecordingPublishContext publish_context { document_host(document), read };
+diff --git a/Libraries/LibWeb/Painting/PaintingRustBridge.h b/Libraries/LibWeb/Painting/PaintingRustBridge.h
+index 454d537f..6656b179 100644
+--- a/Libraries/LibWeb/Painting/PaintingRustBridge.h
++++ b/Libraries/LibWeb/Painting/PaintingRustBridge.h
+@@ -70,6 +70,9 @@ WEB_API Optional<DisplayListRecording> start_rust_display_list_recording(Layout:
+ // Has the compositor keep a snapshot of the box `layout_node` of the document alone, scaled down to fit in
+ // `maximum_size`, if given. Returns the snapshot, its size after that scale, and where `point_in_viewport` lands in it.
+ WEB_API Optional<ElementSnapshot> snapshot_element(Layout::BegunRead const&, DOM::Document&, Layout::Node const&, Optional<CSSPixelSize> maximum_size = {}, Optional<CSSPixelPoint> point_in_viewport = {});
++// Has the compositor make a PDF document of the document, which is laid out for paper, and hand it to the Browser.
++// Returns false if it won't.
++bool print_document(Layout::BegunRead const&, DOM::Document&, HTML::PrintSettings const&);
+ // Commits the navigable's next frame, which keeps the display list the compositor has, to the render owner, which
+ // presents it with `presentation` beside the event loop.
+ WEB_API void commit_unrecorded_frame(Layout::BegunRead const&, DOM::Document&, Compositor::FlightPresentation presentation);
+diff --git a/Libraries/LibWeb/Rust/src/css/media_features.rs b/Libraries/LibWeb/Rust/src/css/media_features.rs
+index 597184e9..0f1daec5 100644
+--- a/Libraries/LibWeb/Rust/src/css/media_features.rs
++++ b/Libraries/LibWeb/Rust/src/css/media_features.rs
+@@ -37,6 +37,8 @@ pub struct MediaFeatureEnvironment {
+     pub device_pixel_ratio: f64,
+     /// Whether scripting is enabled for the window's associated document.
+     pub scripting_is_enabled: bool,
++    /// Whether the window's associated document is laid out to be printed, so that its media type is print.
++    pub is_printing: bool,
+ }
+ 
+ #[allow(dead_code, reason = "C++ passes it")]
+diff --git a/Libraries/LibWeb/Rust/src/css/parser/query_parser.rs b/Libraries/LibWeb/Rust/src/css/parser/query_parser.rs
+index cd90a63c..c02b67f9 100644
+--- a/Libraries/LibWeb/Rust/src/css/parser/query_parser.rs
++++ b/Libraries/LibWeb/Rust/src/css/parser/query_parser.rs
+@@ -3063,11 +3063,15 @@ fn evaluate_container_expression_in(
+ }
+ 
+ fn evaluate_media_query(query: &MediaQuery, environment: MediaEnvironment<'_>) -> MatchResult {
++    let is_printing = environment.features.is_some_and(|features| features.is_printing);
++    let result_for_type_in_use = |is_in_use| if is_in_use { MatchResult::True } else { MatchResult::False };
+     let mut result = match query.media_type.as_ref().map(CssString::units) {
+         None => MatchResult::True,
+         Some(media_type) if equals_ascii_case_insensitive(media_type, b"all") => MatchResult::True,
+-        Some(media_type) if equals_ascii_case_insensitive(media_type, b"screen") => MatchResult::True,
+-        Some(media_type) if equals_ascii_case_insensitive(media_type, b"print") => MatchResult::False,
++        Some(media_type) if equals_ascii_case_insensitive(media_type, b"screen") => {
++            result_for_type_in_use(!is_printing)
++        }
++        Some(media_type) if equals_ascii_case_insensitive(media_type, b"print") => result_for_type_in_use(is_printing),
+         Some(_) => MatchResult::False,
+     };
+     if result != MatchResult::False
+diff --git a/Libraries/LibWeb/Rust/src/painting/ffi/main_thread_entries.rs b/Libraries/LibWeb/Rust/src/painting/ffi/main_thread_entries.rs
+index e6ea666f..428ec775 100644
+--- a/Libraries/LibWeb/Rust/src/painting/ffi/main_thread_entries.rs
++++ b/Libraries/LibWeb/Rust/src/painting/ffi/main_thread_entries.rs
+@@ -1036,6 +1036,110 @@ pub unsafe extern "C" fn render_state_snapshot_element(
+     outcome
+ }
+ 
++/// Has the compositor make a PDF document of `host`'s document, which is laid out for it, and hand it to the Browser
++/// under `print_id`. `inputs` are those of a recording of the whole document. Its pages are of `page_size`, and each
++/// shows as much of the document as fills `content_rect` with the width of the viewport, both in points.
++///
++/// # Safety
++///
++/// As for `render_state_snapshot_element`.
++#[unsafe(no_mangle)]
++#[allow(clippy::too_many_arguments)]
++pub unsafe extern "C" fn render_state_print_document(
++    poster: libipc_rust::cpp_connection::FfiThreadSafeMessagePoster,
++    token: u64,
++    document: &crate::dom::node::NodeCell,
++    host: &crate::render_state::DocumentHost,
++    read: &crate::render_state::BegunRead,
++    viewport: NodeSlotId,
++    inputs: crate::painting::host::FfiRecordingInputs,
++    text_fragment_ranges: ak::Span<'_, crate::dom::range::RangeRef>,
++    publish: crate::painting::host::FfiRecordingPublishCallbacks,
++    print_id: u64,
++    context_id: u64,
++    page_size: libgfx_rust::FloatSize,
++    content_rect: libgfx_rust::FloatRect,
++    title: ak::Span<'_, u8>,
++) -> crate::painting::rasterize::RasterizationOutcome {
++    use crate::painting::rasterize::{PrintSetup, RasterTarget, RasterizationOutcome};
++
++    // SAFETY: Guaranteed by the caller.
++    let poster = unsafe { crate::paint_stage::CompositorPoster::adopt(poster) };
++    // SAFETY: Guaranteed by the caller.
++    let mut main_thread = unsafe { main_thread(host) };
++    let document_facts = crate::dom::highlight_states::document_recording_facts(
++        &mut main_thread,
++        document,
++        host,
++        read,
++        text_fragment_ranges.as_slice(),
++    );
++    let mut recorder = crate::painting::record::recorder_state::RecorderState::default();
++    let frame_inputs = frame_inputs(viewport, &inputs, &recorder);
++    // SAFETY: The host lends the input arrays and buffers for this call, and the inputs copy what they read of them.
++    let inputs = unsafe { inputs.recording_inputs(document_facts) };
++    let Some(frozen) = read_arena(
++        host,
++        read,
++        frame_inputs,
++        crate::painting::recording_slot::freeze_recording_frame,
++    ) else {
++        return RasterizationOutcome::NotRasterized;
++    };
++    let device_pixels_per_css_pixel = frozen.tree_inputs.device_pixels_per_css_pixel;
++    let inputs = inputs.for_frame(frozen.tree_inputs, frozen.root_background_source);
++    let page_width = inputs.css_viewport_rect.width.to_double();
++    let page_height = page_width * f64::from(content_rect.height) / f64::from(content_rect.width);
++    if !(page_width >= 1.0 && page_height >= 1.0 && page_height.is_finite()) {
++        return RasterizationOutcome::NotRasterized;
++    }
++    let (tree, pages) = {
++        let absolute_rects = core::cell::RefCell::default();
++        let source = crate::painting::paint_read::PaintSource::new(&frozen.frame, &absolute_rects);
++        let Some(tree) = source.frame().paint_state().visual_context_tree.clone() else {
++            return RasterizationOutcome::NotRasterized;
++        };
++        let pages = crate::painting::print::pages_of_document(&source, viewport, page_height)
++            .into_iter()
++            .map(|page| {
++                // Whole device pixels, as what is drawn is aligned to those.
++                let top = (page.top * device_pixels_per_css_pixel).floor();
++                let bottom = (page.bottom * device_pixels_per_css_pixel).floor();
++                libgfx_rust::FloatRect::new(
++                    0.0,
++                    top as f32,
++                    (page_width * device_pixels_per_css_pixel) as f32,
++                    (bottom - top).max(1.0) as f32,
++                )
++            })
++            .collect();
++        (tree, pages)
++    };
++    let frame = frozen.frame;
++    let (pending, recorder) = crate::paint_stage::paint_thread().run(move || {
++        let (pending, _) = crate::painting::recording_slot::record_frame(frame, &mut recorder, viewport, false, inputs);
++        (pending, recorder)
++    });
++    let output = crate::painting::record::publish::publish_to_host(pending, &recorder, &main_thread, &publish);
++    crate::painting::rasterize::rasterize(
++        &poster,
++        token,
++        &output.display_list(),
++        tree,
++        Vec::new(),
++        output.root_group_color,
++        &output.resources,
++        RasterTarget::Print(PrintSetup {
++            print_id,
++            context_id: crate::painting::display_list::commands::CompositorContextId(context_id),
++            page_size,
++            content_rect,
++            pages,
++            title: title.as_slice().to_vec(),
++        }),
++    )
++}
++
+ /// Commits the frame of `host`'s document as the rendering update leaves it to the render owner, with `recorder`, which
+ /// samples it beside the event loop at `timestamp`, the time of the document's timeline the update sampled its
+ /// animations at, and hands it to the Paint thread, which presents it as `seal` sealed it. The frame flies until the
+diff --git a/Libraries/LibWeb/Rust/src/painting/host/paint.rs b/Libraries/LibWeb/Rust/src/painting/host/paint.rs
+index d8667d60..4ca71b92 100644
+--- a/Libraries/LibWeb/Rust/src/painting/host/paint.rs
++++ b/Libraries/LibWeb/Rust/src/painting/host/paint.rs
+@@ -23,6 +23,7 @@ pub struct FfiRecordingInputs {
+     pub should_paint_overlay: bool,
+     pub records_in_finest_runs: bool,
+     pub records_whole_document: bool,
++    pub omits_backgrounds: bool,
+     pub notes_record_origins: bool,
+     pub has_blocking_wheel_event_region_covering_viewport: bool,
+     pub has_navigable_container_with_composited_context: bool,
+@@ -175,6 +176,7 @@ impl FfiRecordingInputs {
+             should_paint_overlay: self.should_paint_overlay,
+             records_in_finest_runs: self.records_in_finest_runs,
+             records_whole_document: self.records_whole_document,
++            omits_backgrounds: self.omits_backgrounds,
+             isolated_subtree: None,
+             notes_record_origins: self.notes_record_origins,
+             canvas_fill_rect: self.canvas_fill_rect.has_value.then_some(self.canvas_fill_rect.value),
+diff --git a/Libraries/LibWeb/Rust/src/painting/mod.rs b/Libraries/LibWeb/Rust/src/painting/mod.rs
+index e803c0e3..d75a7f17 100644
+--- a/Libraries/LibWeb/Rust/src/painting/mod.rs
++++ b/Libraries/LibWeb/Rust/src/painting/mod.rs
+@@ -37,6 +37,7 @@ pub mod paintable_data;
+ pub mod paintable_geometry;
+ pub(crate) mod paintable_rows;
+ pub(crate) mod presentation;
++pub(crate) mod print;
+ pub(crate) mod published_frame;
+ pub(crate) mod rasterize;
+ pub mod record;
+diff --git a/Libraries/LibWeb/Rust/src/painting/print.rs b/Libraries/LibWeb/Rust/src/painting/print.rs
+new file mode 100644
+index 00000000..7dc3bb34
+--- /dev/null
++++ b/Libraries/LibWeb/Rust/src/painting/print.rs
+@@ -0,0 +1,232 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++//! Cutting a document that is laid out at the width of a page into pages. The layout knows nothing of the pages, so the
++//! cuts go where they do the least harm: between lines and around images and other boxes that ask to stay whole.
++
++use crate::css::css_enums::{break_between, break_inside};
++use crate::css::css_pixels::CssPixelRect;
++use crate::layout::node_data::NodeSlotId;
++use crate::painting::paint_read::{GeometryRead, PaintRead, PaintSource};
++use crate::painting::{paintable_geometry, style_queries};
++use libgfx_rust::Color;
++
++/// The most pages the compositor prints.
++const MAXIMUM_PAGE_COUNT: usize = 5000;
++
++/// The part of a document that a page shows, from its top to its bottom, in CSS pixels.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub(crate) struct PageSpan {
++    pub top: f64,
++    pub bottom: f64,
++}
++
++/// What the cuts between the pages of a document heed.
++#[derive(Default)]
++struct Content {
++    /// The spans of what is not cut where it fits on a page.
++    unbreakable: Vec<PageSpan>,
++    /// Where a new page begins at any rate.
++    forced_breaks: Vec<f64>,
++    bottom: f64,
++}
++
++/// The pages of the document of `viewport`, each at most `page_height` high.
++pub(crate) fn pages_of_document(source: &PaintSource<'_>, viewport: NodeSlotId, page_height: f64) -> Vec<PageSpan> {
++    pages_of_content(content_of_document(source, viewport), page_height)
++}
++
++fn content_of_document(source: &PaintSource<'_>, viewport: NodeSlotId) -> Content {
++    let mut content = Content {
++        bottom: paintable_geometry::scrollable_overflow_rect(source, viewport)
++            .map_or(0.0, |rect| rect.bottom().to_double()),
++        ..Content::default()
++    };
++    let mut nodes: Vec<NodeSlotId> = source.children(viewport).collect();
++    while let Some(node) = nodes.pop() {
++        nodes.extend(source.children(node));
++        if !source.paintable_row_is_populated(node) {
++            continue;
++        }
++        let span_of = |rect: CssPixelRect| PageSpan {
++            top: rect.top().to_double(),
++            bottom: rect.bottom().to_double(),
++        };
++        let (breaks_before, breaks_after, stays_whole) =
++            source.node_style_if_live(node).map_or((false, false, false), |style| {
++                (
++                    is_forced_break(style.break_before()),
++                    is_forced_break(style.break_after()),
++                    matches!(style.break_inside(), break_inside::AVOID | break_inside::AVOID_PAGE),
++                )
++            });
++        let stays_whole = stays_whole || style_queries::is_replaced_box(source, node);
++        if breaks_before || breaks_after || stays_whole {
++            let span = span_of(paintable_geometry::absolute_border_box_rect(source, node));
++            if breaks_before {
++                content.forced_breaks.push(span.top);
++            }
++            if breaks_after {
++                content.forced_breaks.push(span.bottom);
++            }
++            if stays_whole {
++                content.unbreakable.push(span);
++            }
++        }
++        let side = source.committed_side_data(node);
++        let lines = side.lines();
++        if lines.is_empty() {
++            continue;
++        }
++        let positions = paintable_geometry::LineRootPositions::new(source, node);
++        for (index, line) in lines.iter().enumerate() {
++            let rect = CssPixelRect::from(line.rect).translated_by(positions.of_line(lines, index));
++            content.unbreakable.push(span_of(rect));
++        }
++    }
++    content
++}
++
++/// https://drafts.csswg.org/css-break-4/#forced-break
++// FIXME: Leave a page blank where the next one has to be a left or a right one.
++fn is_forced_break(value: u8) -> bool {
++    matches!(
++        value,
++        break_between::PAGE
++            | break_between::LEFT
++            | break_between::RIGHT
++            | break_between::RECTO
++            | break_between::VERSO
++    )
++}
++
++fn pages_of_content(content: Content, page_height: f64) -> Vec<PageSpan> {
++    let Content {
++        mut unbreakable,
++        mut forced_breaks,
++        bottom,
++    } = content;
++    // What doesn't fit on a page is cut wherever it is.
++    unbreakable.retain(|span| span.bottom > span.top && span.bottom - span.top <= page_height);
++    unbreakable.sort_by(|a, b| a.top.total_cmp(&b.top));
++    forced_breaks.sort_by(f64::total_cmp);
++    // A page shows at least this much, so that boxes that overlap one another can't leave pages all but empty.
++    let least_height = page_height / 32.0;
++
++    let mut pages = Vec::new();
++    let mut top = 0.0;
++    loop {
++        let page_bottom = top + page_height;
++        let next_forced_break = forced_breaks[forced_breaks.partition_point(|&position| position < top + 1.0)..]
++            .first()
++            .copied()
++            .filter(|&position| position <= page_bottom && position < bottom - 0.5);
++        let mut cut = next_forced_break.unwrap_or(page_bottom);
++        if next_forced_break.is_none() && page_bottom < bottom {
++            let on_page = unbreakable.partition_point(|span| span.top <= top)
++                ..unbreakable.partition_point(|span| span.top < page_bottom);
++            // From the lowest on up, as a cut that moves up can meet only what begins above it.
++            for span in unbreakable[on_page].iter().rev() {
++                if span.top < cut && span.bottom > cut {
++                    cut = span.top;
++                }
++            }
++            if cut < top + least_height {
++                cut = page_bottom;
++            }
++        }
++        pages.push(PageSpan { top, bottom: cut });
++        top = cut;
++        if top >= bottom - 0.5 || pages.len() == MAXIMUM_PAGE_COUNT {
++            return pages;
++        }
++    }
++}
++
++/// `color`, darkened as far as it takes to read text of it on white paper.
++pub(crate) fn color_legible_on_paper(color: Color) -> Color {
++    const LEAST_CONTRAST: f64 = 3.0;
++    let white = Color::from_rgb(255, 255, 255);
++    let darkened_to = |tenths: u16| {
++        let component = |value: u8| (u16::from(value) * tenths / 10) as u8;
++        Color::from_rgba(
++            component(color.red()),
++            component(color.green()),
++            component(color.blue()),
++            color.alpha(),
++        )
++    };
++    (0..=10)
++        .rev()
++        .map(darkened_to)
++        .find(|darkened| darkened.contrast_ratio(white) >= LEAST_CONTRAST)
++        .unwrap_or(color)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn span(top: f64, bottom: f64) -> PageSpan {
++        PageSpan { top, bottom }
++    }
++
++    fn tops(content: Content) -> Vec<f64> {
++        pages_of_content(content, 100.0).iter().map(|page| page.top).collect()
++    }
++
++    #[test]
++    fn only_light_text_is_darkened() {
++        let dark = Color::from_rgb(40, 40, 120);
++        assert_eq!(color_legible_on_paper(dark), dark);
++        let white = Color::from_rgb(255, 255, 255);
++        assert!(color_legible_on_paper(white).contrast_ratio(white) >= 3.0);
++    }
++
++    #[test]
++    fn an_empty_document_has_one_page() {
++        assert_eq!(tops(Content::default()), [0.0]);
++    }
++
++    #[test]
++    fn a_document_as_high_as_its_pages_has_no_blank_page() {
++        let content = Content {
++            bottom: 200.0,
++            ..Content::default()
++        };
++        assert_eq!(tops(content), [0.0, 100.0]);
++    }
++
++    #[test]
++    fn a_cut_moves_above_the_lines_it_would_cross() {
++        let content = Content {
++            unbreakable: vec![span(90.0, 110.0), span(70.0, 95.0), span(10.0, 20.0)],
++            bottom: 150.0,
++            ..Content::default()
++        };
++        assert_eq!(tops(content), [0.0, 70.0]);
++    }
++
++    #[test]
++    fn what_is_higher_than_a_page_is_cut() {
++        let content = Content {
++            unbreakable: vec![span(50.0, 180.0)],
++            bottom: 180.0,
++            ..Content::default()
++        };
++        assert_eq!(tops(content), [0.0, 100.0]);
++    }
++
++    #[test]
++    fn a_forced_break_begins_a_page() {
++        let content = Content {
++            forced_breaks: vec![30.0, 0.0, 60.0],
++            bottom: 120.0,
++            ..Content::default()
++        };
++        assert_eq!(tops(content), [0.0, 30.0, 60.0]);
++    }
++}
+diff --git a/Libraries/LibWeb/Rust/src/painting/rasterize.rs b/Libraries/LibWeb/Rust/src/painting/rasterize.rs
+index 3d138198..46d08538 100644
+--- a/Libraries/LibWeb/Rust/src/painting/rasterize.rs
++++ b/Libraries/LibWeb/Rust/src/painting/rasterize.rs
+@@ -13,7 +13,7 @@ use crate::paint_stage::CompositorPoster;
+ use crate::painting::display_list::builder::RecordedDisplayList;
+ use crate::painting::display_list::chunks::{Chunk, chunks_of};
+ use crate::painting::display_list::commands::{
+-    CanvasId, ContextRef, DisplayListCommandRun, DisplayListResourceId, ImageFrameResourceId, SpatialNodeIndex,
++    CanvasId, CompositorContextId, ContextRef, DisplayListCommandRun, DisplayListResourceId, ImageFrameResourceId, SpatialNodeIndex,
+     VISUAL_VIEWPORT_NODE_INDEX,
+ };
+ use crate::painting::display_list::ids::allocate_display_list_id;
+@@ -27,11 +27,11 @@ use crate::render_state::DocumentHost;
+ use libcompositing_rust::display_list::raster_inside_context::{MAXIMUM_SNAPSHOT_LENGTH, RasterInsideContext};
+ use libcompositing_rust::ipc_types::Compositing_DisplayListProperties;
+ use libcompositing_rust::ipc_types::compositor_web_content_server::messages::{
+-    CreateSnapshot, RasterizeDisplayList, RasterizeDisplayListWithoutReply,
++    CreateSnapshot, PrintDisplayList, RasterizeDisplayList, RasterizeDisplayListWithoutReply,
+ };
+ use libgfx_rust::font::FontHandle;
+ use libgfx_rust::image_frame::ImageFrameHandle;
+-use libgfx_rust::{FloatPoint, FloatRect, IntSize, ScalingMode, enclosing_int_rect};
++use libgfx_rust::{FloatPoint, FloatRect, FloatSize, IntSize, ScalingMode, enclosing_int_rect};
+ use libipc_rust::cpp_connection::{CppConnection, FfiConnection, FfiThreadSafeMessagePoster};
+ use std::ffi::c_void;
+ use std::sync::Arc;
+@@ -164,6 +164,19 @@ pub(crate) enum RasterTarget<'a> {
+     /// A snapshot of the size that the compositor keeps under the token, of only what the list draws inside the
+     /// context, if one is given.
+     Snapshot(IntSize, Option<RasterInsideContext>),
++    /// A PDF document that the compositor hands to the Browser.
++    Print(PrintSetup),
++}
++
++/// The PDF document to make of a display list. The page size and the content rect are in points.
++pub(crate) struct PrintSetup {
++    pub print_id: u64,
++    pub context_id: CompositorContextId,
++    pub page_size: FloatSize,
++    pub content_rect: FloatRect,
++    /// The part of the display list that each page shows.
++    pub pages: Vec<FloatRect>,
++    pub title: Vec<u8>,
+ }
+ 
+ /// Stages what the display list draws under `token` and has the compositor rasterize it into `target`, against `tree`,
+@@ -216,7 +229,7 @@ pub(crate) fn rasterize(
+     // The compositor holds what is staged until the message below uses it up, so nothing returns in between.
+     let target_bitmap = match target {
+         RasterTarget::Bitmap(_, target_bitmap) | RasterTarget::BitmapForCompositor(target_bitmap) => target_bitmap,
+-        RasterTarget::Snapshot(..) => core::ptr::null(),
++        RasterTarget::Snapshot(..) | RasterTarget::Print(_) => core::ptr::null(),
+     };
+     // SAFETY: The caller keeps a target bitmap live for the call.
+     if !unsafe { poster.stage_rasterization(token, &fonts, &image_frames, target_bitmap) } {
+@@ -254,6 +267,17 @@ pub(crate) fn rasterize(
+             scroll_offsets,
+             inside_context,
+         })),
++        RasterTarget::Print(setup) => posted(poster.post(PrintDisplayList {
++            token,
++            print_id: setup.print_id,
++            context_id: setup.context_id,
++            page_size: setup.page_size,
++            content_rect: setup.content_rect,
++            pages: setup.pages,
++            title: libipc_rust::wire::ByteString(setup.title),
++            display_list,
++            visual_context_tree: tree,
++        })),
+     }
+ }
+ 
+diff --git a/Libraries/LibWeb/Rust/src/painting/record/inputs.rs b/Libraries/LibWeb/Rust/src/painting/record/inputs.rs
+index 74d6391f..ed7418f7 100644
+--- a/Libraries/LibWeb/Rust/src/painting/record/inputs.rs
++++ b/Libraries/LibWeb/Rust/src/painting/record/inputs.rs
+@@ -72,6 +72,8 @@ pub(crate) struct RecordingInputs {
+     /// Records everything the document paints, wherever it is, and not just what shows in a window around the
+     /// viewport: what a screenshot of more than the viewport and a dump of the display list read.
+     pub records_whole_document: bool,
++    /// Leaves out the backgrounds of boxes, but for those that text is cut out of, to print without them.
++    pub omits_backgrounds: bool,
+     /// The box that a recording records alone, with what it contains.
+     pub isolated_subtree: Option<NodeSlotId>,
+     /// Notes beside the records which box and phase recorded each and the text each glyph run draws, for the display
+diff --git a/Libraries/LibWeb/Rust/src/painting/record/paint/background.rs b/Libraries/LibWeb/Rust/src/painting/record/paint/background.rs
+index 6ff4a550..f222328d 100644
+--- a/Libraries/LibWeb/Rust/src/painting/record/paint/background.rs
++++ b/Libraries/LibWeb/Rust/src/painting/record/paint/background.rs
+@@ -209,6 +209,9 @@ pub(crate) fn paint_resolved_background<O: Observer>(
+     inputs: &BackgroundPaintInputs<'_>,
+ ) {
+     // https://www.w3.org/TR/css-backgrounds-3/#backgrounds
++    if recorder.inputs.omits_backgrounds && !inputs.resolved.clips_any_part_to_text() {
++        return;
++    }
+     let converter = recorder.converter;
+     let resolved = &inputs.resolved;
+     let color = resolved.color;
+diff --git a/Libraries/LibWeb/Rust/src/painting/record/paint/text.rs b/Libraries/LibWeb/Rust/src/painting/record/paint/text.rs
+index 0f7c4431..820d7249 100644
+--- a/Libraries/LibWeb/Rust/src/painting/record/paint/text.rs
++++ b/Libraries/LibWeb/Rust/src/painting/record/paint/text.rs
+@@ -1330,11 +1330,17 @@ fn paint_text_fragment<O: Observer>(
+             .filter(|placed| placed.glyph.should_paint())
+             .map(DisplayListGlyph::from),
+     };
++    // Text that is light on a dark background, which is left out, would hardly show on paper.
++    let text_color = if recorder.inputs.omits_backgrounds {
++        crate::painting::print::color_legible_on_paper(Color(span.text_color))
++    } else {
++        Color(span.text_color)
++    };
+ 
+     let paint_glyphs = |recorder: &mut crate::painting::display_list::recorder::DisplayListRecorder| {
+         for operation in paint_order {
+             let (color, width) = match operation {
+-                crate::css::css_enums::paint_order::FILL => (Color(span.text_color), 0.0),
++                crate::css::css_enums::paint_order::FILL => (text_color, 0.0),
+                 crate::css::css_enums::paint_order::STROKE if stroke_width > 0.0 => (stroke_color, stroke_width),
+                 _ => continue,
+             };
+diff --git a/Libraries/LibWebView/Application.cpp b/Libraries/LibWebView/Application.cpp
+index 3aba958a..0f21af47 100644
+--- a/Libraries/LibWebView/Application.cpp
++++ b/Libraries/LibWebView/Application.cpp
+@@ -2649,6 +2649,55 @@ void Application::fail_screenshots_of_closed_web_content_clients()
+         did_take_screenshot(request_id, {});
+ }
+ 
++Optional<u64> Application::begin_print(WebContentPage& page, Function<void(ErrorOr<Core::AnonymousBuffer>)>& callback)
++{
++    auto& web_content_client = page.client();
++    auto web_content_connection_id = web_content_client.compositor_connection_id({});
++    if (!web_content_client.is_open() || !web_content_connection_id.has_value() || !can_send_compositor_process_ipc(m_compositor_client))
++        return {};
++    auto print_id = m_next_print_id++;
++    m_pending_prints.set(print_id, { &web_content_client, *web_content_connection_id, move(callback) });
++    return print_id;
++}
++
++void Application::did_print(i32 web_content_connection_id, u64 print_id, Optional<Core::AnonymousBuffer> document)
++{
++    // The process that has a page printed names the print, so it may name one that another process was asked for.
++    auto pending = m_pending_prints.get(print_id);
++    if (!pending.has_value() || pending->web_content_connection_id != web_content_connection_id)
++        return;
++    auto callback = move(m_pending_prints.take(print_id)->callback);
++    if (!document.has_value() || !document->is_valid() || !document->bytes().starts_with("%PDF-"sv.bytes())) {
++        callback(Error::from_string_literal("The Compositor could not make a PDF document"));
++        return;
++    }
++    callback(document.release_value());
++}
++
++void Application::web_content_did_fail_to_print(WebContentClient& web_content_client, u64 print_id)
++{
++    // A process can only fail the prints it was asked for.
++    auto pending = m_pending_prints.get(print_id);
++    if (!pending.has_value() || pending->client != &web_content_client)
++        return;
++    auto callback = move(m_pending_prints.take(print_id)->callback);
++    callback(Error::from_string_literal("The page could not be printed"));
++}
++
++void Application::fail_prints_of(Badge<WebContentClient>, WebContentClient& web_content_client)
++{
++    fail_pending_prints(&web_content_client);
++}
++
++void Application::fail_pending_prints(WebContentClient const* web_content_client)
++{
++    auto failed_prints = m_pending_prints.take_all_matching([&](auto const&, auto const& print) {
++        return !web_content_client || print.client == web_content_client;
++    });
++    for (auto& print : failed_prints)
++        print.value.callback(Error::from_string_literal("The process that was printing the page is gone"));
++}
++
+ void Application::take_frame_snapshot(Web::CompositorContextId context_id, Function<void(Optional<Gfx::ShareableBitmap>)> callback)
+ {
+     if (!m_compositor_presentation_client) {
+@@ -3345,6 +3394,9 @@ ErrorOr<void> Application::launch_compositor_process()
+     m_compositor_client->on_screenshot_taken = [this](Compositing::ScreenshotRequestId request_id, Optional<Gfx::ShareableBitmap> screenshot) {
+         did_take_screenshot(request_id, move(screenshot));
+     };
++    m_compositor_client->on_printed = [this](i32 web_content_connection_id, u64 print_id, Optional<Core::AnonymousBuffer> document) {
++        did_print(web_content_connection_id, print_id, move(document));
++    };
+ 
+     update_compositor_high_dynamic_range_surfaces();
+ 
+@@ -3425,6 +3477,7 @@ void Application::handle_compositor_process_death()
+         m_compositor_presentation_client->fail_pending_frame_snapshots();
+     }
+     m_compositor_presentation_client = nullptr;
++    fail_pending_prints(nullptr);
+ 
+     // Nothing will forward or hand back the input events the dead compositor still held.
+     WebContentClient::for_each_client([](WebContentClient& client) {
+diff --git a/Libraries/LibWebView/Application.h b/Libraries/LibWebView/Application.h
+index 2a2d6fde..addcdfe8 100644
+--- a/Libraries/LibWebView/Application.h
++++ b/Libraries/LibWebView/Application.h
+@@ -458,6 +458,12 @@ public:
+     Compositing::ScreenshotRequestId request_screenshot(WebContentPage&, Function<void(Optional<Gfx::ShareableBitmap>)>);
+     void cancel_screenshot(Compositing::ScreenshotRequestId);
+     void web_content_did_cancel_screenshot(WebContentClient&, Compositing::ScreenshotRequestId);
++    // Returns the ID to send the page a print request with, and takes the callback, which is called with the PDF document
++    // that the Compositor hands over, or an error once there won't be one. Returns none, and leaves the callback, if the
++    // page can't be printed.
++    Optional<u64> begin_print(WebContentPage&, Function<void(ErrorOr<Core::AnonymousBuffer>)>& callback);
++    void web_content_did_fail_to_print(WebContentClient&, u64 print_id);
++    void fail_prints_of(Badge<WebContentClient>, WebContentClient&);
+     bool handle_and_dispatch_key_event_in_compositor(WebContentClient&, Web::CompositorContextId, u64 dispatch_id, Web::KeyEvent const&, bool allow_keyboard_scroll);
+     bool handle_and_dispatch_pinch_event_in_compositor(Web::CompositorContextId, Web::PinchEvent const&);
+     bool handle_and_dispatch_mouse_event_in_compositor(Web::CompositorContextId, Web::MouseEvent const&);
+@@ -923,6 +929,17 @@ private:
+     HashMap<Compositing::ScreenshotRequestId, PendingScreenshot> m_pending_screenshots;
+     u64 m_next_screenshot_request_id { 1 };
+ 
++    struct PendingPrint {
++        WebContentClient const* client { nullptr };
++        i32 web_content_connection_id { 0 };
++        Function<void(ErrorOr<Core::AnonymousBuffer>)> callback;
++    };
++    void did_print(i32 web_content_connection_id, u64 print_id, Optional<Core::AnonymousBuffer>);
++    // Fails the prints of the client, or all of them.
++    void fail_pending_prints(WebContentClient const*);
++    HashMap<u64, PendingPrint> m_pending_prints;
++    u64 m_next_print_id { 1 };
++
+     struct WebDriverScreenshotCommand {
+         String name;
+         Compositing::ScreenshotRequestId request_id;
+diff --git a/Libraries/LibWebView/CompositorClient.cpp b/Libraries/LibWebView/CompositorClient.cpp
+index 9ceebf07..7ed4ba32 100644
+--- a/Libraries/LibWebView/CompositorClient.cpp
++++ b/Libraries/LibWebView/CompositorClient.cpp
+@@ -36,4 +36,10 @@ void CompositorClient::did_take_screenshot(Compositing::ScreenshotRequestId requ
+         on_screenshot_taken(request_id, move(screenshot));
+ }
+ 
++void CompositorClient::did_print(i32 web_content_connection_id, u64 print_id, Optional<Core::AnonymousBuffer> document)
++{
++    if (on_printed)
++        on_printed(web_content_connection_id, print_id, move(document));
++}
++
+ }
+diff --git a/Libraries/LibWebView/CompositorClient.h b/Libraries/LibWebView/CompositorClient.h
+index a3b79ab4..e8f9e328 100644
+--- a/Libraries/LibWebView/CompositorClient.h
++++ b/Libraries/LibWebView/CompositorClient.h
+@@ -9,6 +9,7 @@
+ #include <AK/Function.h>
+ #include <Compositor/CompositorControlClientEndpoint.h>
+ #include <Compositor/CompositorControlServerEndpoint.h>
++#include <LibCore/AnonymousBuffer.h>
+ #include <LibGfx/DrmRenderNode.h>
+ #include <LibGfx/GpuDeviceIdentity.h>
+ #include <LibGfx/ShareableBitmap.h>
+@@ -28,12 +29,14 @@ public:
+     Function<void()> on_death;
+     Function<void(Optional<Gfx::GpuDeviceIdentity>, Optional<Gfx::DrmRenderNode>)> on_gpu_device_reported;
+     Function<void(Compositing::ScreenshotRequestId, Optional<Gfx::ShareableBitmap>)> on_screenshot_taken;
++    Function<void(i32 web_content_connection_id, u64 print_id, Optional<Core::AnonymousBuffer>)> on_printed;
+ 
+ private:
+     virtual void die() override;
+ 
+     virtual void gpu_device_reported(Optional<Gfx::GpuDeviceIdentity>, Optional<Gfx::DrmRenderNode>) override;
+     virtual void did_take_screenshot(Compositing::ScreenshotRequestId, Optional<Gfx::ShareableBitmap>) override;
++    virtual void did_print(i32 web_content_connection_id, u64 print_id, Optional<Core::AnonymousBuffer>) override;
+ };
+ 
+ }
+diff --git a/Libraries/LibWebView/PrintOptions.h b/Libraries/LibWebView/PrintOptions.h
+new file mode 100644
+index 00000000..abf5cb74
+--- /dev/null
++++ b/Libraries/LibWebView/PrintOptions.h
+@@ -0,0 +1,28 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <LibGfx/Size.h>
++
++namespace WebView {
++
++// How to lay out a page on paper. Lengths are in points, 1/72 inch each.
++struct PrintOptions {
++    // The size of the paper in portrait orientation. This is A4.
++    Gfx::FloatSize paper_size { 595.28f, 841.89f };
++    // Whether the paper is turned on its side. The margins are those of the page as it is read.
++    bool landscape { false };
++    float margin_top { 28.35f };
++    float margin_right { 28.35f };
++    float margin_bottom { 28.35f };
++    float margin_left { 28.35f };
++    // From 0.1 to 5. What is wider than the paper even so is made to fit, down to half its size.
++    float scale { 1 };
++    bool print_backgrounds { false };
++};
++
++}
+diff --git a/Libraries/LibWebView/ViewImplementation.cpp b/Libraries/LibWebView/ViewImplementation.cpp
+index a05fb13f..63c5748b 100644
+--- a/Libraries/LibWebView/ViewImplementation.cpp
++++ b/Libraries/LibWebView/ViewImplementation.cpp
+@@ -6298,6 +6298,57 @@ NonnullRefPtr<Core::Promise<LexicalPath>> ViewImplementation::take_dom_node_scre
+     return promise;
+ }
+ 
++void ViewImplementation::print_to_pdf(PrintOptions const& options, Function<void(ErrorOr<Core::AnonymousBuffer>)> callback)
++{
++    auto fail = [&](StringView reason) {
++        Core::deferred_invoke([callback = move(callback), reason] {
++            callback(Error::from_string_view(reason));
++        });
++    };
++
++    // The largest page that a PDF document can hold, in points.
++    static constexpr float maximum_page_length = 14400;
++    static constexpr float minimum_content_length = 36;
++
++    auto page_size = options.paper_size;
++    if (options.landscape)
++        page_size = { page_size.height(), page_size.width() };
++    Gfx::FloatRect content_rect {
++        options.margin_left,
++        options.margin_top,
++        page_size.width() - options.margin_left - options.margin_right,
++        page_size.height() - options.margin_top - options.margin_bottom,
++    };
++    // NB: Comparisons with a NaN are false, so these are written for what is valid.
++    if (!(page_size.width() <= maximum_page_length && page_size.height() <= maximum_page_length))
++        return fail("The paper is too large"sv);
++    if (!(options.margin_top >= 0 && options.margin_right >= 0 && options.margin_bottom >= 0 && options.margin_left >= 0))
++        return fail("The margins are not valid"sv);
++    if (!(content_rect.width() >= minimum_content_length && content_rect.height() >= minimum_content_length))
++        return fail("The margins leave no room for the page"sv);
++    if (!(options.scale >= 0.1f && options.scale <= 5))
++        return fail("The scale is not valid"sv);
++    if (!m_top_level_traversable || !traversable().display_page())
++        return fail("There is no page to print"sv);
++
++    auto print_id = Application::the().begin_print(page(), callback);
++    if (!print_id.has_value())
++        return fail("The page or the Compositor is gone"sv);
++    page().async_print_document(*print_id, page_size, content_rect, static_cast<double>(options.scale), options.print_backgrounds);
++}
++
++void ViewImplementation::did_request_print(Badge<WebContentPage>)
++{
++    static constexpr auto minimum_time_between_requests = AK::Duration::from_seconds(1);
++
++    auto now = MonotonicTime::now();
++    if (m_last_print_request_time.has_value() && now - *m_last_print_request_time < minimum_time_between_requests)
++        return;
++    m_last_print_request_time = now;
++    if (on_print_request)
++        on_print_request();
++}
++
+ Compositing::ScreenshotRequestId ViewImplementation::request_screenshot_of_page()
+ {
+     auto request_id = Application::the().request_screenshot(page(), [weak_this = make_weak_ptr()](Optional<Gfx::ShareableBitmap> screenshot) {
+diff --git a/Libraries/LibWebView/ViewImplementation.h b/Libraries/LibWebView/ViewImplementation.h
+index 817e8c89..f72fd6fe 100644
+--- a/Libraries/LibWebView/ViewImplementation.h
++++ b/Libraries/LibWebView/ViewImplementation.h
+@@ -20,6 +20,7 @@
+ #include <AK/OwnPtr.h>
+ #include <AK/Queue.h>
+ #include <AK/String.h>
++#include <AK/Time.h>
+ #include <AK/Types.h>
+ #include <AK/Utf16String.h>
+ #include <AK/Weakable.h>
+@@ -88,6 +89,7 @@
+ #include <LibWebView/PageCoverHold.h>
+ #include <LibWebView/PasskeyPrompts.h>
+ #include <LibWebView/PermissionManager.h>
++#include <LibWebView/PrintOptions.h>
+ #include <LibWebView/SessionHistory.h>
+ #include <LibWebView/Settings.h>
+ #include <LibWebView/SpellChecker.h>
+@@ -734,6 +736,11 @@ public:
+     NonnullRefPtr<Core::Promise<LexicalPath>> take_dom_node_screenshot(Web::UniqueNodeID);
+     virtual void did_receive_screenshot(Badge<ViewImplementation>, Gfx::ShareableBitmap const&);
+ 
++    // Makes a PDF document of the page, laid out for paper, and hands its bytes to the callback, or an error. The page
++    // on the screen stays as it is. The callback is called once, later, even if the view is gone by then.
++    void print_to_pdf(PrintOptions const&, Function<void(ErrorOr<Core::AnonymousBuffer>)> callback);
++    void did_request_print(Badge<WebContentPage>);
++
+     NonnullRefPtr<Core::Promise<String>> request_internal_page_info(PageInfoType);
+     void did_receive_internal_page_info(Badge<WebContentPage>, PageInfoType, Optional<IPC::BufferCopiedOnReceipt> const&);
+ 
+@@ -796,6 +803,9 @@ public:
+     Function<void()> on_request_accept_dialog;
+     Function<void()> on_request_website_issue_report;
+     Function<void()> on_request_screenshot;
++    // The page called window.print(). The browser may ask the user and then call print_to_pdf(), or do nothing. It hears
++    // of one request a second at most.
++    Function<void()> on_print_request;
+     Function<void()> on_request_dismiss_dialog;
+     Function<void(JsonObject)> on_received_dom_tree;
+     Function<void(DOMNodeProperties)> on_received_dom_node_properties;
+@@ -1348,6 +1358,8 @@ protected:
+     bool m_page_source_pending { false };
+     Optional<Web::HTML::CrossProcessId> m_page_source_document_state;
+ 
++    Optional<MonotonicTime> m_last_print_request_time;
++
+     size_t m_crash_count = 0;
+     RefPtr<Core::Timer> m_repeated_crash_timer;
+ 
+diff --git a/Libraries/LibWebView/WebContentClient.cpp b/Libraries/LibWebView/WebContentClient.cpp
+index 6923687a..9827df69 100644
+--- a/Libraries/LibWebView/WebContentClient.cpp
++++ b/Libraries/LibWebView/WebContentClient.cpp
+@@ -816,6 +816,7 @@ void WebContentClient::did_lose_process()
+ {
+     // Removing pages can release the last reference to this client.
+     RefPtr self = this;
++    Application::the().fail_prints_of({}, *this);
+     forget_webdriver_bidi_observed_fetches();
+     // NB: A new process may already host pages of the extension, and have made items, while an old one exits.
+     if (auto extension = hosted_extension()) {
+diff --git a/Libraries/LibWebView/WebContentPage.cpp b/Libraries/LibWebView/WebContentPage.cpp
+index fa25e7f0..57813e0b 100644
+--- a/Libraries/LibWebView/WebContentPage.cpp
++++ b/Libraries/LibWebView/WebContentPage.cpp
+@@ -1415,6 +1415,17 @@ void WebContentPage::did_cancel_screenshot(Compositing::ScreenshotRequestId requ
+     Application::the().web_content_did_cancel_screenshot(client(), request_id);
+ }
+ 
++void WebContentPage::did_request_print()
++{
++    if (displays_tab())
++        view().did_request_print({});
++}
++
++void WebContentPage::did_fail_to_print(u64 print_id)
++{
++    Application::the().web_content_did_fail_to_print(client(), print_id);
++}
++
+ void WebContentPage::did_get_internal_page_info(WebView::PageInfoType type, Optional<IPC::BufferCopiedOnReceipt> info)
+ {
+     if (displays_tab())
+diff --git a/Libraries/LibWebView/WebContentPage.h b/Libraries/LibWebView/WebContentPage.h
+index f65d8444..54d7cda2 100644
+--- a/Libraries/LibWebView/WebContentPage.h
++++ b/Libraries/LibWebView/WebContentPage.h
+@@ -351,6 +351,8 @@ private:
+     virtual void did_resume_debugger() override;
+     virtual void did_complete_debugger_breakpoint_operation(u64 request_id, Optional<String> error) override;
+     virtual void did_cancel_screenshot(Compositing::ScreenshotRequestId) override;
++    virtual void did_request_print() override;
++    virtual void did_fail_to_print(u64 print_id) override;
+     virtual void did_get_internal_page_info(WebView::PageInfoType type, Optional<IPC::BufferCopiedOnReceipt> info) override;
+     virtual void did_describe_owners_of_visual_context_nodes(u64 structural_epoch, Vector<u32> spatial_node_indices, Vector<u32> effect_node_indices, Vector<String> owners) override;
+     virtual void did_get_selected_text(u64 request_id, ByteString selection) override;
+diff --git a/Services/Compositor/CMakeLists.txt b/Services/Compositor/CMakeLists.txt
+index 5e51b544..f72cc053 100644
+--- a/Services/Compositor/CMakeLists.txt
++++ b/Services/Compositor/CMakeLists.txt
+@@ -15,6 +15,7 @@ set(SOURCES
+     ConnectionFromWebContent.cpp
+     OpenGLContext.cpp
+     PaintingSurface.cpp
++    PdfDocument.cpp
+     PresentableSurface.cpp
+     RenderClockConnection.cpp
+     SkiaBackendContext.cpp
+diff --git a/Services/Compositor/CompositorControlClient.ipc b/Services/Compositor/CompositorControlClient.ipc
+index caba6f08..d57346f8 100644
+--- a/Services/Compositor/CompositorControlClient.ipc
++++ b/Services/Compositor/CompositorControlClient.ipc
+@@ -1,4 +1,5 @@
+ #include <LibCompositing/Types.h>
++#include <LibCore/AnonymousBuffer.h>
+ #include <LibGfx/DrmRenderNode.h>
+ #include <LibGfx/GpuDeviceIdentity.h>
+ #include <LibGfx/ShareableBitmap.h>
+@@ -9,4 +10,7 @@ endpoint CompositorControlClient
+     // render node through which other processes reach it, where the system has them.
+     gpu_device_reported(Optional<Gfx::GpuDeviceIdentity> identity, Optional<Gfx::DrmRenderNode> render_node) =|
+     did_take_screenshot(Compositing::ScreenshotRequestId request_id, Optional<Gfx::ShareableBitmap> screenshot) =|
++    // The PDF document that the WebContent process had made under the print ID, or none if it could not be made. The
++    // process chooses the ID, so the Browser checks that it asked this process for it.
++    did_print(i32 web_content_connection_id, u64 print_id, Optional<Core::AnonymousBuffer> document) =|
+ }
+diff --git a/Services/Compositor/CompositorState.cpp b/Services/Compositor/CompositorState.cpp
+index 18fe2c50..77e500d8 100644
+--- a/Services/Compositor/CompositorState.cpp
++++ b/Services/Compositor/CompositorState.cpp
+@@ -15,6 +15,7 @@
+ #include <Compositor/ConnectionFromPresentation.h>
+ #include <Compositor/ConnectionFromWebContent.h>
+ #include <Compositor/OpenGLContext.h>
++#include <Compositor/PdfDocument.h>
+ #include <Compositor/SkiaUtils.h>
+ #include <Compositor/VideoFrameSkia.h>
+ #include <LibCompositing/CanvasColorSpace.h>
+@@ -1426,6 +1427,21 @@ void CompositorState::finish_staged_rasterization(WebContentClientId client, u64
+     }
+ }
+ 
++void CompositorState::finish_print(WebContentClientId client_id, u64 print_id, Gfx::PaintingSurface* recording, Gfx::FloatSize page_size, Gfx::FloatRect const& content_rect, ReadonlySpan<Gfx::FloatRect> pages, ReadonlyBytes title)
++{
++    auto* client = web_content_client_if_present(client_id);
++    if (!client || !on_printed)
++        return;
++    Optional<Core::AnonymousBuffer> document;
++    if (recording) {
++        if (auto result = create_pdf_document(*recording, page_size, content_rect, pages, title); result.is_error())
++            dbgln("Compositor: Could not make a PDF document: {}", result.error());
++        else
++            document = result.release_value();
++    }
++    on_printed(client->client_id(), print_id, move(document));
++}
++
+ void CompositorState::report_live_content(Web::CompositorContextId context_id, ReadonlySpan<u64> canvas_ids, ReadonlySpan<u64> video_sink_handles, void* receiver, void (*receive)(void*, RustFFI::FfiLiveContent const*))
+ {
+     auto& context = presented_context(context_id);
+@@ -1859,6 +1875,8 @@ RustFFI::FfiRasterHost CompositorState::raster_host(CompositorState& state)
+         .staged_rasterization_has_resources = [](void* host, u64 client, u64 token, ReadonlySpan<u64> font_ids, ReadonlySpan<u64> image_frame_ids) { return state_of(host).staged_rasterization_has_resources(WebContentClientId { client }, token, font_ids, image_frame_ids); },
+         .begin_staged_rasterization = [](void* host, u64 client, u64 token, Gfx::PaintingSurface const* snapshot, Compositing::RustFFI::FfiRasterPainter* painter) { return state_of(host).begin_staged_rasterization(WebContentClientId { client }, token, const_cast<Gfx::PaintingSurface*>(snapshot), *painter); },
+         .finish_staged_rasterization = [](void* host, u64 client, u64 token) { state_of(host).finish_staged_rasterization(WebContentClientId { client }, token); },
++        .create_recording_surface = [](Gfx::IntSize size) -> Gfx::PaintingSurface const* { return &Gfx::PaintingSurface::create_recording(size).leak_ref(); },
++        .finish_print = [](void* host, u64 client, u64 print_id, Gfx::PaintingSurface const* recording, Gfx::FloatSize page_size, Gfx::FloatRect content_rect, ReadonlySpan<Gfx::FloatRect> pages, ReadonlyBytes title) { state_of(host).finish_print(WebContentClientId { client }, print_id, const_cast<Gfx::PaintingSurface*>(recording), page_size, content_rect, pages, title); },
+         .reserve_canvas_ids = [](void* host, u64 count) { return state_of(host).m_canvas_surface_registry.reserve_canvas_ids(count).value(); },
+         .create_canvas_2d_context = [](void* host, u64 client, Compositing::CanvasId canvas_id, Gfx::IntSize size, bool alpha, bool will_read_frequently, Web::Bindings::PredefinedColorSpace color_space) { return state_of(host).canvas_host_of(WebContentClientId { client }).create_2d_context(canvas_id, size, alpha, will_read_frequently, Compositing::gfx_color_space_for(color_space)); },
+         .destroy_canvas_2d_context = [](void* host, u64 client, Compositing::CanvasId canvas_id) { state_of(host).canvas_host_of(WebContentClientId { client }).destroy_2d_context(canvas_id); },
+diff --git a/Services/Compositor/CompositorState.h b/Services/Compositor/CompositorState.h
+index bdad73f9..3f8fc365 100644
+--- a/Services/Compositor/CompositorState.h
++++ b/Services/Compositor/CompositorState.h
+@@ -27,6 +27,7 @@
+ #include <LibCompositing/DisplayList/DisplayListResources.h>
+ #include <LibCompositing/Forward.h>
+ #include <LibCompositing/Types.h>
++#include <LibCore/AnonymousBuffer.h>
+ #include <LibCore/Forward.h>
+ #include <LibGfx/Point.h>
+ #include <LibGfx/Rect.h>
+@@ -109,6 +110,8 @@ public:
+     void cancel_screenshot(Compositing::ScreenshotRequestId);
+     void did_paint_contexts_for_screenshot(ConnectionFromWebContent& painter, u64 preparation_id);
+     Function<void(Compositing::ScreenshotRequestId, Optional<Gfx::ShareableBitmap>)> on_screenshot_taken;
++    // Called with the PDF document that a WebContent connection had made under a print ID, or none.
++    Function<void(i32 web_content_connection_id, u64 print_id, Optional<Core::AnonymousBuffer>)> on_printed;
+     Optional<Gfx::ShareableBitmap> take_frame_snapshot(Web::CompositorContextId);
+     void presented_bitmap_ready_to_paint(Web::CompositorContextId, i32 bitmap_id);
+ 
+@@ -176,6 +179,7 @@ private:
+     bool staged_rasterization_has_resources(WebContentClientId, u64 token, ReadonlySpan<u64> font_ids, ReadonlySpan<u64> image_frame_ids);
+     bool begin_staged_rasterization(WebContentClientId, u64 token, Gfx::PaintingSurface* snapshot, Compositing::RustFFI::FfiRasterPainter&);
+     void finish_staged_rasterization(WebContentClientId, u64 token);
++    void finish_print(WebContentClientId, u64 print_id, Gfx::PaintingSurface* recording, Gfx::FloatSize page_size, Gfx::FloatRect const& content_rect, ReadonlySpan<Gfx::FloatRect> pages, ReadonlyBytes title);
+     CanvasHost& canvas_host_of(WebContentClientId);
+     void begin_canvas_2d_painting(WebContentClientId, Compositing::CanvasId, RustFFI::FfiCanvas2DPainter&);
+     bool end_canvas_2d_painting_reporting_whether_it_read_gpu_pixels_that_change_outside_skia();
+diff --git a/Services/Compositor/CompositorWebContentServer.ipc b/Services/Compositor/CompositorWebContentServer.ipc
+index a19482e2..37e726a9 100644
+--- a/Services/Compositor/CompositorWebContentServer.ipc
++++ b/Services/Compositor/CompositorWebContentServer.ipc
+@@ -84,8 +84,9 @@ endpoint CompositorWebContentServer
+     get_placeholder_canvas_pixels(Compositing::CanvasId canvas_id, Gfx::IntRect rect) => (Gfx::ShareableBitmap pixels, bool origin_clean)
+ 
+     // A display list is rasterized with the fonts and the registered image frames staged for it under a token that the
+-    // next rasterize_display_list, rasterize_display_list_without_reply or create_snapshot names. The first two rasterize
+-    // it into the target bitmap. The bitmap holds the raster for every message that comes after them.
++    // next rasterize_display_list, rasterize_display_list_without_reply, create_snapshot or print_display_list names.
++    // The first two rasterize it into the target bitmap. The bitmap holds the raster for every message that comes after
++    // them.
+     stage_rasterization(u64 token, Vector<Compositing::DisplayListFontDescription> fonts, Vector<Compositing::ImageFrameResourceId> image_frame_ids, Optional<Gfx::ShareableBitmap> target_bitmap) =|
+     [RustReceiver, RustSender] rasterize_display_list(u64 token, Compositing::DisplayList display_list, Compositing::VisualContextTree visual_context_tree, Vector<Gfx::FloatPoint> scroll_offsets) => (bool success)
+     [RustReceiver, RustSender] rasterize_display_list_without_reply(u64 token, Compositing::DisplayList display_list, Compositing::VisualContextTree visual_context_tree, Vector<Gfx::FloatPoint> scroll_offsets) =|
+@@ -93,6 +94,10 @@ endpoint CompositorWebContentServer
+     // release_snapshot names the token. Given `inside_context`, only what the list draws inside that context is
+     // rasterized, without the transforms, effects and clips around it.
+     [RustReceiver, RustSender] create_snapshot(u64 token, Gfx::IntSize size, Compositing::DisplayList display_list, Compositing::VisualContextTree visual_context_tree, Vector<Gfx::FloatPoint> scroll_offsets, Optional<Compositing::RasterInsideContext> inside_context) =|
++    // The compositor makes a PDF document of the display list and hands it to the Browser under the print ID. Each page
++    // shows one of the rects of the display list, scaled to the width of the content rect of the page. Page sizes and
++    // content rects are in points. The contexts nested in the context are drawn as the frames they last showed.
++    [RustReceiver, RustSender] print_display_list(u64 token, u64 print_id, Web::CompositorContextId context_id, Gfx::FloatSize page_size, Gfx::FloatRect content_rect, Vector<Gfx::FloatRect> pages, ByteString title, Compositing::DisplayList display_list, Compositing::VisualContextTree visual_context_tree) =|
+     // Hides the drag image that shows the snapshot, too.
+     [RustReceiver, RustSender] release_snapshot(u64 token) =|
+ 
+diff --git a/Services/Compositor/ConnectionFromClient.cpp b/Services/Compositor/ConnectionFromClient.cpp
+index f705c6f4..0de0992d 100644
+--- a/Services/Compositor/ConnectionFromClient.cpp
++++ b/Services/Compositor/ConnectionFromClient.cpp
+@@ -24,6 +24,9 @@ ConnectionFromClient::ConnectionFromClient(NonnullOwnPtr<IPC::Transport> transpo
+     m_compositor_state->on_screenshot_taken = [this](Compositing::ScreenshotRequestId request_id, Optional<Gfx::ShareableBitmap> screenshot) {
+         async_did_take_screenshot(request_id, move(screenshot));
+     };
++    m_compositor_state->on_printed = [this](i32 web_content_connection_id, u64 print_id, Optional<Core::AnonymousBuffer> document) {
++        async_did_print(web_content_connection_id, print_id, move(document));
++    };
+ }
+ 
+ void ConnectionFromClient::die()
+diff --git a/Services/Compositor/PaintingSurface.cpp b/Services/Compositor/PaintingSurface.cpp
+index bec37ee6..be656890 100644
+--- a/Services/Compositor/PaintingSurface.cpp
++++ b/Services/Compositor/PaintingSurface.cpp
+@@ -12,10 +12,13 @@
+ #include <LibGfx/Bitmap.h>
+ #include <LibGfx/SharedImageBuffer.h>
+ 
++#include <core/SkBBHFactory.h>
+ #include <core/SkCanvas.h>
+ #include <core/SkColorSpace.h>
+ #include <core/SkImage.h>
+ #include <core/SkPaint.h>
++#include <core/SkPicture.h>
++#include <core/SkPictureRecorder.h>
+ #include <core/SkRect.h>
+ #include <core/SkSurface.h>
+ #include <core/SkSurfaceProps.h>
+@@ -24,6 +27,7 @@
+ #include <gpu/ganesh/GrDirectContext.h>
+ #include <gpu/ganesh/SkImageGanesh.h>
+ #include <gpu/ganesh/SkSurfaceGanesh.h>
++#include <memory>
+ 
+ #ifdef AK_OS_MACOS
+ #    include <gpu/ganesh/mtl/GrMtlBackendSurface.h>
+@@ -57,6 +61,7 @@ struct PaintingSurface::Impl {
+     bool is_drawn_outside_skia { false };
+     Optional<GrSurfaceOrigin> origin_of_wrapped_texture {};
+     sk_sp<SkImage> image_borrowing_wrapped_texture {};
++    std::unique_ptr<SkPictureRecorder> recorder {};
+ #ifdef AK_OS_MACOS
+     Optional<Core::IOSurfaceHandle> cpu_iosurface {};
+     bool iosurface_write_lock_attempted { false };
+@@ -297,6 +302,23 @@ NonnullRefPtr<PaintingSurface> PaintingSurface::wrap_bitmap(Bitmap& bitmap, Text
+     return adopt_impl(size, make<Impl>(RefPtr<SkiaBackendContext> {}, surface, bitmap));
+ }
+ 
++NonnullRefPtr<PaintingSurface> PaintingSurface::create_recording(IntSize size)
++{
++    // The Skia surface stands in where the properties of a surface are asked for. Nothing is drawn into it.
++    auto impl = make<Impl>(RefPtr<SkiaBackendContext> {}, SkSurfaces::Raster(SkImageInfo::MakeN32Premul(1, 1, SkColorSpace::MakeSRGB())), nullptr);
++    impl->recorder = std::make_unique<SkPictureRecorder>();
++    SkRTreeFactory bounding_box_hierarchy_factory;
++    impl->recorder->beginRecording(SkRect::MakeIWH(size.width(), size.height()), &bounding_box_hierarchy_factory);
++    return adopt_impl(size, move(impl));
++}
++
++sk_sp<SkPicture> PaintingSurface::take_recording()
++{
++    auto recorder = move(impl().recorder);
++    VERIFY(recorder);
++    return recorder->finishRecordingAsPicture();
++}
++
+ #ifdef AK_OS_MACOS
+ NonnullRefPtr<PaintingSurface> PaintingSurface::wrap_iosurface_bitmap(SharedImageBuffer const& buffer, TextAntialiasing text_antialiasing)
+ {
+@@ -445,6 +467,8 @@ IntRect PaintingSurface::rect() const
+ 
+ SkCanvas& PaintingSurface::canvas() const
+ {
++    if (auto const& recorder = impl().recorder)
++        return *recorder->getRecordingCanvas();
+     return *impl().surface_for_writing().getCanvas();
+ }
+ 
+diff --git a/Services/Compositor/PaintingSurface.h b/Services/Compositor/PaintingSurface.h
+index 64e1e331..36216315 100644
+--- a/Services/Compositor/PaintingSurface.h
++++ b/Services/Compositor/PaintingSurface.h
+@@ -41,7 +41,10 @@ class D3DSharedTexture;
+ 
+ class SkCanvas;
+ class SkPaint;
++class SkPicture;
+ class SkSurface;
++template<typename T>
++class sk_sp;
+ 
+ namespace Gfx {
+ 
+@@ -69,6 +72,10 @@ public:
+     // Fails when neither a GPU surface nor a bitmap of the size can be allocated.
+     static ErrorOr<NonnullRefPtr<PaintingSurface>> try_create_with_size(IntSize size, BitmapFormat color_type, AlphaType alpha_type, RefPtr<SkiaBackendContext> = {}, ColorSpace const& = {}, TextAntialiasing = TextAntialiasing::Grayscale, PixelRange = PixelRange::Standard);
+     static NonnullRefPtr<PaintingSurface> wrap_bitmap(Bitmap&, TextAntialiasing = TextAntialiasing::Grayscale);
++    // A surface that holds no pixels, but records what is painted into it until its recording is taken.
++    static NonnullRefPtr<PaintingSurface> create_recording(IntSize);
++    // What was painted into a recording surface, which can't be painted into any more.
++    sk_sp<SkPicture> take_recording();
+ 
+ #ifdef AK_OS_MACOS
+     static NonnullRefPtr<PaintingSurface> wrap_iosurface_bitmap(SharedImageBuffer const&, TextAntialiasing = TextAntialiasing::Grayscale);
+diff --git a/Services/Compositor/PdfDocument.cpp b/Services/Compositor/PdfDocument.cpp
+new file mode 100644
+index 00000000..d454495e
+--- /dev/null
++++ b/Services/Compositor/PdfDocument.cpp
+@@ -0,0 +1,68 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <Compositor/PdfDocument.h>
++
++#include <codec/SkCodec.h>
++#include <codec/SkJpegDecoder.h>
++#include <core/SkCanvas.h>
++#include <core/SkData.h>
++#include <core/SkDocument.h>
++#include <core/SkPicture.h>
++#include <core/SkPixmap.h>
++#include <core/SkStream.h>
++#include <core/SkString.h>
++#include <docs/SkPDFDocument.h>
++#include <encode/SkJpegEncoder.h>
++
++namespace Compositor {
++
++ErrorOr<Core::AnonymousBuffer> create_pdf_document(Gfx::PaintingSurface& recording, Gfx::FloatSize page_size, Gfx::FloatRect const& content_rect, ReadonlySpan<Gfx::FloatRect> pages, ReadonlyBytes title)
++{
++    auto picture = recording.take_recording();
++    if (!picture)
++        return Error::from_string_literal("Nothing was recorded");
++
++    SkPDF::Metadata metadata;
++    metadata.fTitle = SkString(reinterpret_cast<char const*>(title.data()), title.size());
++    // The resolution of what a PDF document can't hold as it is, such as blurs, and is rasterized for it instead.
++    metadata.fRasterDPI = 300;
++    // Opaque images are compressed as JPEG images of this quality, and others without loss.
++    metadata.fEncodingQuality = 90;
++    metadata.jpegDecoder = [](sk_sp<SkData const> data) -> std::unique_ptr<SkCodec> {
++        return SkJpegDecoder::Decode(move(data), nullptr, nullptr);
++    };
++    metadata.jpegEncoder = [](SkWStream* stream, SkPixmap const& pixels, int quality) {
++        SkJpegEncoder::Options options;
++        options.fQuality = quality;
++        return SkJpegEncoder::Encode(stream, pixels, options);
++    };
++
++    SkDynamicMemoryWStream stream;
++    auto document = SkPDF::MakeDocument(&stream, metadata);
++    if (!document)
++        return Error::from_string_literal("Skia makes no PDF documents");
++
++    for (auto const& page : pages) {
++        auto* canvas = document->beginPage(page_size.width(), page_size.height());
++        if (!canvas)
++            return Error::from_string_literal("Could not begin a page");
++        auto scale = content_rect.width() / page.width();
++        canvas->translate(content_rect.x(), content_rect.y());
++        canvas->scale(scale, scale);
++        canvas->clipRect(SkRect::MakeWH(page.width(), page.height()));
++        canvas->translate(-page.x(), -page.y());
++        canvas->drawPicture(picture);
++        document->endPage();
++    }
++    document->close();
++
++    auto buffer = TRY(Core::AnonymousBuffer::create_with_size(stream.bytesWritten()));
++    stream.copyTo(buffer.data<u8>());
++    return buffer;
++}
++
++}
+diff --git a/Services/Compositor/PdfDocument.h b/Services/Compositor/PdfDocument.h
+new file mode 100644
+index 00000000..5b9ef270
+--- /dev/null
++++ b/Services/Compositor/PdfDocument.h
+@@ -0,0 +1,23 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <AK/Error.h>
++#include <AK/Span.h>
++#include <Compositor/PaintingSurface.h>
++#include <LibCore/AnonymousBuffer.h>
++#include <LibGfx/Rect.h>
++#include <LibGfx/Size.h>
++
++namespace Compositor {
++
++// Makes a PDF document of what was painted into a recording surface, whose recording this takes. Each page shows one of
++// the rects of the recording, from the top left of the content rect on, scaled to the width of the content rect. The page
++// size and the content rect are in points. Text stays text, and paths stay paths.
++ErrorOr<Core::AnonymousBuffer> create_pdf_document(Gfx::PaintingSurface& recording, Gfx::FloatSize page_size, Gfx::FloatRect const& content_rect, ReadonlySpan<Gfx::FloatRect> pages, ReadonlyBytes title);
++
++}
+diff --git a/Services/Compositor/Rust/build.rs b/Services/Compositor/Rust/build.rs
+index b97edc60..7b7eadda 100644
+--- a/Services/Compositor/Rust/build.rs
++++ b/Services/Compositor/Rust/build.rs
+@@ -58,6 +58,7 @@ fn main() -> Result<(), Box<dyn Error>> {
+         ("CornerRadii", "Gfx::CornerRadii"),
+         ("FloatPoint", "Gfx::FloatPoint"),
+         ("FloatRect", "Gfx::FloatRect"),
++        ("FloatSize", "Gfx::FloatSize"),
+         ("IntRect", "Gfx::IntRect"),
+         ("IntSize", "Gfx::IntSize"),
+         ("ScalingMode", "Gfx::ScalingMode"),
+diff --git a/Services/Compositor/Rust/src/core/messages.rs b/Services/Compositor/Rust/src/core/messages.rs
+index 8c5f0348..d937ff2e 100644
+--- a/Services/Compositor/Rust/src/core/messages.rs
++++ b/Services/Compositor/Rust/src/core/messages.rs
+@@ -15,8 +15,9 @@ use crate::context_state::{ContextState, PreparedDisplayListInstallation};
+ use crate::display_list_chunk_stores::DisplayListChunkStores;
+ use crate::host::{PresentationId, WebContentClientId};
+ use crate::prepared_web_content::{
+-    DisplayListReceptionFailure, ListConsistency, PreparedDisplayListUpdate, PreparedRasterization, PreparedSnapshot,
+-    PreparedVisualContextUpdate, PreparedWebContentMessage, Rasterization, RasterizationFailure,
++    DisplayListReceptionFailure, ListConsistency, PreparedDisplayListUpdate, PreparedPrint, PreparedRasterization,
++    PreparedSnapshot, PreparedVisualContextUpdate, PreparedWebContentMessage, PrintSetup, Rasterization,
++    RasterizationFailure,
+ };
+ use crate::raster_host::SharedMemory;
+ use crate::surfaces::painting_surface::{PaintingSurface, PixelRange};
+@@ -45,8 +46,8 @@ use libcompositing_rust::ipc_types::compositor_web_content_server::messages::{
+     CaptureCanvas, CaptureImageFrame, ClearPerTestInputStateForTesting, ClearPerTestInputStateForTestingResponse,
+     CreateCanvas2dContext, CreateSnapshot, CreateWebglContext, CreateWebglContextResponse, DestroyCanvas2dContext,
+     DestroyWebglContext, HurryRenderingOpportunity, InvalidateKeyboardScrollState,
+-    InvalidateKeyboardScrollStateResponse, InvalidateWheelEventListenerState, PresentFrame, RasterizeDisplayList,
+-    RasterizeDisplayListResponse, RasterizeDisplayListWithoutReply, ReadBackCanvas2dPixels,
++    InvalidateKeyboardScrollStateResponse, InvalidateWheelEventListenerState, PresentFrame, PrintDisplayList,
++    RasterizeDisplayList, RasterizeDisplayListResponse, RasterizeDisplayListWithoutReply, ReadBackCanvas2dPixels,
+     ReadBackCanvas2dPixelsResponse, ReleaseSnapshot, RequestRenderingOpportunity, ReserveCanvasIds,
+     ReserveCanvasIdsResponse, RouteFirstWheelStepForTesting, RouteFirstWheelStepForTestingResponse,
+     ScrollStateForTesting, ScrollStateForTestingResponse, SetParentContext, ShowDragImage, StopCanvasCapture,
+@@ -246,14 +247,15 @@ impl MessagesFromWebContent<'_> {
+             PreparedWebContentMessage::VisualContextTree(message) => self.commit_visual_context_update(*message)?,
+             PreparedWebContentMessage::RasterizeDisplayList(message) => {
+                 let response = RasterizeDisplayListResponse {
+-                    success: self.commit_staged_rasterization(*message, None)?,
++                    success: self.commit_staged_rasterization(*message, None, None)?,
+                 };
+                 return Ok(Some(response.encode_message()?));
+             }
+             PreparedWebContentMessage::RasterizeDisplayListWithoutReply(message) => {
+-                self.commit_staged_rasterization(*message, None)?;
++                self.commit_staged_rasterization(*message, None, None)?;
+             }
+             PreparedWebContentMessage::CreateSnapshot(message) => self.commit_snapshot(*message)?,
++            PreparedWebContentMessage::PrintDisplayList(message) => self.commit_print(*message)?,
+             PreparedWebContentMessage::Canvas2dStream(message) => {
+                 let canvases_that_presented = self
+                     .core
+@@ -291,17 +293,61 @@ impl MessagesFromWebContent<'_> {
+             return Ok(());
+         };
+         raster.clear(&snapshot, Color::TRANSPARENT);
+-        if self.commit_staged_rasterization(rasterization, Some(&snapshot))? {
++        if self.commit_staged_rasterization(rasterization, Some(&snapshot), None)? {
+             self.core.keep_snapshot(client, token, snapshot);
+         }
+         Ok(())
+     }
+ 
++    /// Makes a PDF document of a prepared list, which the host hands to the Browser, or tells the Browser that none
++    /// could be made.
++    fn commit_print(&mut self, message: PreparedPrint) -> Result<(), Misbehavior> {
++        let PreparedPrint {
++            print_id,
++            context_id,
++            setup,
++            rasterization,
++        } = message;
++        let recording = self.record_print(context_id, &setup, rasterization);
++        let printed = recording.as_ref().ok().and_then(Option::as_ref);
++        self.core
++            .raster()
++            .finish_print(self.client_id, print_id, printed, &setup);
++        recording.map(|_| ())
++    }
++
++    fn record_print(
++        &mut self,
++        context_id: CompositorContextId,
++        setup: &PrintSetup,
++        rasterization: PreparedRasterization,
++    ) -> Result<Option<Rc<PaintingSurface>>, Misbehavior> {
++        let raster = self.core.raster();
++        let (client, token) = (self.client_id.0, rasterization.token);
++        let may_print = if setup.is_valid() {
++            self.context_is_owned_by_sender(context_id)
++        } else {
++            Err(Misbehavior("WebContent asked to print pages the compositor does not make"))
++        };
++        if !matches!(may_print, Ok(true)) {
++            raster.discard_staged_rasterization(client, token);
++            return may_print.map(|_| None);
++        }
++        let Some(recording) = raster.create_recording_surface(setup.size_shown()) else {
++            raster.discard_staged_rasterization(client, token);
++            return Ok(None);
++        };
++        let recorded = self.commit_staged_rasterization(rasterization, Some(&recording), Some(context_id))?;
++        Ok(recorded.then_some(recording))
++    }
++
+     /// Rasterizes a prepared list into the snapshot, or else into the bitmap staged for it, and answers whether it did.
++    /// The list draws the frames of the contexts nested in `parent_context_id`, if one is given, or else of none.
+     fn commit_staged_rasterization(
+         &mut self,
+         message: PreparedRasterization,
+         snapshot: Option<&Rc<PaintingSurface>>,
++        parent_context_id: Option<CompositorContextId>,
+     ) -> Result<bool, Misbehavior> {
+         let raster = self.core.raster();
+         let (client, token) = (self.client_id.0, message.token);
+@@ -342,11 +388,16 @@ impl MessagesFromWebContent<'_> {
+             return not_rasterized("Display list draws resources that were not staged for it");
+         }
+         let time_ns = self.now.nanoseconds();
++        let nested_contexts =
++            parent_context_id.map(|parent_context_id| self.core.contexts_nested_in(parent_context_id, self.now));
+         let success = raster.rasterize_staged(client, token, snapshot, |painter| {
+-            let frame = ReplayFrame {
++            let mut frame = ReplayFrame {
+                 scroll_offsets: &scroll_offsets,
+                 ..ReplayFrame::unscrolled(time_ns)
+             };
++            if let Some(nested_contexts) = &nested_contexts {
++                frame.composited_contexts = nested_contexts;
++            }
+             let mut start = painter.start;
+             let selection = match &inside_context {
+                 Some((inside_context, clips_left_to_composite)) => {
+@@ -912,6 +963,10 @@ impl compositor_web_content_server::Stub for MessagesFromWebContent<'_> {
+         unreachable!("this message is prepared on the client work queue")
+     }
+ 
++    fn print_display_list(&mut self, _: PrintDisplayList) -> Result<(), Misbehavior> {
++        unreachable!("this message is prepared on the client work queue")
++    }
++
+     fn release_snapshot(&mut self, message: ReleaseSnapshot) -> Result<(), Misbehavior> {
+         self.core.release_snapshot(self.client_id, message.token);
+         Ok(())
+diff --git a/Services/Compositor/Rust/src/core/presenting.rs b/Services/Compositor/Rust/src/core/presenting.rs
+index 54f82660..103e4075 100644
+--- a/Services/Compositor/Rust/src/core/presenting.rs
++++ b/Services/Compositor/Rust/src/core/presenting.rs
+@@ -107,6 +107,19 @@ impl CompositedContexts for ContextsNestedIn<'_> {
+ }
+ 
+ impl CompositorCore {
++    /// The frames of the contexts nested in the context, for a replay of a display list of its document.
++    pub(super) fn contexts_nested_in(
++        &self,
++        parent_context_id: CompositorContextId,
++        now: MonotonicTime,
++    ) -> impl CompositedContexts + '_ {
++        ContextsNestedIn {
++            core: self,
++            parent_context_id,
++            now,
++        }
++    }
++
+     pub(super) fn presenting_of(&self, context_id: CompositorContextId) -> Option<&RefCell<ContextPresenting>> {
+         self.presenting.get(&context_id)
+     }
+diff --git a/Services/Compositor/Rust/src/prepared_web_content.rs b/Services/Compositor/Rust/src/prepared_web_content.rs
+index 16beed8e..95c22e49 100644
+--- a/Services/Compositor/Rust/src/prepared_web_content.rs
++++ b/Services/Compositor/Rust/src/prepared_web_content.rs
+@@ -18,7 +18,7 @@ use libcompositing_rust::ipc_types::compositor_web_content_server::{self, messag
+ use libcompositing_rust::ipc_types::{Core_AnonymousBuffer, SharedDisplayList};
+ use libcompositing_rust::scrolling::{CompositorContextId, DisplayList, KeyboardScrollState, ScrollStateSnapshot};
+ use libcompositing_rust::visual_context::VisualContextTree;
+-use libgfx_rust::{Color, FloatPoint, IntSize};
++use libgfx_rust::{Color, FloatPoint, FloatRect, FloatSize, IntSize};
+ use libipc_rust::wire::decode_message_header;
+ use libipc_rust::{Attachment, DecodeError, Decoder, EndpointMessage};
+ use std::sync::Arc;
+@@ -29,6 +29,7 @@ pub enum PreparedWebContentMessage {
+     RasterizeDisplayList(Box<PreparedRasterization>),
+     RasterizeDisplayListWithoutReply(Box<PreparedRasterization>),
+     CreateSnapshot(Box<PreparedSnapshot>),
++    PrintDisplayList(Box<PreparedPrint>),
+     Canvas2dStream(UpdateCanvas2dStream),
+ }
+ 
+@@ -93,6 +94,27 @@ impl PreparedWebContentMessage {
+                     ),
+                 })))
+             },
++            PrintDisplayList::MESSAGE_ID => |decoder, _, _, mapper| {
++                let message: PrintDisplayList = decoder.decode()?;
++                Ok(Self::PrintDisplayList(Box::new(PreparedPrint {
++                    print_id: message.print_id,
++                    context_id: message.context_id,
++                    setup: PrintSetup {
++                        page_size: message.page_size,
++                        content_rect: message.content_rect,
++                        pages: message.pages,
++                        title: message.title.0,
++                    },
++                    rasterization: PreparedRasterization::new(
++                        message.token,
++                        message.display_list,
++                        message.visual_context_tree,
++                        Vec::new(),
++                        None,
++                        mapper,
++                    ),
++                })))
++            },
+             UpdateCanvas2dStream::MESSAGE_ID => |decoder, _, _, _| Ok(Self::Canvas2dStream(decoder.decode()?)),
+             _ => return None,
+         })
+@@ -292,6 +314,57 @@ pub struct PreparedSnapshot {
+     pub rasterization: PreparedRasterization,
+ }
+ 
++pub struct PreparedPrint {
++    pub print_id: u64,
++    pub context_id: CompositorContextId,
++    pub setup: PrintSetup,
++    pub rasterization: PreparedRasterization,
++}
++
++/// The pages of a PDF document, with sizes in points: what each shows of a display list, and where on the page.
++pub struct PrintSetup {
++    pub page_size: FloatSize,
++    pub content_rect: FloatRect,
++    pub pages: Vec<FloatRect>,
++    pub title: Vec<u8>,
++}
++
++impl PrintSetup {
++    const MAXIMUM_PAGE_COUNT: usize = 5000;
++    /// The largest page that a PDF document can hold, in points.
++    const MAXIMUM_PAGE_LENGTH: f32 = 14400.0;
++    /// The largest part of a display list that a page shows, in its pixels.
++    const MAXIMUM_LENGTH_SHOWN: f32 = 100_000.0;
++    /// How far from its origin a page may show a display list, in its pixels.
++    const MAXIMUM_LENGTH_RECORDED: f32 = 100_000_000.0;
++
++    pub fn is_valid(&self) -> bool {
++        let is_within = |rect: &FloatRect, maximum_length: f32| {
++            let is_valid_length = |length: f32| length.is_finite() && length > 0.0 && length <= maximum_length;
++            rect.x.is_finite() && rect.y.is_finite() && is_valid_length(rect.width) && is_valid_length(rect.height)
++        };
++        let page = FloatRect::new(0.0, 0.0, self.page_size.width, self.page_size.height);
++        is_within(&page, Self::MAXIMUM_PAGE_LENGTH)
++            && is_within(&self.content_rect, Self::MAXIMUM_PAGE_LENGTH)
++            && (1..=Self::MAXIMUM_PAGE_COUNT).contains(&self.pages.len())
++            && self.pages.iter().all(|page| {
++                is_within(page, Self::MAXIMUM_LENGTH_SHOWN)
++                    && page.x >= 0.0
++                    && page.y >= 0.0
++                    && page.right() <= Self::MAXIMUM_LENGTH_RECORDED
++                    && page.bottom() <= Self::MAXIMUM_LENGTH_RECORDED
++            })
++    }
++
++    /// The size of the part of the display list, from its origin on, that holds everything the pages show.
++    pub fn size_shown(&self) -> IntSize {
++        self.pages.iter().fold(IntSize::default(), |size, page| IntSize {
++            width: size.width.max(page.right().ceil() as i32),
++            height: size.height.max(page.bottom().ceil() as i32),
++        })
++    }
++}
++
+ impl PreparedRasterization {
+     fn new(
+         token: u64,
+diff --git a/Services/Compositor/Rust/src/raster_host.rs b/Services/Compositor/Rust/src/raster_host.rs
+index 567aa282..e7b5a163 100644
+--- a/Services/Compositor/Rust/src/raster_host.rs
++++ b/Services/Compositor/Rust/src/raster_host.rs
+@@ -11,6 +11,7 @@
+ use crate::backing_stores::{FfiNewStore, NewStore, Publication, SharedImageToPublish, StoreKind};
+ use crate::cpp_object::{CppObject, FfiCppObject};
+ use crate::host::WebContentClientId;
++use crate::prepared_web_content::PrintSetup;
+ use crate::surfaces::painting_surface::{PaintingSurface, PixelRange, TargetState};
+ use crate::surfaces::presentable_surface::PresentableSurface;
+ use crate::webgl::host::{
+@@ -29,7 +30,7 @@ use libcompositing_rust::display_list::storage::{
+ use libcompositing_rust::host::FfiRasterPainter;
+ use libcompositing_rust::ipc_types::{Core_AnonymousBuffer, Gfx_AlphaType, Web_Bindings_PredefinedColorSpace};
+ use libcompositing_rust::webgl::ImageSource;
+-use libgfx_rust::{Color, IntPoint, IntRect, IntSize};
++use libgfx_rust::{Color, FloatRect, FloatSize, IntPoint, IntRect, IntSize};
+ use libmedia_rust::video_frame::VideoFrame;
+ use std::collections::HashMap;
+ use std::ffi::{CStr, c_char, c_void};
+@@ -318,6 +319,22 @@ pub struct FfiRasterHost {
+         unsafe extern "C" fn(*mut c_void, u64, u64, *const PaintingSurface, *mut FfiRasterPainter) -> bool,
+     /// Ends the painting that began, flushes it into the target, and drops what was staged.
+     pub finish_staged_rasterization: unsafe extern "C" fn(*mut c_void, u64, u64),
++    /// A new surface of the size with one reference that the caller takes over, or null where it could not be made. It
++    /// holds no pixels but records what is painted into it, for `finish_print`.
++    pub create_recording_surface: unsafe extern "C" fn(IntSize) -> *const PaintingSurface,
++    /// Arguments: the client, the ID of the print, the surface that recorded the display list to print, or null where
++    /// it could not be recorded, the size of a page and the rect of its content in points, the rect of the recording
++    /// that each page shows, and the title of the document in UTF-8. Hands the Browser the PDF document, or none.
++    pub finish_print: unsafe extern "C" fn(
++        *mut c_void,
++        u64,
++        u64,
++        *const PaintingSurface,
++        FloatSize,
++        FloatRect,
++        ak::Span<'_, FloatRect>,
++        ak::Span<'_, u8>,
++    ),
+ 
+     /// Reserves canvas IDs that name nothing else, as many as asked for, and answers the first of them.
+     pub reserve_canvas_ids: unsafe extern "C" fn(*mut c_void, u64) -> u64,
+@@ -956,6 +973,33 @@ impl RasterHost {
+         began
+     }
+ 
++    pub fn create_recording_surface(&self, size: IntSize) -> Option<Rc<PaintingSurface>> {
++        // SAFETY: The host hands over a new surface or null.
++        unsafe { PaintingSurface::adopted_from_ffi((self.0.create_recording_surface)(size)) }
++    }
++
++    pub fn finish_print(
++        &self,
++        client: WebContentClientId,
++        print_id: u64,
++        recording: Option<&Rc<PaintingSurface>>,
++        setup: &PrintSetup,
++    ) {
++        // SAFETY: The host outlives this, the recording is live, and the host reads the setup during the call.
++        unsafe {
++            (self.0.finish_print)(
++                self.host(),
++                client.0,
++                print_id,
++                recording.map_or(std::ptr::null(), Rc::as_ptr),
++                setup.page_size,
++                setup.content_rect,
++                ak::Span::new(&setup.pages),
++                ak::Span::new(&setup.title),
++            );
++        }
++    }
++
+     pub fn reserve_canvas_ids(&self, count: u64) -> u64 {
+         // SAFETY: The host outlives this.
+         unsafe { (self.0.reserve_canvas_ids)(self.host(), count) }
+diff --git a/Services/Compositor/SkiaPainter.cpp b/Services/Compositor/SkiaPainter.cpp
+index fb92c6f3..11a8c8ee 100644
+--- a/Services/Compositor/SkiaPainter.cpp
++++ b/Services/Compositor/SkiaPainter.cpp
+@@ -109,18 +109,24 @@ sk_sp<SkImage> DisplayListPainterResources::image_of_image_frame(RegisteredImage
+     return m_raster_cache.image_for_image_frame(image_frame.frame(), id, m_skia_backend_context);
+ }
+ 
++// A painting on the CPU can't draw the texture of a surface on the GPU, so it draws a copy of its pixels.
++static sk_sp<SkImage> image_of_surface(Gfx::PaintingSurface const& surface, RefPtr<Gfx::SkiaBackendContext> const& skia_backend_context)
++{
++    if (skia_backend_context || !surface.skia_backend_context())
++        return surface.sk_image_snapshot<sk_sp<SkImage>>();
++    auto bitmap = Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888, Gfx::AlphaType::Premultiplied, surface.size());
++    if (bitmap.is_error())
++        return nullptr;
++    surface.read_into_bitmap(*bitmap.value());
++    return Gfx::sk_image_adopting_bitmap(bitmap.release_value(), {});
++}
++
+ sk_sp<SkImage> DisplayListPainterResources::image_of_canvas(CanvasId id) const
+ {
+     auto const* canvas_surface = m_canvas_surfaces ? m_canvas_surfaces->canvas_surface(id) : nullptr;
+     if (!canvas_surface)
+         return nullptr;
+-    if (m_skia_backend_context || !canvas_surface->skia_backend_context())
+-        return canvas_surface->sk_image_snapshot<sk_sp<SkImage>>();
+-    auto bitmap = Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888, Gfx::AlphaType::Premultiplied, canvas_surface->size());
+-    if (bitmap.is_error())
+-        return nullptr;
+-    canvas_surface->read_into_bitmap(*bitmap.value());
+-    return Gfx::sk_image_adopting_bitmap(bitmap.release_value(), {});
++    return image_of_surface(*canvas_surface, m_skia_backend_context);
+ }
+ 
+ sk_sp<SkImage> DisplayListPainterResources::image_of_current_video_frame(Media::VideoSinkHandle handle, Gfx::IntSize& visible_size) const
+@@ -363,7 +369,7 @@ void SkiaPainter::with_image(RustFFI::FfiImageSource const& source, ImageUse ima
+         image = m_resources.image_of_held_video_frame(source.video_sink_handle, source.generation, found_image.visible_size_of_video);
+         break;
+     case RustFFI::ImageSourceKind::Surface:
+-        image = static_cast<Gfx::PaintingSurface*>(source.surface)->sk_image_snapshot<sk_sp<SkImage>>();
++        image = image_of_surface(*static_cast<Gfx::PaintingSurface const*>(source.surface), m_resources.skia_backend_context());
+         break;
+     }
+     if (image)
+diff --git a/Services/WebContent/ConnectionFromClient.cpp b/Services/WebContent/ConnectionFromClient.cpp
+index 41c968b7..c8dc2107 100644
+--- a/Services/WebContent/ConnectionFromClient.cpp
++++ b/Services/WebContent/ConnectionFromClient.cpp
+@@ -75,6 +75,7 @@
+ #include <LibWeb/HTML/Scripting/DevToolsConsole.h>
+ #include <LibWeb/HTML/Scripting/Environments.h>
+ #include <LibWeb/HTML/Scripting/TemporaryExecutionContext.h>
++#include <LibWeb/HTML/Printing.h>
+ #include <LibWeb/HTML/SessionHistoryEntry.h>
+ #include <LibWeb/HTML/Storage.h>
+ #include <LibWeb/HTML/Window.h>
+@@ -3017,6 +3018,17 @@ void ConnectionFromClient::screenshot_finished(Web::PageId page_id, Compositing:
+         page->page().screenshot_finished(request_id);
+ }
+ 
++void ConnectionFromClient::print_document(Web::PageId page_id, u64 print_id, Gfx::FloatSize page_size, Gfx::FloatRect content_rect, double scale, bool print_backgrounds)
++{
++    auto page = this->page(page_id);
++    if (!page.has_value()) {
++        async_did_fail_to_print(page_id, print_id);
++        return;
++    }
++
++    Web::HTML::queue_print_task(page->page(), { .print_id = print_id, .page_size = page_size, .content_rect = content_rect, .scale = scale, .print_backgrounds = print_backgrounds });
++}
++
+ static void append_page_text(Web::Page& page, StringBuilder& builder)
+ {
+     auto document = page.local_traversable()->active_document();
+diff --git a/Services/WebContent/ConnectionFromClient.h b/Services/WebContent/ConnectionFromClient.h
+index 7e5fd936..e4763595 100644
+--- a/Services/WebContent/ConnectionFromClient.h
++++ b/Services/WebContent/ConnectionFromClient.h
+@@ -369,6 +369,8 @@ private:
+     virtual void take_dom_node_screenshot(Web::PageId page_id, Compositing::ScreenshotRequestId, Web::UniqueNodeID node_id) override;
+     virtual void screenshot_finished(Web::PageId page_id, Compositing::ScreenshotRequestId) override;
+ 
++    virtual void print_document(Web::PageId page_id, u64 print_id, Gfx::FloatSize page_size, Gfx::FloatRect content_rect, double scale, bool print_backgrounds) override;
++
+     virtual void request_internal_page_info(Web::PageId page_id, WebView::PageInfoType) override;
+     virtual void describe_owners_of_visual_context_nodes(Web::PageId page_id, Vector<u32> spatial_node_indices, Vector<u32> effect_node_indices) override;
+ 
+diff --git a/Services/WebContent/PageClient.cpp b/Services/WebContent/PageClient.cpp
+index 38f5982f..6a9b10f6 100644
+--- a/Services/WebContent/PageClient.cpp
++++ b/Services/WebContent/PageClient.cpp
+@@ -3128,4 +3128,20 @@ void PageClient::page_did_cancel_screenshot(Compositing::ScreenshotRequestId req
+     client().async_did_cancel_screenshot(m_id, request_id);
+ }
+ 
++bool PageClient::takes_print_requests() const
++{
++    // NB: Tests expect print() to fire its events, and nobody is there to print.
++    return !Web::HTML::Window::in_test_mode() && page().has_local_traversable();
++}
++
++void PageClient::page_did_request_print()
++{
++    client().async_did_request_print(m_id);
++}
++
++void PageClient::page_did_fail_to_print(u64 print_id)
++{
++    client().async_did_fail_to_print(m_id, print_id);
++}
++
+ }
+diff --git a/Services/WebContent/PageClient.h b/Services/WebContent/PageClient.h
+index 0f9e75f3..29ed98af 100644
+--- a/Services/WebContent/PageClient.h
++++ b/Services/WebContent/PageClient.h
+@@ -360,6 +360,9 @@ private:
+     virtual void page_did_request_geolocation_position(u64 request_id, Web::HTML::CrossProcessId requesting_document_id) override;
+     virtual void page_did_cancel_geolocation_position_request(u64 request_id) override;
+     virtual void page_did_cancel_screenshot(Compositing::ScreenshotRequestId) override;
++    virtual bool takes_print_requests() const override;
++    virtual void page_did_request_print() override;
++    virtual void page_did_fail_to_print(u64 print_id) override;
+     virtual void page_did_start_geolocation_position_watch(u64 request_id, Web::HTML::CrossProcessId requesting_document_id) override;
+     virtual void page_did_stop_geolocation_position_watch(u64 request_id) override;
+     virtual void page_did_request_permission(u64 request_id, Web::HTML::CrossProcessId requesting_document_id, Utf16String const& name, bool names_device) override;
+diff --git a/Services/WebContent/WebContentClient.ipc b/Services/WebContent/WebContentClient.ipc
+index ffa89014..d868c608 100644
+--- a/Services/WebContent/WebContentClient.ipc
++++ b/Services/WebContent/WebContentClient.ipc
+@@ -187,6 +187,11 @@ endpoint WebContentClient routed by Web::PageId page_id
+     // The screenshot the Browser asked for won't be taken.
+     did_cancel_screenshot(Web::PageId page_id, Compositing::ScreenshotRequestId request_id) =|
+ 
++    // The page called window.print().
++    did_request_print(Web::PageId page_id) =|
++    // The PDF document the Browser asked for won't be made.
++    did_fail_to_print(Web::PageId page_id, u64 print_id) =|
++
+     did_get_internal_page_info(Web::PageId page_id, WebView::PageInfoType type, Optional<IPC::BufferCopiedOnReceipt> info) =|
+     did_describe_owners_of_visual_context_nodes(Web::PageId page_id, u64 structural_epoch, Vector<u32> spatial_node_indices, Vector<u32> effect_node_indices, Vector<String> owners) =|
+ 
+diff --git a/Services/WebContent/WebContentServer.ipc b/Services/WebContent/WebContentServer.ipc
+index 0cb5ea71..d6592c10 100644
+--- a/Services/WebContent/WebContentServer.ipc
++++ b/Services/WebContent/WebContentServer.ipc
+@@ -2,6 +2,7 @@
+ #include <LibCompositing/Types.h>
+ #include <LibGfx/Color.h>
+ #include <LibGfx/Rect.h>
++#include <LibGfx/Size.h>
+ #include <LibHTTP/Cookie/Cookie.h>
+ #include <LibHTTP/Header.h>
+ #include <LibIPC/File.h>
+@@ -263,6 +264,10 @@ endpoint WebContentServer routed by Web::PageId page_id
+     // The Browser has the screenshot, or no longer wants it, so a compositor that replaces a lost one isn't told of it.
+     screenshot_finished(Web::PageId page_id, Compositing::ScreenshotRequestId request_id) =|
+ 
++    // Has the compositor make a PDF document of the page, laid out for paper, which it hands to the Browser under the
++    // print ID. The page size and the content rect are in points.
++    print_document(Web::PageId page_id, u64 print_id, Gfx::FloatSize page_size, Gfx::FloatRect content_rect, double scale, bool print_backgrounds) =|
++
+     request_internal_page_info(Web::PageId page_id, WebView::PageInfoType type) =|
+     describe_owners_of_visual_context_nodes(Web::PageId page_id, Vector<u32> spatial_node_indices, Vector<u32> effect_node_indices) =|
+ 
+diff --git a/vcpkg.json b/vcpkg.json
+index e8840a41..c2b3477e 100644
+--- a/vcpkg.json
++++ b/vcpkg.json
+@@ -201,7 +201,9 @@
+         "metal",
+         "fontconfig",
+         "harfbuzz",
+-        "icu"
++        "icu",
++        "jpeg",
++        "pdf"
+       ]
+     },
+     {
+@@ -212,6 +214,8 @@
+         "freetype",
+         "harfbuzz",
+         "icu",
++        "jpeg",
++        "pdf",
+         "direct3d"
+       ]
+     },
+@@ -224,6 +228,8 @@
+         "fontconfig",
+         "harfbuzz",
+         "icu",
++        "jpeg",
++        "pdf",
+         "vulkan"
+       ]
+     },
+@@ -232,6 +238,8 @@
+       "platform": "android",
+       "default-features": false,
+       "features": [
++        "jpeg",
++        "pdf",
+         "vulkan"
+       ]
+     },

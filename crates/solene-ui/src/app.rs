@@ -3,7 +3,7 @@
 use rune::{App, AppSpec, ColorScheme, SharedWindowSpec, Titlebar};
 use solene_core::ConfigStore;
 use solene_engine::Engine;
-use solene_store::Store;
+use solene_store::{Geometry, Store};
 
 use crate::shell::{self, Shell};
 use crate::state::{
@@ -95,17 +95,22 @@ fn build_app(state: State, initial_scheme: ColorScheme) -> App<Shell> {
     } else {
         "Solene"
     };
-    let mut spec = AppSpec::without_init(
-        title,
-        (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT),
-        shell::view,
-    );
+    let geometry = state.geometry;
+    let mut spec = AppSpec::without_init(title, window_size(geometry), shell::view);
     spec.min_size = Some(MIN_SIZE);
     spec.scenes = scenes();
     spec.setup = Some(shell::setup);
     spec.poll = Some(shell::poll);
     spec.on_key = Some(shell::key);
-    spec.with_state(Shell::from(state))
+    let mut app = spec.with_state(Shell::from(state));
+    if let Some(geometry) = geometry {
+        app = app.maximized(geometry.maximized);
+        // Wayland places windows itself and never told us where this one was.
+        if (geometry.x, geometry.y) != (0, 0) {
+            app = app.logical_position((geometry.x.into(), geometry.y.into()));
+        }
+    }
+    app.on_placement(shell::placement)
         .titlebar(titlebar())
         .color_scheme(initial_scheme)
         .keep_running()
@@ -117,6 +122,16 @@ fn build_app(state: State, initial_scheme: ColorScheme) -> App<Shell> {
         .on_clipboard_change(shell::clipboard)
 }
 
+/// The size from last time, within sane limits.
+fn window_size(geometry: Option<Geometry>) -> (f32, f32) {
+    geometry.map_or((DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT), |g| {
+        (
+            (g.width as f32).clamp(MIN_SIZE.0, 16_000.0),
+            (g.height as f32).clamp(MIN_SIZE.1, 16_000.0),
+        )
+    })
+}
+
 fn titlebar() -> Titlebar {
     Titlebar::new(TOOLBAR_HEIGHT)
         .controls(false)
@@ -124,9 +139,8 @@ fn titlebar() -> Titlebar {
 }
 
 /// Any window after the first.
-pub(crate) fn window_spec(key: String) -> SharedWindowSpec<Shell> {
-    let size = (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT);
-    SharedWindowSpec::new(key, "Solene", size, shell::view)
+pub(crate) fn window_spec(key: String, geometry: Option<Geometry>) -> SharedWindowSpec<Shell> {
+    SharedWindowSpec::new(key, "Solene", window_size(geometry), shell::view)
         .min_size(MIN_SIZE)
         .poll(shell::poll)
         .on_key(shell::key)
@@ -159,8 +173,10 @@ pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, opti
     };
     let store = data_dir.map_or_else(Store::in_memory, |dir| Store::open(&dir));
     let hub = shell::Hub::new(engine);
+    let geometry = store.session().previous().first().and_then(|w| w.geometry);
     let mut state = State::new_for_app(hub.port(0), config_store, store);
     state.hub = Some(hub);
+    state.geometry = geometry;
     if let Some(theme) = options
         .theme
         .as_deref()

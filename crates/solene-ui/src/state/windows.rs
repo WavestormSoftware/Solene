@@ -25,7 +25,39 @@ impl State {
         state.hub = self.hub.clone();
         state.window_id = window;
         state.private_window = self.private_window;
+        state.geometry = self.geometry.map(|geometry| solene_store::Geometry {
+            maximized: false,
+            ..geometry
+        });
         state
+    }
+
+    fn geometry_mut(&mut self) -> &mut solene_store::Geometry {
+        self.geometry.get_or_insert(solene_store::Geometry {
+            x: 0,
+            y: 0,
+            width: DEFAULT_WINDOW_WIDTH as i32,
+            height: DEFAULT_WINDOW_HEIGHT as i32,
+            maximized: false,
+        })
+    }
+
+    /// Remember the size to come back to. A maximized window keeps the one it
+    /// had before.
+    pub(crate) fn window_resized(&mut self, width: f32, height: f32, tx: &mut Tx) {
+        let maximized = tx.window_maximized();
+        let geometry = self.geometry_mut();
+        geometry.maximized = maximized;
+        if !maximized && width > 0.0 && height > 0.0 {
+            geometry.width = width.round() as i32;
+            geometry.height = height.round() as i32;
+        }
+    }
+
+    /// Only X11 tells where a window is.
+    pub(crate) fn window_moved(&mut self, x: i32, y: i32) {
+        let geometry = self.geometry_mut();
+        (geometry.x, geometry.y) = (x, y);
     }
 
     pub(crate) fn detach_tab(&mut self, id: TabId) -> Option<MovedTab> {

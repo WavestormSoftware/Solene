@@ -236,7 +236,7 @@ index 00000000..3c11c8de
 +
 +}
 diff --git a/Libraries/LibWebView/Application.cpp b/Libraries/LibWebView/Application.cpp
-index 3aba958a..aa190d40 100644
+index 0f21af47..0ff19ec9 100644
 --- a/Libraries/LibWebView/Application.cpp
 +++ b/Libraries/LibWebView/Application.cpp
 @@ -93,6 +93,7 @@
@@ -255,7 +255,7 @@ index 3aba958a..aa190d40 100644
          .maximum_site_request_servers = maximum_site_request_servers.value_or(RequestServerOptions {}.maximum_site_request_servers),
      };
  
-@@ -2885,6 +2887,30 @@ static void notify_devtools_of_storage_change(StorageJar& jar, StorageChange con
+@@ -2934,6 +2936,30 @@ static void notify_devtools_of_storage_change(StorageJar& jar, StorageChange con
      });
  }
  
@@ -287,7 +287,7 @@ index 3aba958a..aa190d40 100644
  {
      m_default_session = BrowsingSession::create(IsPrivate::No);
 diff --git a/Libraries/LibWebView/Application.h b/Libraries/LibWebView/Application.h
-index 2a2d6fde..4055fb14 100644
+index addcdfe8..4e093451 100644
 --- a/Libraries/LibWebView/Application.h
 +++ b/Libraries/LibWebView/Application.h
 @@ -113,6 +113,15 @@ public:
@@ -734,7 +734,7 @@ index 6b732f65..df1aaa3e 100644
      void web_request_interception_changed();
  
 diff --git a/Libraries/LibWebView/ViewImplementation.cpp b/Libraries/LibWebView/ViewImplementation.cpp
-index a05fb13f..7b1fb7cd 100644
+index 63c5748b..4b9b414b 100644
 --- a/Libraries/LibWebView/ViewImplementation.cpp
 +++ b/Libraries/LibWebView/ViewImplementation.cpp
 @@ -275,6 +275,13 @@ URL::URL ViewImplementation::url() const
@@ -752,10 +752,10 @@ index a05fb13f..7b1fb7cd 100644
  {
      // The source arrives as an about:srcdoc document, after the about:blank of a new tab; any other URL means the view
 diff --git a/Libraries/LibWebView/ViewImplementation.h b/Libraries/LibWebView/ViewImplementation.h
-index 817e8c89..0a8c0abd 100644
+index f72fd6fe..f9a449d8 100644
 --- a/Libraries/LibWebView/ViewImplementation.h
 +++ b/Libraries/LibWebView/ViewImplementation.h
-@@ -78,6 +78,7 @@
+@@ -79,6 +79,7 @@
  #include <LibWebView/BrowsingSession.h>
  #include <LibWebView/CanonicalTraversable.h>
  #include <LibWebView/CaptureAuthorizer.h>
@@ -763,7 +763,7 @@ index 817e8c89..0a8c0abd 100644
  #include <LibWebView/ContentBlocking.h>
  #include <LibWebView/ContextMenuRequest.h>
  #include <LibWebView/DiscardBlockers.h>
-@@ -243,6 +244,9 @@ public:
+@@ -245,6 +246,9 @@ public:
      void set_text_fragment_indication_visibility(Badge<WebContentPage>, bool);
      // The URL of the tab's active document.
      URL::URL url() const;
