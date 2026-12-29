@@ -3,8 +3,8 @@
 
 #include <AK/JsonArray.h>
 #include <AK/JsonValue.h>
-#include <LibURL/Parser.h>
 #include <LibWebView/ExtensionActions.h>
+#include <LibWebView/ExtensionTabs.h>
 #include <LibWebView/Settings.h>
 
 namespace solene {
@@ -191,34 +191,57 @@ void BridgeEngine::handle(commands::ExtensionOpenOptions const& command)
         reply_error(command, Failure::Backend, "No loaded extension has this ID"sv);
         return;
     }
-    auto options_url = extension->options_url();
-    if (!options_url.has_value()) {
-        reply_error(command, Failure::Backend, "The extension has no options page"sv);
-        return;
-    }
     if (!extension->may_run_in(opener->is_private())) {
         reply_error(command, Failure::Backend, "The extension does not run in private browsing"sv);
         return;
     }
-    auto id = m_next_view_id++;
-    auto view = std::make_unique<BridgeView>(*this, id, opener->device_viewport_size(), opener->device_scale(),
-        opener->is_private(), m_theme, true, opener->bridge_id());
-    view->set_pending_initial_url(*options_url);
-    if (auto result = view->initialize(Web::HTML::VisibilityState::Visible); result.is_error()) {
-        reply_error(command, Failure::Backend, "Unable to open the options page"sv);
+    if (auto result = WebView::ExtensionTabs::open_options_page(*extension, *opener); result.is_error()) {
+        auto error = result.error().to_byte_string();
+        reply_error(command, Failure::Backend, error.view());
         return;
     }
+    reply_ok(command);
+}
+
+Optional<WebView::ViewImplementation&> BridgeEngine::open_blank_new_tab(bool activate, WebView::ViewImplementation const* source, bool may_be_private)
+{
+    if (m_tearing_down)
+        return {};
+    // A popup or sidebar opens tabs next to the tab it belongs to. A background page belongs to none.
+    auto* opener = source ? find_bridge_view_by_impl(*source) : nullptr;
+    if (opener && opener->opener_id() != 0 && (opener->is_extension_popup() || opener->extension_sidebar_window().has_value()))
+        opener = find_bridge_view(opener->opener_id());
+    if (!opener)
+        opener = find_bridge_view(m_current_tab);
+    // Every window of a private profile is private, so its tabs never reach a normal one.
+    if (opener && (!source && !may_be_private && !m_private_profile && opener->is_private() == WebView::IsPrivate::Yes))
+        return {};
+    // The start page has no view to open next to. The host gives the tab its size once it shows it.
+    auto size = opener ? opener->device_viewport_size() : Web::DevicePixelSize { 1280, 800 };
+    auto scale = opener ? opener->device_scale() : 1.0;
+    auto is_private = opener ? opener->is_private() : m_private_profile ? WebView::IsPrivate::Yes : WebView::IsPrivate::No;
+    auto opener_id = opener ? opener->bridge_id() : 0;
+
+    auto id = m_next_view_id++;
+    auto view = std::make_unique<BridgeView>(*this, id, size, scale, is_private, m_theme, true, opener_id);
+    view->set_waiting_for_initial_about_blank(false);
+    if (auto result = view->initialize(Web::HTML::VisibilityState::Visible); result.is_error()) {
+        warnln("solene-bridge: failed to open a tab for an extension: {}", result.error());
+        return {};
+    }
+    auto& opened = *view;
     m_views.emplace(id, std::move(view));
     auto popup_id = m_next_popup_id++;
     m_pending_popups.emplace(popup_id, id);
     emit(events::PopupRequested {
         .popup_id = popup_id,
-        .opener = opener->bridge_id(),
-        .url = options_url->serialize(),
-        .activate = true,
+        .opener = opener ? Optional<u64> { opener_id } : Optional<u64> {},
+        .url = "about:blank"_string,
+        .activate = activate,
         .is_popup = false,
+        .trusted = true,
     });
-    reply_ok(command);
+    return opened;
 }
 
 void BridgeEngine::handle(commands::ExtensionToggleSidebar const& command)

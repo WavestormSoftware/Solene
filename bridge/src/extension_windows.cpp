@@ -122,12 +122,18 @@ void BridgeEngine::handle(commands::ExtensionWindowReport const& command)
                 report.view_ids.append({});
         }
     }
+    // New tabs open next to this one. A popup window holds no other tabs.
+    bool holds_tabs = !report.is_popup && !report.is_closing;
+    if (holds_tabs)
+        m_current_tab = 0;
     if (auto current = root.get_u64("current_index"sv); current.has_value()) {
         if (*current > std::numeric_limits<u32>::max()) {
             reply_error(command, Failure::InvalidRequest, "invalid current index"sv);
             return;
         }
         report.current_index = static_cast<u32>(*current);
+        if (auto array = root.get_array("view_ids"sv); holds_tabs && array.has_value() && *current < array->size())
+            m_current_tab = array->at(*current).get_u64().value_or(0);
     }
     if (auto moved = root.get_u64("moved_view_id"sv); moved.has_value()) {
         if (auto* view = find_bridge_view(*moved))

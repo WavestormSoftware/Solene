@@ -1621,6 +1621,7 @@ mod tests {
                 url: "https://example.com/popup".to_string(),
                 activate: true,
                 is_popup: false,
+                trusted: false,
             },
         );
         assert!(!state.drain_engine());
@@ -1684,6 +1685,7 @@ mod tests {
                 url: "https://example.com/background".to_string(),
                 activate: false,
                 is_popup: false,
+                trusted: false,
             },
         );
         state.drain_engine();

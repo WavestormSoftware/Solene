@@ -811,7 +811,15 @@ impl State {
                 url,
                 activate,
                 is_popup,
-            } => self.on_popup_requested(popup_id, opener, url, activate, is_popup),
+                trusted,
+            } => self.on_popup_requested(popup_id, opener, url, activate, is_popup, trusted),
+            EngineEvent::TabActivationRequested { view_id } => match self.tab_for_view(view_id) {
+                Some(tab) => {
+                    self.select_tab(tab);
+                    true
+                }
+                None => false,
+            },
             EngineEvent::CursorChanged { view_id, cursor } => {
                 let mapped = input_map::cursor_from_engine(cursor);
                 let active = self.visible_views().contains(&view_id)

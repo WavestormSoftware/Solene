@@ -545,6 +545,7 @@ public:
     void defer_or_release_backing_store(BridgeView& view, i32 bitmap_id);
     void clear_view_frame_accounting(u64 view_id);
 
+    Optional<WebView::ViewImplementation&> open_blank_new_tab(bool activate, WebView::ViewImplementation const* source, bool may_be_private);
     String create_popup_view(BridgeView& opener, WebView::CanonicalTraversable& traversable,
         bool activate_tab, bool is_popup);
     void request_view_close_from_page(u64 view_id);
@@ -612,6 +613,8 @@ private:
     // Where the user typed, clicked or navigated last.
     u64 m_last_used_view { 0 };
     u64 m_next_popup_id { 1 };
+    // The view of the tab that the host shows, or 0 for a page of its own.
+    u64 m_current_tab { 0 };
     u64 m_next_frame_id { 1 };
     u64 m_next_dialog_id { 1 };
     u64 m_next_clipboard_read_id { 1 };

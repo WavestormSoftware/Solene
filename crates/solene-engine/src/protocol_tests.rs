@@ -176,6 +176,7 @@ fn events_answer_which_view_and_request_they_belong_to() {
         url: String::new(),
         activate: true,
         is_popup: false,
+        trusted: false,
     };
     assert_eq!((popup.view_id(), popup.request_id()), (Some(VIEW), None));
     let picker = EngineEvent::FilePickerRequested(FilePickerRequest {

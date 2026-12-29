@@ -1224,6 +1224,13 @@ event PopupRequested {
     url: str
     activate: bool
     is_popup: bool
+    /// The browser or an extension opens it, not a page, so nothing blocks it.
+    trusted: bool
+}
+
+/// An extension asked to show this tab.
+event TabActivationRequested {
+    view_id: view
 }
 
 /// A page asked for a small window with its video, which is a view of its own.

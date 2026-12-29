@@ -276,6 +276,7 @@ fn popup_without_user_action_is_blocked_with_allow_for_site_notice() {
             url: "https://ads.example/pop".to_string(),
             activate: true,
             is_popup: true,
+            trusted: false,
         },
     );
     assert!(state.drain_engine(), "blocked popup inserts a notice");
@@ -342,6 +343,7 @@ fn popup_without_user_action_is_blocked_with_allow_for_site_notice() {
             url: "https://ads.example/again".to_string(),
             activate: false,
             is_popup: false,
+            trusted: false,
         },
     );
     assert!(!rt.state.drain_engine());
@@ -368,6 +370,7 @@ fn popup_with_recent_user_action_is_accepted_and_notice_clears_on_navigation() {
             url: "https://example.com/popup".to_string(),
             activate: false,
             is_popup: false,
+            trusted: false,
         },
     );
     assert!(!state.drain_engine());
@@ -392,6 +395,7 @@ fn popup_with_recent_user_action_is_accepted_and_notice_clears_on_navigation() {
             url: "https://example.com/popup".to_string(),
             activate: true,
             is_popup: true,
+            trusted: false,
         },
     );
     assert!(state.drain_engine());
@@ -422,6 +426,7 @@ fn popup_gesture_is_single_use_and_cleared_by_navigation_and_tab_switch() {
             url: "https://news.example/one".to_string(),
             activate: false,
             is_popup: false,
+            trusted: false,
         },
     );
     assert!(!state.drain_engine());
@@ -439,6 +444,7 @@ fn popup_gesture_is_single_use_and_cleared_by_navigation_and_tab_switch() {
             url: "https://news.example/two".to_string(),
             activate: false,
             is_popup: true,
+            trusted: false,
         },
     );
     assert!(state.drain_engine());
@@ -472,6 +478,7 @@ fn popup_gesture_is_single_use_and_cleared_by_navigation_and_tab_switch() {
             url: "https://other.example/pop".to_string(),
             activate: false,
             is_popup: true,
+            trusted: false,
         },
     );
     assert!(state.drain_engine());
@@ -496,6 +503,7 @@ fn popup_gesture_is_single_use_and_cleared_by_navigation_and_tab_switch() {
             url: "https://background.example/pop".to_string(),
             activate: false,
             is_popup: true,
+            trusted: false,
         },
     );
     assert!(state.drain_engine());
@@ -519,6 +527,7 @@ fn popup_allowlist_is_origin_scoped_and_private_isolation_is_kept() {
             url: "https://news.example/one".to_string(),
             activate: false,
             is_popup: true,
+            trusted: false,
         },
     );
     assert!(state.drain_engine());
@@ -536,6 +545,7 @@ fn popup_allowlist_is_origin_scoped_and_private_isolation_is_kept() {
             url: "https://news.example/two".to_string(),
             activate: false,
             is_popup: false,
+            trusted: false,
         },
     );
     assert!(!state.drain_engine());
@@ -561,6 +571,7 @@ fn popup_allowlist_is_origin_scoped_and_private_isolation_is_kept() {
                 url: "https://other.example/pop".to_string(),
                 activate: false,
                 is_popup: true,
+                trusted: false,
             },
         );
         assert!(state.drain_engine());
@@ -588,6 +599,7 @@ fn popup_allowlist_is_origin_scoped_and_private_isolation_is_kept() {
             url: "https://private.example/pop".to_string(),
             activate: true,
             is_popup: true,
+            trusted: false,
         },
     );
     assert!(!state.drain_engine());
@@ -824,6 +836,7 @@ fn popup_gesture_only_accepts_deliberate_activation_input_and_short_window() {
                 url: "https://example.com/late-pop".to_string(),
                 activate: true,
                 is_popup: true,
+                trusted: false,
             },
         );
         assert!(state.drain_engine());

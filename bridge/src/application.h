@@ -92,6 +92,14 @@ public:
             WebView::Application::show_extension_notice(title, text);
     }
 
+    // Extensions and the pages of the browser open tabs here; pages use `on_new_web_view`.
+    virtual Optional<WebView::ViewImplementation&> open_blank_new_tab(Web::HTML::ActivateTab activate, WebView::ViewImplementation const* source, MayBePrivate may_be_private) const override
+    {
+        if (!m_engine)
+            return {};
+        return m_engine->open_blank_new_tab(activate == Web::HTML::ActivateTab::Yes, source, may_be_private == MayBePrivate::Yes);
+    }
+
     virtual bool supports_picture_in_picture() const override { return true; }
 
     virtual OwnPtr<WebView::PictureInPictureWindow> create_picture_in_picture_window(WebView::WebContentPage& page, WebView::CanonicalTraversable& traversable, Gfx::IntSize video_size) override
