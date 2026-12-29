@@ -899,6 +899,7 @@ impl State {
             | EngineEvent::ColorRequested { .. }
             | EngineEvent::DateRequested(_)
             | EngineEvent::PickerClosed { .. }
+            | EngineEvent::LocationRequested
             | EngineEvent::NotificationShown(_)
             | EngineEvent::NotificationClosed { .. }
             | EngineEvent::ExternalLinkRequested { .. }

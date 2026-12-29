@@ -1,6 +1,7 @@
 //! The site panel under the lock, permission questions and blocked pop-ups.
 
 mod facts;
+mod location;
 mod names;
 mod notify;
 mod panel;
@@ -77,6 +78,7 @@ pub(crate) fn event(s: &mut State, event: &EngineEvent) -> bool {
                 facts.asked.push(request.permission);
             }
         }
+        EngineEvent::LocationRequested => location::look_up(s),
         EngineEvent::NotificationShown(note) => notify::show(s, note),
         EngineEvent::NotificationClosed { notification_id } => notify::close(s, *notification_id),
         EngineEvent::ViewClosed { view_id } => {

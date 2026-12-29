@@ -34,9 +34,10 @@ use crate::state::{SceneEntry, State};
 use crate::theme::ThemeTokens;
 
 pub(crate) use blocking::{
-    blocking_for_site, scripts_for_site, set_blocking_for_site, set_my_rules, set_scripts_for_site,
-    status, update_now,
+    blocking_for_site, scripts_for_site, set_blocking_for_site, set_scripts_for_site,
 };
+#[cfg(test)]
+pub(crate) use blocking::{set_my_rules, status, update_now};
 #[allow(unused)]
 pub(crate) use clear::{Forget, clear_data, on_exit};
 pub(crate) use https::{before_load, continue_to_site, is_held, retry, typed, typed_address};

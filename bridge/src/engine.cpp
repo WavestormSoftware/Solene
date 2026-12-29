@@ -176,6 +176,8 @@ void BridgeEngine::run()
             app_directory = LexicalPath::join(ByteString { SOLENE_BRIDGE_DEFAULT_SDK_DIR }, "bin"sv).string();
         }
 
+        // The engine looks for a source of positions while it starts, to know whether sites can ask for one.
+        initialize_location();
         auto app_or_error = BridgeApplication::create(app_arguments, Optional<ByteString> { app_directory }, smoke_test,
             std::function<void()> { [this] {
                 emit(events::ShutdownRequested {});
@@ -254,6 +256,8 @@ void BridgeEngine::run()
             static_cast<BridgeApplication&>(*application).detach_engine();
         }
     }
+
+    shutdown_location();
 
     // The Application is gone and its helper connections are closed; make sure no helper or the
     // LibWebView zygote (kept in a static after Application teardown) is left behind.

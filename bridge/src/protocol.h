@@ -13,7 +13,7 @@
 
 namespace solene::protocol {
 
-inline constexpr u64 HASH = 0x4daaae18cc57f0f7;
+inline constexpr u64 HASH = 0xfbe95e8cc5a0b13a;
 
 struct ViewportSize {
     u32 width { 0 };
@@ -484,6 +484,20 @@ struct Indicators {
 struct HistoryStep {
     String url {};
     String title {};
+};
+
+struct Location {
+    f64 latitude { 0 };
+    f64 longitude { 0 };
+    // In metres, like the others.
+    f64 accuracy { 0 };
+    Optional<f64> altitude {};
+};
+
+enum class LocationError : u8 {
+    Denied,
+    Unavailable,
+    Timeout,
 };
 
 struct PageNotification {
@@ -1228,27 +1242,34 @@ struct CloseNotification {
     u64 notification_id { 0 };
 };
 
-struct SetPreferences {
+// The answer to every `LocationRequested` so far.
+struct SetLocation {
     static constexpr u16 TAG = 79;
+    u64 request_id { 0 };
+    Variant<protocol::Location, protocol::LocationError> location { protocol::Location {} };
+};
+
+struct SetPreferences {
+    static constexpr u16 TAG = 80;
     u64 request_id { 0 };
     protocol::Preferences preferences {};
 };
 
 struct SetProxy {
-    static constexpr u16 TAG = 80;
+    static constexpr u16 TAG = 81;
     u64 request_id { 0 };
     protocol::ProxyOptions proxy {};
 };
 
 // Answers `SiteInfoResult`.
 struct GetSiteInfo {
-    static constexpr u16 TAG = 81;
+    static constexpr u16 TAG = 82;
     u64 request_id { 0 };
     u64 view_id { 0 };
 };
 
 struct SetSitePermission {
-    static constexpr u16 TAG = 82;
+    static constexpr u16 TAG = 83;
     u64 request_id { 0 };
     String origin {};
     protocol::PermissionKind permission {};
@@ -1257,45 +1278,45 @@ struct SetSitePermission {
 
 // Answers `SiteDataResult`.
 struct ListSiteData {
-    static constexpr u16 TAG = 83;
+    static constexpr u16 TAG = 84;
     u64 request_id { 0 };
 };
 
 // Forgets cookies and stored data of one registrable domain.
 struct ClearSite {
-    static constexpr u16 TAG = 84;
+    static constexpr u16 TAG = 85;
     u64 request_id { 0 };
     String site {};
 };
 
 struct ClearData {
-    static constexpr u16 TAG = 85;
+    static constexpr u16 TAG = 86;
     u64 request_id { 0 };
     protocol::ClearDataOptions options {};
 };
 
 // Adds a filter list, replaces its contents, or switches it.
 struct SetBlockList {
-    static constexpr u16 TAG = 86;
+    static constexpr u16 TAG = 87;
     u64 request_id { 0 };
     protocol::BlockList list {};
 };
 
 struct RemoveBlockList {
-    static constexpr u16 TAG = 87;
+    static constexpr u16 TAG = 88;
     u64 request_id { 0 };
     String id {};
 };
 
 // The user's own filter rules, one on each line.
 struct SetBlockRules {
-    static constexpr u16 TAG = 88;
+    static constexpr u16 TAG = 89;
     u64 request_id { 0 };
     String rules {};
 };
 
 struct SetBlockingForSite {
-    static constexpr u16 TAG = 89;
+    static constexpr u16 TAG = 90;
     u64 request_id { 0 };
     String site {};
     bool enabled { false };
@@ -1304,14 +1325,14 @@ struct SetBlockingForSite {
 // Loads something for Solene itself, such as a filter list. No cookies are
 // sent. Answers `Fetched`.
 struct Fetch {
-    static constexpr u16 TAG = 90;
+    static constexpr u16 TAG = 91;
     u64 request_id { 0 };
     String url {};
     u32 max_bytes { 0 };
 };
 
 struct FillLogin {
-    static constexpr u16 TAG = 91;
+    static constexpr u16 TAG = 92;
     u64 request_id { 0 };
     u64 view_id { 0 };
     String document {};
@@ -1322,19 +1343,19 @@ struct FillLogin {
 
 // Answers `Processes`.
 struct GetProcesses {
-    static constexpr u16 TAG = 92;
+    static constexpr u16 TAG = 93;
     u64 request_id { 0 };
 };
 
 struct EndProcess {
-    static constexpr u16 TAG = 93;
+    static constexpr u16 TAG = 94;
     u64 request_id { 0 };
     u32 pid { 0 };
 };
 
 // Starts or stops the server for remote developer tools. Answers `DevTools`.
 struct SetDevTools {
-    static constexpr u16 TAG = 94;
+    static constexpr u16 TAG = 95;
     u64 request_id { 0 };
     bool enabled { false };
 };
@@ -1421,6 +1442,7 @@ using Command = Variant<
     commands::AnswerDate,
     commands::ClickNotification,
     commands::CloseNotification,
+    commands::SetLocation,
     commands::SetPreferences,
     commands::SetProxy,
     commands::GetSiteInfo,
@@ -1744,32 +1766,37 @@ struct NotificationClosed {
     u64 notification_id { 0 };
 };
 
+// A page that may know the position asks for it. One question at a time.
+struct LocationRequested {
+    static constexpr u16 TAG = 49;
+};
+
 // A page wants to open an address that belongs to another app.
 struct ExternalLinkRequested {
-    static constexpr u16 TAG = 49;
+    static constexpr u16 TAG = 50;
     u64 view_id { 0 };
     String url {};
 };
 
 struct LoginFieldFocused {
-    static constexpr u16 TAG = 50;
+    static constexpr u16 TAG = 51;
     protocol::LoginField value {};
 };
 
 struct LoginFieldBlurred {
-    static constexpr u16 TAG = 51;
+    static constexpr u16 TAG = 52;
     u64 view_id { 0 };
 };
 
 // Sent after a form with a password; it does not mean the login worked.
 struct LoginSubmitted {
-    static constexpr u16 TAG = 52;
+    static constexpr u16 TAG = 53;
     protocol::SubmittedLogin value {};
 };
 
 // Blocked on this page since it started loading.
 struct PageBlockedChanged {
-    static constexpr u16 TAG = 53;
+    static constexpr u16 TAG = 54;
     u64 view_id { 0 };
     u64 total { 0 };
     Vector<protocol::BlockedHost> hosts {};
@@ -1777,13 +1804,13 @@ struct PageBlockedChanged {
 
 // Blocked in the whole browser since the last event.
 struct RequestsBlocked {
-    static constexpr u16 TAG = 54;
+    static constexpr u16 TAG = 55;
     u64 count { 0 };
     bool private_ { false };
 };
 
 struct ScreenshotReady {
-    static constexpr u16 TAG = 55;
+    static constexpr u16 TAG = 56;
     u64 request_id { 0 };
     u64 view_id { 0 };
     u32 width { 0 };
@@ -1793,7 +1820,7 @@ struct ScreenshotReady {
 
 // Opaque RGBA, 8 bits each, rows without padding.
 struct ThumbnailReady {
-    static constexpr u16 TAG = 56;
+    static constexpr u16 TAG = 57;
     u64 request_id { 0 };
     u64 view_id { 0 };
     u32 width { 0 };
@@ -1802,7 +1829,7 @@ struct ThumbnailReady {
 };
 
 struct PageSource {
-    static constexpr u16 TAG = 57;
+    static constexpr u16 TAG = 58;
     u64 request_id { 0 };
     u64 view_id { 0 };
     String url {};
@@ -1810,7 +1837,7 @@ struct PageSource {
 };
 
 struct ScriptResult {
-    static constexpr u16 TAG = 58;
+    static constexpr u16 TAG = 59;
     u64 request_id { 0 };
     u64 view_id { 0 };
     // The value as JSON.
@@ -1819,7 +1846,7 @@ struct ScriptResult {
 };
 
 struct ViewHistory {
-    static constexpr u16 TAG = 59;
+    static constexpr u16 TAG = 60;
     u64 request_id { 0 };
     u64 view_id { 0 };
     Vector<protocol::HistoryStep> entries {};
@@ -1827,7 +1854,7 @@ struct ViewHistory {
 };
 
 struct ViewSnapshot {
-    static constexpr u16 TAG = 60;
+    static constexpr u16 TAG = 61;
     u64 request_id { 0 };
     u64 view_id { 0 };
     // Empty when the page can't be brought back.
@@ -1835,20 +1862,20 @@ struct ViewSnapshot {
 };
 
 struct SiteInfoResult {
-    static constexpr u16 TAG = 61;
+    static constexpr u16 TAG = 62;
     u64 request_id { 0 };
     u64 view_id { 0 };
     protocol::SiteInfo info {};
 };
 
 struct SiteDataResult {
-    static constexpr u16 TAG = 62;
+    static constexpr u16 TAG = 63;
     u64 request_id { 0 };
     Vector<protocol::SiteData> sites {};
 };
 
 struct Fetched {
-    static constexpr u16 TAG = 63;
+    static constexpr u16 TAG = 64;
     u64 request_id { 0 };
     u32 status { 0 };
     Vector<u8> bytes {};
@@ -1856,13 +1883,13 @@ struct Fetched {
 };
 
 struct Processes {
-    static constexpr u16 TAG = 64;
+    static constexpr u16 TAG = 65;
     u64 request_id { 0 };
     Vector<protocol::ProcessInfo> processes {};
 };
 
 struct DevTools {
-    static constexpr u16 TAG = 65;
+    static constexpr u16 TAG = 66;
     u64 request_id { 0 };
     bool enabled { false };
     u32 port { 0 };
@@ -1871,7 +1898,7 @@ struct DevTools {
 // The engine host received a process termination signal (SIGINT/SIGTERM).
 // The host should shut the application down through its normal quit path.
 struct ShutdownRequested {
-    static constexpr u16 TAG = 66;
+    static constexpr u16 TAG = 67;
 };
 
 }
@@ -1926,6 +1953,7 @@ using Event = Variant<
     events::PickerClosed,
     events::NotificationShown,
     events::NotificationClosed,
+    events::LocationRequested,
     events::ExternalLinkRequested,
     events::LoginFieldFocused,
     events::LoginFieldBlurred,
@@ -2036,6 +2064,7 @@ void encode(Vector<u8>&, Message const&);
     M(AnswerDate) \
     M(ClickNotification) \
     M(CloseNotification) \
+    M(SetLocation) \
     M(SetPreferences) \
     M(SetProxy) \
     M(GetSiteInfo) \
@@ -2103,6 +2132,7 @@ void encode(Vector<u8>&, Message const&);
     M(PickerClosed) \
     M(NotificationShown) \
     M(NotificationClosed) \
+    M(LocationRequested) \
     M(ExternalLinkRequested) \
     M(LoginFieldFocused) \
     M(LoginFieldBlurred) \

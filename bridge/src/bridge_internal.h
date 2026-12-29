@@ -486,6 +486,8 @@ public:
     void initialize_media();
     void shutdown_media();
     void report_media(u64 internal_view_id);
+    void initialize_location();
+    void shutdown_location();
     void initialize_content_blocking();
     void shutdown_content_blocking();
     NonnullOwnPtr<WebView::NotificationBackend> create_notification_backend();

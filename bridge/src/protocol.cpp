@@ -704,6 +704,30 @@ struct Wire<protocol::HistoryStep> {
 };
 
 template<>
+struct Wire<protocol::Location> {
+    static constexpr size_t min_size = Wire<f64>::min_size + Wire<f64>::min_size + Wire<f64>::min_size + Wire<Optional<f64>>::min_size;
+    static void write(Writer& writer, protocol::Location const& value)
+    {
+        writer.write(value.latitude);
+        writer.write(value.longitude);
+        writer.write(value.accuracy);
+        writer.write(value.altitude);
+    }
+    static protocol::Location read(Reader& reader)
+    {
+        protocol::Location value;
+        value.latitude = reader.read<f64>();
+        value.longitude = reader.read<f64>();
+        value.accuracy = reader.read<f64>();
+        value.altitude = reader.read<Optional<f64>>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::LocationError> : EnumWire<protocol::LocationError, 3> { };
+
+template<>
 struct Wire<protocol::PageNotification> {
     static constexpr size_t min_size = Wire<u64>::min_size + Wire<Optional<u64>>::min_size + Wire<String>::min_size + Wire<String>::min_size + Wire<String>::min_size;
     static void write(Writer& writer, protocol::PageNotification const& value)
@@ -2579,6 +2603,23 @@ struct Wire<protocol::commands::CloseNotification> {
 };
 
 template<>
+struct Wire<protocol::commands::SetLocation> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<Variant<protocol::Location, protocol::LocationError>>::min_size;
+    static void write(Writer& writer, protocol::commands::SetLocation const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.location);
+    }
+    static protocol::commands::SetLocation read(Reader& reader)
+    {
+        protocol::commands::SetLocation value;
+        value.request_id = reader.read<u64>();
+        value.location = reader.read<Variant<protocol::Location, protocol::LocationError>>();
+        return value;
+    }
+};
+
+template<>
 struct Wire<protocol::commands::SetPreferences> {
     static constexpr size_t min_size = Wire<u64>::min_size + Wire<protocol::Preferences>::min_size;
     static void write(Writer& writer, protocol::commands::SetPreferences const& value)
@@ -3619,6 +3660,9 @@ struct Wire<protocol::events::NotificationClosed> {
 };
 
 template<>
+struct Wire<protocol::events::LocationRequested> : EmptyWire<protocol::events::LocationRequested> { };
+
+template<>
 struct Wire<protocol::events::ExternalLinkRequested> {
     static constexpr size_t min_size = Wire<u64>::min_size + Wire<String>::min_size;
     static void write(Writer& writer, protocol::events::ExternalLinkRequested const& value)
@@ -4017,6 +4061,7 @@ template void encode(Vector<u8>&, commands::AnswerColor const&);
 template void encode(Vector<u8>&, commands::AnswerDate const&);
 template void encode(Vector<u8>&, commands::ClickNotification const&);
 template void encode(Vector<u8>&, commands::CloseNotification const&);
+template void encode(Vector<u8>&, commands::SetLocation const&);
 template void encode(Vector<u8>&, commands::SetPreferences const&);
 template void encode(Vector<u8>&, commands::SetProxy const&);
 template void encode(Vector<u8>&, commands::GetSiteInfo const&);
@@ -4082,6 +4127,7 @@ template void encode(Vector<u8>&, events::DateRequested const&);
 template void encode(Vector<u8>&, events::PickerClosed const&);
 template void encode(Vector<u8>&, events::NotificationShown const&);
 template void encode(Vector<u8>&, events::NotificationClosed const&);
+template void encode(Vector<u8>&, events::LocationRequested const&);
 template void encode(Vector<u8>&, events::ExternalLinkRequested const&);
 template void encode(Vector<u8>&, events::LoginFieldFocused const&);
 template void encode(Vector<u8>&, events::LoginFieldBlurred const&);

@@ -59,6 +59,7 @@ add_library(solene_bridge SHARED
     src/pictures.cpp
     src/pickers.cpp
     src/media.cpp
+    src/location.cpp
     src/notifications.cpp
     src/content_blocking.cpp
     src/logins.cpp

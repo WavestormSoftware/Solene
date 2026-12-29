@@ -193,6 +193,7 @@ pub(crate) fn proxy_section(s: &State, t: &ThemeTokens) -> El {
 
 fn titled(t: &ThemeTokens, title: &str, rows: Vec<El>) -> El {
     col()
+        .key(title.to_string())
         .w_full()
         .gap(sp(t, 12.0))
         .child(ui::section_title(t, title))

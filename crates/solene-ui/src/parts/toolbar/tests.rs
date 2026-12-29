@@ -70,6 +70,7 @@ impl Bar {
             log,
             now: 0.0,
         };
+        bar.rt.on_key = Some(crate::shell::key);
         bar.frame();
         bar
     }

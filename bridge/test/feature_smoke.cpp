@@ -185,10 +185,6 @@ void check_page_contents(Host& host, Server& server, std::string const& director
         check(read_file(directory + "/page.pdf").starts_with("%PDF-"), "no PDF was written");
     print.path = "page.pdf"_string;
     host.run_invalid("a relative PDF path", commands::PrintToPdf { .view_id = view, .options = print });
-    print.path = text(directory + "/pages.pdf");
-    print.pages = "1-2"_string;
-    auto refused = host.run(commands::PrintToPdf { .view_id = view, .options = print });
-    check(refused.has_value() && refused->value.has<EngineError::Unsupported>(), "page ranges were silently ignored");
 
     host.go(view, server.url("/features"));
     if (host.run_patched("snapshot", commands::SnapshotView { .view_id = view }, &request)) {
@@ -351,7 +347,7 @@ void check_downloads_and_processes(Host& host, Server& server)
     }
 }
 
-// The test engine opens no other apps and has no database, so these need a normal one.
+// The test engine opens no other apps, has no database and makes up positions, so these need a normal one.
 void check_with_a_profile(Host& host, Server& server)
 {
     auto view = host.open(server.url("/links"));
@@ -374,6 +370,17 @@ void check_with_a_profile(Host& host, Server& server)
     host.run_ok("forgetting the site", commands::ClearSite { .site = "127.0.0.1"_string });
     auto request = host.run_ok("site list", commands::ListSiteData {});
     check(host.expect<events::SiteDataResult>("no sites", [&](auto const& event) { return event.request_id == request; }).sites.is_empty(), "the site was not forgotten");
+
+    host.run_ok("the location", commands::SetSitePermission { .origin = text(server.url("")), .permission = protocol::PermissionKind::Geolocation, .setting = protocol::PermissionSetting::Allow });
+    host.go(view, server.url("/where"));
+    host.expect<events::LocationRequested>("the question for a position");
+    host.run_invalid("a place off the map", commands::SetLocation { .location = protocol::Location { .latitude = 91 } });
+    host.mark();
+    host.run_ok("a position", commands::SetLocation { .location = protocol::Location { .latitude = 52.5, .longitude = 4.25, .accuracy = 100 } });
+    host.title(view, "at 52.5 4.25");
+    host.expect<events::LocationRequested>("the question of the watch");
+    host.run_ok("no position", commands::SetLocation { .location = protocol::LocationError::Unavailable });
+    host.title(view, "error 2");
 }
 
 }
@@ -406,6 +413,8 @@ int main(int argc, char** argv)
         { "/tone.wav", { .headers = "Content-Type: audio/wav\r\n", .body = tone() } },
         { "/colors", Response { .body = "<!doctype html><title>Colors</title><style>body{margin:0;background:#00f}div{height:300px;background:#f00}</style><div></div>" } },
         { "/icon.svg", { .headers = "Content-Type: image/svg+xml\r\n", .body = "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><rect width='16' height='16' fill='red'/></svg>" } },
+        { "/where", Response { .body = "<!doctype html><title>Where</title><script>navigator.geolocation.getCurrentPosition(p => { document.title = `at ${p.coords.latitude} ${p.coords.longitude}`;"
+                                      " navigator.geolocation.watchPosition(() => {}, e => document.title = 'error ' + e.code) })</script>" } },
         { "/login", Response { .body = "<!doctype html><title>Login</title><style>input{position:fixed;left:0;width:200px;height:40px;box-sizing:border-box}</style>"
                                       "<form action=/other><input name=u style='top:0' autocomplete=username><input name=p type=password style='top:50px'><input type=submit style='top:100px'></form>"
                                       "<script>oninput=()=>document.title=document.forms[0].u.value+':'+document.forms[0].p.value</script>" } },

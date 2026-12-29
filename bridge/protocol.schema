@@ -467,6 +467,20 @@ struct HistoryStep {
     title: str
 }
 
+struct Location {
+    latitude: f64
+    longitude: f64
+    /// In metres, like the others.
+    accuracy: f64
+    altitude: opt<f64>
+}
+
+enum LocationError {
+    Denied
+    Unavailable
+    Timeout
+}
+
 struct PageNotification {
     notification_id: u64
     view_id: opt<view>
@@ -1049,6 +1063,11 @@ command CloseNotification {
     notification_id: u64
 }
 
+/// The answer to every `LocationRequested` so far.
+command SetLocation {
+    location: result<Location, LocationError>
+}
+
 command SetPreferences {
     preferences: Preferences
 }
@@ -1366,6 +1385,9 @@ event NotificationShown(PageNotification)
 event NotificationClosed {
     notification_id: u64
 }
+
+/// A page that may know the position asks for it. One question at a time.
+event LocationRequested
 
 /// A page wants to open an address that belongs to another app.
 event ExternalLinkRequested {

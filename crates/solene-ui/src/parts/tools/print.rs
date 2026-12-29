@@ -556,9 +556,7 @@ mod tests {
             rt.wait();
             rt.change(move |s, _| s.parts.tools.print.pages = TextEdit::new(pages));
             rt.click("print-save");
-            rt.rt
-                .resolve_file_dialog(Some(path.clone().into()))
-                .unwrap();
+            rt.rt.resolve_file_dialog(Some(path.clone())).unwrap();
             rt.settle();
             printed(&mut rt);
             let last = rt.notices().last().unwrap().to_string();

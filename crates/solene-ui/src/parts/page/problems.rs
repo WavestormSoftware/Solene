@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rune::{Align, El, Icon, ScrollSpec, TextStyle, col, el, row};
+use rune::{El, Icon, ScrollSpec, TextStyle, col, el, row};
 use solene_core::{TabId, TabState};
 use solene_engine::EngineEvent;
 
@@ -491,7 +491,6 @@ fn facts(t: &ThemeTokens, tab: &TabState, message: &str) -> El {
         .mt(sp(t, 8.0))
         .padding(sp(t, 12.0))
         .gap(sp(t, 6.0))
-        .align(Align::Start)
         .fill(t.address_bg)
         .child(fact("Address", &tab.url))
         .child(fact("Engine", said));

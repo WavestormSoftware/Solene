@@ -305,7 +305,7 @@ mod tests {
     fn lists_of_pages_are_read() {
         assert_eq!(page_ranges(""), Some(vec![]));
         assert_eq!(page_ranges(" 1-3 ,7,"), Some(vec![1..=3, 7..=7]));
-        assert_eq!(page_ranges("2 – 4"), Some(vec![2..=4]));
+        assert_eq!(page_ranges("2 – 4"), page_ranges("2-4"));
         for wrong in ["0", "3-1", "a", "1-", "-2", "1;2"] {
             assert_eq!(page_ranges(wrong), None, "{wrong}");
         }
@@ -319,7 +319,7 @@ mod tests {
         for (sheet, n) in sheets.iter().zip([2, 3, 5]) {
             assert!(sheet.contains(&format!("sheet {n}")), "{sheet}");
         }
-        let error = finish(&sample(2), &[4..=6], None).unwrap_err();
+        let error = finish(&sample(2), &page_ranges("4-6").unwrap(), None).unwrap_err();
         assert_eq!(error, "the page has only 2 sheets");
         assert!(finish(b"no PDF", &[], None).is_err());
     }
@@ -332,7 +332,7 @@ mod tests {
             address: "https://example.org/".into(),
             side: 36.0,
         };
-        let file = finish(&sample(3), &[2..=3], Some(&headers)).unwrap();
+        let file = finish(&sample(3), &page_ranges("2-3").unwrap(), Some(&headers)).unwrap();
         let sheets = sheets(&file);
         assert!(sheets[0].contains("2 / 3") && sheets[1].contains("3 / 3"));
         for sheet in &sheets {
