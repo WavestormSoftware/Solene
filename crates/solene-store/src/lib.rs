@@ -7,6 +7,7 @@
 
 pub mod address;
 mod bookmarks;
+mod clear;
 mod closed;
 mod db;
 mod downloads;
@@ -14,6 +15,7 @@ mod favourites;
 mod groups;
 mod history;
 mod icons;
+pub mod import;
 mod legacy;
 mod schema;
 mod session;
@@ -23,6 +25,7 @@ mod store;
 mod time;
 
 pub use bookmarks::{Bookmark, BookmarkNode, Bookmarks, ImportedBookmark, ROOT};
+pub use clear::{ClearCategory, ClearRange};
 pub use closed::{Closed, ClosedEntry, ClosedItem};
 pub use downloads::{Download, DownloadState, Downloads};
 pub use favourites::{Favourite, Favourites};

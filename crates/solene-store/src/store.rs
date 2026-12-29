@@ -175,6 +175,10 @@ impl Store {
         self.0.db.flush();
     }
 
+    pub(crate) fn scrub(&self) {
+        self.0.db.scrub();
+    }
+
     /// The last problem with the database, for a notice in the UI.
     pub fn error(&self) -> Option<String> {
         self.0.db.error()
