@@ -1,7 +1,7 @@
 //! Tab, navigation, sidebar and menu actions.
 
 use super::*;
-use solene_core::Step;
+use solene_core::{Step, Trail};
 
 pub(crate) fn clamp_sidebar_width(width: f32) -> f32 {
     if width.is_finite() {
@@ -31,7 +31,7 @@ impl State {
         }
         self.browser.select_tab(id);
         self.menu = None;
-        self.suggestions_open = false;
+        self.close_suggestions();
         self.sync_address_after_tab_switch();
         self.sync_view_state();
         self.maybe_send_extension_window_report();
@@ -46,7 +46,7 @@ impl State {
         }
         if self.browser.select_tab(id) {
             self.menu = None;
-            self.suggestions_open = false;
+            self.close_suggestions();
             self.hovered_tab = None;
             self.sync_address_after_tab_switch();
             if self.browser.tab(id).is_some_and(|tab| tab.is_asleep()) {
@@ -114,7 +114,7 @@ impl State {
         if self.hovered_tab == Some(id) {
             self.hovered_tab = None;
         }
-        self.suggestions_open = false;
+        self.close_suggestions();
         self.sync_address_after_tab_switch();
         self.sync_view_state();
         self.maybe_send_extension_window_report();
@@ -354,24 +354,21 @@ impl State {
     }
 
     pub(crate) fn go_back(&mut self) {
-        self.step(-1);
+        self.travel(Trail::back);
     }
 
     pub(crate) fn go_forward(&mut self) {
-        self.step(1);
+        self.travel(Trail::forward);
     }
 
-    fn step(&mut self, direction: i32) {
+    /// Move through the tab's history and show what `go` arrives at.
+    pub(crate) fn travel(&mut self, go: impl FnOnce(&mut Trail) -> Option<Step>) {
         let Some(tab) = self.browser.active_tab_mut() else {
             return;
         };
         let tab_id = tab.id;
         let was_web = tab.trail.shows_web();
-        let step = if direction < 0 {
-            tab.trail.back()
-        } else {
-            tab.trail.forward()
-        };
+        let step = go(&mut tab.trail);
         match step {
             Some(Step::Internal { url, title }) => self.show_internal(tab_id, url, title),
             Some(Step::Web { delta, url, title }) => {
@@ -567,37 +564,39 @@ impl State {
         self.reload_or_stop();
     }
 
-    pub(crate) fn toggle_menu(&mut self, kind: MenuKind, tx: Option<&mut Tx>) {
+    /// Bring back a toolbar that hides itself, before something opens from it.
+    pub(crate) fn reveal_toolbar(&mut self) {
         if self.config.layout.frameless {
             self.frameless_revealed = true;
             self.frameless_hide_at = None;
         }
+    }
+
+    pub(crate) fn toggle_menu(&mut self, kind: MenuKind, tx: Option<&mut Tx>) {
+        self.reveal_toolbar();
         if self.menu == Some(kind) {
             self.close_menu(tx);
+            return;
+        }
+        self.menu = Some(kind);
+        self.popover = None;
+        self.parts.toolbar.more = false;
+        self.close_suggestions();
+        if let Some(tx) = tx {
+            tx.focus(kind.first_item_key(), tx.by_keys());
+            tx.motion(self.motion().standard());
         } else {
-            self.menu = Some(kind);
-            self.suggestions_open = false;
-            if let Some(tx) = tx {
-                tx.focus(kind.first_item_key(), true);
-            } else {
-                self.pending_focus = Some(kind.first_item_key().to_string());
-            }
+            self.pending_focus = Some(kind.first_item_key().to_string());
         }
     }
 
+    /// Focus goes back to what opened the menu; an item that wants it elsewhere
+    /// asks for it afterwards.
     pub(crate) fn close_menu(&mut self, tx: Option<&mut Tx>) {
         let Some(kind) = self.menu.take() else { return };
         if let Some(tx) = tx {
-            // Return focus to the menu trigger if focus was inside the menu and the trigger
-            // still exists on screen.
-            let trigger = kind.trigger_key();
-            let inside_menu = self
-                .focused_key
-                .as_deref()
-                .is_some_and(|key| key.starts_with("menu-item-") || key.contains("-item-"));
-            if inside_menu {
-                tx.focus(trigger, true);
-            }
+            tx.focus(kind.trigger_key(), tx.by_keys());
+            tx.motion(self.motion().quick());
         }
     }
 }

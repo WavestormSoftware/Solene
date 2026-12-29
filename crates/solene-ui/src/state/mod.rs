@@ -26,7 +26,7 @@ use crate::theme::ThemeTokens;
 
 pub(crate) const DEFAULT_WINDOW_WIDTH: f32 = 1280.0;
 pub(crate) const DEFAULT_WINDOW_HEIGHT: f32 = 800.0;
-pub(crate) const TOOLBAR_HEIGHT: f32 = 40.0;
+pub(crate) const TOOLBAR_HEIGHT: f32 = 46.0;
 pub(crate) const SIDEBAR_MIN: f32 = 160.0;
 pub(crate) const SIDEBAR_MAX: f32 = 360.0;
 pub(crate) const SIDEBAR_DEFAULT: f32 = 200.0;
@@ -85,16 +85,14 @@ pub(crate) enum MenuKind {
     Main,
     Profile,
     Extensions,
-    SiteControls,
 }
 
 impl MenuKind {
     pub(crate) fn first_item_key(self) -> &'static str {
         match self {
-            Self::Main => "menu-item-newtab",
-            Self::Profile => "profile-item-history",
+            Self::Main => "menu-tab.new",
+            Self::Profile => "menu-bookmarks.open",
             Self::Extensions => "extensions-item-install",
-            Self::SiteControls => "site-item-cookies",
         }
     }
 
@@ -103,16 +101,22 @@ impl MenuKind {
             Self::Main => "tb-main-menu",
             Self::Profile => "tb-profile",
             Self::Extensions => "tb-extensions",
-            Self::SiteControls => "site-controls",
         }
     }
 
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Main => "Main menu",
-            Self::Profile => "Profile menu",
-            Self::Extensions => "Extensions menu",
-            Self::SiteControls => "Site controls",
+            Self::Profile => "Your data",
+            Self::Extensions => "Extensions",
+        }
+    }
+
+    pub(crate) fn action(self) -> &'static str {
+        match self {
+            Self::Main => "menu.main",
+            Self::Profile => "menu.profile",
+            Self::Extensions => "menu.extensions",
         }
     }
 }
@@ -205,7 +209,6 @@ pub(crate) struct State {
     page_buttons: MouseButtons,
     held_page_keys: Vec<HeldPageKey>,
     wheel_gesture_active: bool,
-    last_address_sig: Option<AddressSig>,
     next_config_check: f64,
     applied_appearance: (AppearanceMode, bool),
     pub viewport: ViewportSize,
@@ -240,6 +243,7 @@ pub(crate) struct State {
 
 pub(crate) fn setup_state(s: &mut State, waker: Waker) {
     let wake: Waker = waker.clone();
+    crate::parts::toolbar::follow_desktop(waker.clone());
     s.install_render_waker(waker);
     s.engine.set_wake_callback(Some(Box::new(move || wake())));
     // Apply the configured search engine and the opt-in suggestions setting
@@ -264,7 +268,8 @@ pub(crate) fn poll_state(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         if s.defer_session_restore {
             s.defer_session_restore = false;
             s.restore_session_on_start();
-            s.sync_address_text_now();
+            // Someone may be typing already.
+            s.refresh_address_if_idle();
             changed = true;
         }
         if let Some(url) = s.pending_initial_url.take() {
@@ -380,7 +385,6 @@ impl State {
             page_buttons: MouseButtons::default(),
             held_page_keys: Vec::new(),
             wheel_gesture_active: false,
-            last_address_sig: None,
             next_config_check: 0.0,
             viewport: initial_viewport,
             extensions: ExtensionsUi::default(),
@@ -583,31 +587,11 @@ impl State {
     pub(crate) fn can_bookmark(&self) -> bool {
         self.browser
             .active_tab()
-            .is_some_and(|tab| !tab.is_new_tab())
-    }
-
-    pub(crate) fn site_security(&self) -> &'static str {
-        match self.browser.active_tab().map(|tab| tab.url.as_str()) {
-            Some(url) if url.starts_with("https://") => "Connection is secure",
-            Some(url) if url.starts_with("http://") => "Not secure",
-            Some(url) if url.starts_with("solene://") => "Solene page",
-            _ => "No site loaded",
-        }
+            .is_some_and(|tab| !tab.is_new_tab() && !is_solene_scheme(&tab.url))
     }
 
     pub(crate) fn shortcut_label(&self, action: &str) -> Option<String> {
         solene_core::keys::shortcut(&self.config, action)
-    }
-
-    pub(crate) fn suggestions(&self) -> Vec<Suggestion> {
-        if !self.suggestions_open {
-            return Vec::new();
-        }
-        suggestions_for_mode(
-            &self.config,
-            &self.address_edit.text,
-            !self.engine.capabilities().dmabuf_frames,
-        )
     }
 
     pub(crate) fn motion(&self) -> crate::theme::Motion {
@@ -1150,47 +1134,14 @@ impl State {
         match observed {
             Some(key) => {
                 if self.focused_key.as_deref() != Some(key.as_str()) {
-                    let was_address = self.address_focused;
-                    let now_address = key == "address-input";
                     self.focused_key = Some(key);
-                    if now_address && !was_address {
-                        self.address_focused = true;
-                        self.suggestions_open = false;
-                        self.selected_suggestion = 0;
-                        self.menu = None;
-                        self.address_edit.text = self.full_address_for_active();
-                        let len = self.address_edit.text.len();
-                        self.address_edit.set_selection(0, len);
-                        self.last_address_sig = Some(self.current_address_sig());
-                    } else if !now_address && was_address {
-                        self.address_focused = false;
-                        self.suggestions_open = false;
-                        let text = self.display_address_for_active();
-                        self.address_edit.text = text;
-                        let len = self.address_edit.text.len();
-                        self.address_edit.set_caret(len);
-                        self.last_address_sig = Some(self.current_address_sig());
-                    } else if now_address && was_address {
-                        // Focus arrived after a scene or shortcut already prepared the field.
-                        self.last_address_sig = Some(self.current_address_sig());
-                    }
                     changed = true;
                 }
             }
-            None => {
-                if let Some(previous) = self.focused_key.take() {
-                    if previous == "address-input" || self.address_focused {
-                        self.address_focused = false;
-                        self.suggestions_open = false;
-                        let text = self.display_address_for_active();
-                        self.address_edit.text = text;
-                        let len = self.address_edit.text.len();
-                        self.address_edit.set_caret(len);
-                        self.last_address_sig = Some(self.current_address_sig());
-                    }
-                    changed = true;
-                }
-            }
+            None => changed = self.focused_key.take().is_some(),
+        }
+        if changed {
+            self.on_address_focus(self.focused_key.as_deref() == Some("address-input"), tx);
         }
         let page_focused = self.focused_key.as_deref() == Some("page-surface");
         if self.set_page_focused(page_focused) {

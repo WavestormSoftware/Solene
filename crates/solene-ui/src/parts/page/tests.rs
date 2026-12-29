@@ -1,6 +1,7 @@
 mod loading;
 mod pointer;
 
+use crate::state::TOOLBAR_HEIGHT;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -483,9 +484,15 @@ fn bars_slide_over_a_frameless_page_without_resizing_it() {
     window.run(2.0);
     assert!(window.rt.find("toolbar").is_some() && window.rt.find("sidebar").is_some());
 
-    assert_eq!(window.rect("frameless-top"), [0.0, 0.0, 1280.0, 40.0]);
-    assert_eq!(window.rect("frameless-side")[..2], [0.0, 40.0]);
-    assert_eq!(window.rect("sidebar")[1..], [40.0, 200.0, 760.0]);
+    assert_eq!(
+        window.rect("frameless-top"),
+        [0.0, 0.0, 1280.0, TOOLBAR_HEIGHT]
+    );
+    assert_eq!(window.rect("frameless-side")[..2], [0.0, TOOLBAR_HEIGHT]);
+    assert_eq!(
+        window.rect("sidebar")[1..],
+        [TOOLBAR_HEIGHT, 200.0, 800.0 - TOOLBAR_HEIGHT]
+    );
 
     // An open menu keeps them.
     window.rt.state.menu = Some(crate::state::MenuKind::Main);

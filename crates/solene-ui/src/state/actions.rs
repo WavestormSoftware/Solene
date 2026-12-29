@@ -93,10 +93,6 @@ pub(crate) fn run_action(
             state.toggle_pin_active();
             true
         }
-        "address.focus" => {
-            state.focus_address(tx);
-            true
-        }
         "sidebar.toggle" => {
             state.toggle_sidebar();
             true
@@ -135,10 +131,6 @@ pub(crate) fn run_action(
             state.toggle_menu(MenuKind::Extensions, Some(tx));
             true
         }
-        "menu.site" => {
-            state.toggle_menu(MenuKind::SiteControls, Some(tx));
-            true
-        }
         "ui.dismiss" | "dismiss" => {
             if state.extensions.install_prompt.is_some()
                 || state.extensions.permission_prompt.is_some()
@@ -155,7 +147,7 @@ pub(crate) fn run_action(
             } else if state.menu.is_some() {
                 state.close_menu(Some(tx));
             } else if state.suggestions_open {
-                state.suggestions_open = false;
+                state.close_suggestions();
             }
             true
         }
@@ -239,10 +231,6 @@ pub(crate) fn run_action(
             state.apply_pending_focus(tx);
             true
         }
-        "window.new" => {
-            let _ = ev;
-            false
-        }
         _ => {
             let _ = ev;
             false
@@ -302,7 +290,7 @@ pub(crate) fn on_app_key(state: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool 
             return true;
         }
         if state.suggestions_open {
-            state.suggestions_open = false;
+            state.close_suggestions();
             return true;
         }
         if state.fullscreen_key(ev, tx) {

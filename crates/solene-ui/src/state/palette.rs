@@ -17,7 +17,7 @@ impl State {
             return false;
         }
         self.menu = None;
-        self.suggestions_open = false;
+        self.close_suggestions();
         self.address_focused = false;
         self.palette.open = true;
         self.palette.query = TextEdit::default();
@@ -53,7 +53,8 @@ impl State {
         let tokens: Vec<&str> = query.split_whitespace().collect();
         ACTIONS
             .iter()
-            .filter(|spec| !matches!(spec.id, "palette.open" | "ui.dismiss" | "window.new"))
+            .filter(|spec| !matches!(spec.id, "palette.open" | "ui.dismiss"))
+            .filter(|spec| crate::parts::toolbar::is_ready(spec.id))
             .filter(|spec| {
                 if tokens.is_empty() {
                     return true;
@@ -186,7 +187,9 @@ mod tests {
             .collect();
         assert!(!ids.contains(&"palette.open"));
         assert!(!ids.contains(&"ui.dismiss"));
-        assert!(!ids.contains(&"window.new"));
+        for action in crate::parts::toolbar::NOT_YET {
+            assert!(!ids.contains(action), "{action}");
+        }
         assert!(ids.contains(&"settings.open"));
         assert!(ids.contains(&"tab.new"));
     }

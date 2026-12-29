@@ -9,24 +9,20 @@ pub(crate) mod extension_popup;
 pub(crate) mod extensions;
 mod find;
 pub(crate) mod history;
-mod menus;
 mod palette;
 mod prompts;
 pub(crate) mod settings;
 mod sidebar;
 mod tab_bar;
-mod toolbar;
 mod widgets;
 
-use rune::{Color, Cx, El, PointerEvent, Tx, col, el, icon, row, text};
+use rune::{Color, Cx, El, PointerEvent, Tx, col, el, row};
 use solene_core::{SidebarSide, TabsLayout};
 
-use crate::icons::TRIANGLE_ALERT;
-use crate::parts::page;
+use crate::parts::{page, toolbar};
 use crate::shell::Shell;
 use crate::state::State;
 use crate::theme::{Motion, ThemeTokens};
-use crate::view::widgets::ui_font;
 
 pub(crate) fn view(s: &State, cx: &mut Cx<Shell>) -> El {
     let t = s.tokens(cx.system_dark());
@@ -86,41 +82,19 @@ fn window_is_square(cx: &Cx<Shell>) -> bool {
 }
 
 fn chrome(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, mut root: El) -> El {
-    let (win_w, _) = cx.window_size();
-    let frameless = s.config.layout.frameless;
-    let mut bar = None;
-    if !frameless {
-        root = root.child(toolbar::toolbar(s, t, cx, win_w));
-    } else if s.frameless_revealed {
-        bar = Some(toolbar::toolbar(s, t, cx, win_w));
+    if !s.config.layout.frameless {
+        let bar = toolbar::view(s, t, cx);
+        return root.child(bar).child(main_content(s, t, cx));
     }
-    if let Some(error) = &s.config_error {
-        root = root.child(config_banner(t, error));
-    }
-    if let Some(error) = &s.theme_error {
-        root = root.child(theme_banner(t, error));
-    }
-    if !frameless {
-        root = root.child(main_content(s, t, cx));
-    } else {
-        root = root.child(page::area(s, t, cx));
-        if let Some(bar) = bar {
-            let tabs = if s.config.layout.tabs == TabsLayout::Horizontal {
-                tab_bar::tab_bar(s, t, cx)
-            } else {
-                sidebar::sidebar(s, t, cx)
-            };
-            root = root.children(page::chrome(s, t, bar, tabs));
-        }
-    }
-    if !frameless || s.frameless_revealed {
-        if s.suggestions_open {
-            root = root.child(toolbar::suggestions_panel(s, t, cx, win_w));
-        }
-        if s.menu.is_some() {
-            root = root.child(menus::menu_scrim(t));
-            root = root.child(menus::menu_panel(s, t));
-        }
+    root = root.child(page::area(s, t, cx));
+    if s.frameless_revealed {
+        let bar = toolbar::view(s, t, cx);
+        let tabs = if s.config.layout.tabs == TabsLayout::Horizontal {
+            tab_bar::tab_bar(s, t, cx)
+        } else {
+            sidebar::sidebar(s, t, cx)
+        };
+        root = root.children(page::chrome(s, t, bar, tabs));
     }
     root
 }
@@ -188,59 +162,8 @@ fn main_content(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
     }
 }
 
-fn config_banner(t: &ThemeTokens, error: &solene_core::ConfigError) -> El {
-    let message = format!("Settings error — {error}. Keeping the last good settings.");
-    row()
-        .key("config-banner")
-        .role("alert")
-        .label(message.clone())
-        .w_full()
-        .h(30.0)
-        .fill(t.page_card_bg)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.danger)
-        .px(12.0)
-        .gap(8.0)
-        .center_y()
-        .child(icon(&TRIANGLE_ALERT, 14.0).color(t.danger).a11y_hidden())
-        .child(
-            text(message)
-                .font(ui_font(t, 12.0, 500.0))
-                .color(t.danger)
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate()
-                .a11y_hidden(),
-        )
-}
-
-fn theme_banner(t: &ThemeTokens, error: &str) -> El {
-    let message = format!("Theme error — {error}. Keeping the last good theme.");
-    row()
-        .key("theme-banner")
-        .role("alert")
-        .label(message.clone())
-        .w_full()
-        .h(30.0)
-        .fill(t.page_card_bg)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.danger)
-        .px(12.0)
-        .gap(8.0)
-        .center_y()
-        .child(icon(&TRIANGLE_ALERT, 14.0).color(t.danger).a11y_hidden())
-        .child(
-            text(message)
-                .font(ui_font(t, 12.0, 500.0))
-                .color(t.danger)
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate()
-                .a11y_hidden(),
-        )
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::shell::Shell;
     use crate::state::{State, scenes};
     use rune::{Env, Runtime};
@@ -371,7 +294,12 @@ mod tests {
 
     #[test]
     fn default_view_exposes_labelled_controls() {
-        let mut rt = test_runtime(test_state());
+        let mut state = test_state();
+        // The site button and the star belong to a page.
+        let tab = state.browser.active_tab_mut().unwrap();
+        tab.url = "https://example.com/".to_string();
+        tab.navigation.load = solene_core::LoadState::Loaded;
+        let mut rt = test_runtime(state);
         rt.frame(0.0);
         for key in [
             "window",
@@ -384,7 +312,6 @@ mod tests {
             "site-controls",
             "bookmark-star",
             "tb-extensions",
-            "tb-profile",
             "tb-main-menu",
             "tb-minimize",
             "tb-maximize",

@@ -6,6 +6,7 @@ use std::time::Duration;
 use rune::{El, PointerEvent, Transition, Tx, el};
 use solene_core::{SidebarSide, TabsLayout};
 
+use crate::parts::toolbar;
 use crate::state::{State, TOOLBAR_HEIGHT};
 use crate::theme::ThemeTokens;
 use crate::ui;
@@ -32,10 +33,16 @@ impl State {
         }
     }
 
+    /// Something is wrong with the settings, and only the toolbar tells.
+    fn has_banner(&self) -> bool {
+        self.config_error.is_some() || self.theme_error.is_some()
+    }
+
     /// Something in the bars is in use.
     fn bars_busy(&self) -> bool {
         let focused = self.focused_key.as_deref();
-        self.menu.is_some()
+        self.has_banner()
+            || self.menu.is_some()
             || self.popover.is_some()
             || self.suggestions_open
             || self.address_focused
@@ -60,7 +67,8 @@ fn step(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let wake = |tx: &mut Tx, at: f64| tx.wake_after(Duration::from_secs_f64((at - t).max(0.001)));
     if !s.frameless_revealed {
         s.frameless_hide_at = None;
-        if !s.at_bars(EDGE, EDGE) || s.is_page_fullscreen() || s.page_pressed() {
+        if !(s.has_banner() || s.at_bars(EDGE, EDGE)) || s.is_page_fullscreen() || s.page_pressed()
+        {
             s.parts.page.frameless.show_at = None;
             return false;
         }
@@ -76,9 +84,9 @@ fn step(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         return true;
     }
     let bars = if s.config.layout.tabs == TabsLayout::Horizontal {
-        TOOLBAR_HEIGHT + 36.0
+        toolbar::height(s) + 36.0
     } else {
-        TOOLBAR_HEIGHT
+        toolbar::height(s)
     };
     let over = s.at_bars(bars + SLACK, s.effective_sidebar_width() + SLACK);
     // Without a pointer, as with a pen or a script, they stay.
@@ -103,7 +111,7 @@ pub(super) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
 }
 
 /// The toolbar and the tabs above the page.
-pub(crate) fn chrome(s: &State, t: &ThemeTokens, toolbar: El, tabs: El) -> Vec<El> {
+pub(crate) fn chrome(s: &State, t: &ThemeTokens, bar_el: El, tabs: El) -> Vec<El> {
     let shade = if t.dark { 0.5 } else { 0.18 };
     let bar = |key: &str, from: (f32, f32), content: El| {
         el().key(key.to_string())
@@ -115,17 +123,22 @@ pub(crate) fn chrome(s: &State, t: &ThemeTokens, toolbar: El, tabs: El) -> Vec<E
             .transition_motion(t.motion.gentle(), t.motion.standard())
             .child(content)
     };
-    let top = bar("frameless-top", (0.0, -TOOLBAR_HEIGHT - 24.0), toolbar);
+    let top = bar("frameless-top", (0.0, -TOOLBAR_HEIGHT - 24.0), bar_el);
     let side = if s.config.layout.tabs == TabsLayout::Horizontal {
         let away = (0.0, -TOOLBAR_HEIGHT * 2.0 - 48.0);
-        bar("frameless-tabs", away, tabs).pin(Some(0.0), Some(TOOLBAR_HEIGHT), Some(0.0), None)
+        bar("frameless-tabs", away, tabs).pin(Some(0.0), Some(toolbar::height(s)), Some(0.0), None)
     } else {
         let width = s.effective_sidebar_width() + 24.0;
         let (away, right, left) = match s.config.layout.sidebar_side {
             SidebarSide::Left => (-width, None, Some(0.0)),
             SidebarSide::Right => (width, Some(0.0), None),
         };
-        bar("frameless-side", (away, 0.0), tabs).pin(left, Some(TOOLBAR_HEIGHT), right, Some(0.0))
+        bar("frameless-side", (away, 0.0), tabs).pin(
+            left,
+            Some(toolbar::height(s)),
+            right,
+            Some(0.0),
+        )
     };
     vec![side, top.w_full()]
 }

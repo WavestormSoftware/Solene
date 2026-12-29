@@ -170,7 +170,7 @@ fn navigation_creates_views_and_maps_engine_events() {
     assert_eq!(tab.navigation.load, LoadState::Loaded);
     assert!(tab.navigation.can_go_back, "the start page comes before it");
     assert!(tab.navigation.can_go_forward);
-    assert_eq!(state.address_edit.text, "example.com");
+    assert_eq!(state.address_edit.text, "https://example.com");
 
     queue(
         &events,

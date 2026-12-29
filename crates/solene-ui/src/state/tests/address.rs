@@ -11,7 +11,7 @@ fn url_search_and_bang_normalization() {
     );
     assert_eq!(
         normalize_address_input("localhost:3000", &config),
-        "https://localhost:3000"
+        "http://localhost:3000"
     );
     assert_eq!(
         normalize_address_input("https://example.com/path", &config),
@@ -108,78 +108,4 @@ fn hosts_titles_and_address_display() {
     assert_eq!(fallback_title("solene://unknown"), "solene://unknown");
     assert_eq!(fallback_title("https://example.com/a"), "example.com");
     assert_eq!(fallback_title("about:blank"), "blank");
-
-    let mut config = Config::default();
-    let mut tab = TabState::new(TabId::new(1));
-    assert_eq!(display_address(&tab, &config), "");
-
-    tab.url = "https://en.wikipedia.org/wiki/Web_browser".to_string();
-    tab.navigation.load = LoadState::Loaded;
-    assert_eq!(display_address(&tab, &config), "en.wikipedia.org");
-
-    config.toolbar.address_shows = AddressShows::Full;
-    assert_eq!(
-        display_address(&tab, &config),
-        "https://en.wikipedia.org/wiki/Web_browser"
-    );
-
-    config.toolbar.address_shows = AddressShows::Host;
-    tab.url = "solene://slow".to_string();
-    assert_eq!(display_address(&tab, &config), "solene://slow");
-}
-
-#[test]
-fn suggestions_cover_recents_urls_and_searches() {
-    let config = Config::default();
-    let recent = suggestions_for(&config, "");
-    assert_eq!(recent.len(), 5);
-    assert!(recent.iter().all(|item| !item.search));
-
-    let wiki = suggestions_for(&config, "wiki");
-    assert_eq!(wiki.len(), 3);
-    assert!(wiki[0].url.contains("Web_browser"));
-    assert!(!wiki[0].search);
-    let search = wiki.last().unwrap();
-    assert!(search.search);
-    assert_eq!(search.url, "https://duckduckgo.com/?q=wiki");
-    assert!(search.title.contains("DuckDuckGo"));
-
-    let url = suggestions_for(&config, "example.com");
-    assert_eq!(url[0].title, "Go to example.com");
-    assert_eq!(url[0].url, "https://example.com");
-    assert!(!url[0].search);
-    assert!(url.last().unwrap().search);
-
-    let internal = suggestions_for(&config, "solene://slow");
-    assert_eq!(internal[0].url, "solene://slow");
-    assert_eq!(internal[0].title, "Go to solene://slow");
-
-    let mut state = simple_state();
-    state.address_edit.text = "wiki".to_string();
-    state.suggestions_open = true;
-    state.selected_suggestion = 0;
-    assert_eq!(state.suggestions().len(), 3);
-    assert!(state.move_suggestion(1));
-    assert_eq!(state.selected_suggestion, 1);
-    assert!(state.move_suggestion(1));
-    assert_eq!(state.selected_suggestion, 2);
-    assert_eq!(
-        state.selected_suggestion_url().as_deref(),
-        Some("https://duckduckgo.com/?q=wiki")
-    );
-    assert!(state.move_suggestion(1));
-    assert_eq!(state.selected_suggestion, 0);
-    assert!(state.move_suggestion(-1));
-    assert_eq!(state.selected_suggestion, 2);
-    assert_eq!(
-        state.selected_suggestion_url().as_deref(),
-        Some("https://duckduckgo.com/?q=wiki")
-    );
-
-    state.selected_suggestion = 0;
-    state.suggestions_open = false;
-    assert_eq!(
-        state.selected_suggestion_url().as_deref(),
-        Some("https://en.wikipedia.org/wiki/Web_browser")
-    );
 }

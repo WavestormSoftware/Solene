@@ -23,7 +23,6 @@ static SCENES: &[SceneEntry] = &[
     ("layout-wide", |s| scene_layout_wide(s)),
     ("palette", |s| scene_palette(s)),
     ("settings", |s| scene_settings(s)),
-    ("theme-error", |s| scene_theme_error(s)),
     ("sidebar-collapsed", |s| scene_sidebar_collapsed(s)),
     ("sidebar-right", |s| scene_sidebar_right(s)),
     ("sidebar-narrow", |s| scene_sidebar_narrow(s)),
@@ -31,17 +30,10 @@ static SCENES: &[SceneEntry] = &[
     ("tabs-one", |s| scene_tabs_one(s)),
     ("tabs-many", |s| scene_tabs_many(s)),
     ("tabs-pinned", |s| scene_tabs_pinned(s)),
-    ("address-focused", |s| scene_address_focused(s)),
-    ("address-suggestions", |s| scene_address_suggestions(s)),
     ("frameless", |s| scene_frameless_hidden(s)),
     ("frameless-revealed", |s| scene_frameless_revealed(s)),
     ("no-page-card", |s| scene_no_page_card(s)),
-    ("config-error", |s| scene_config_error(s)),
     ("dense", |s| scene_dense(s)),
-    ("menu-main", |s| scene_menu_main(s)),
-    ("menu-profile", |s| scene_menu_profile(s)),
-    ("menu-extensions", |s| scene_menu_extensions(s)),
-    ("site-menu", |s| scene_site_menu(s)),
     ("extensions", |s| scene_extensions(s)),
     ("extensions-manager", |s| scene_extensions_manager(s)),
     ("extensions-install-prompt", |s| {
@@ -251,41 +243,6 @@ pub(crate) fn scene_tabs_pinned(state: &mut State) {
     state.sync_address_text_now();
 }
 
-pub(crate) fn scene_address_focused(state: &mut State) {
-    scene_single_page(
-        state,
-        "Web browser — Wikipedia",
-        "https://en.wikipedia.org/wiki/Web_browser",
-        LoadState::Loaded,
-    );
-    state.address_focused = true;
-    state.suggestions_open = false;
-    state.address_edit.text = "https://en.wikipedia.org/wiki/Web_browser".to_string();
-    let len = state.address_edit.text.len();
-    state.address_edit.set_selection(0, len);
-    state.pending_focus = Some("address-input".to_string());
-    state.focused_key = None;
-    let sig = state.current_address_sig();
-    state.last_address_sig = Some(sig);
-}
-
-pub(crate) fn scene_address_suggestions(state: &mut State) {
-    scene_single_page(
-        state,
-        "Web browser — Wikipedia",
-        "https://en.wikipedia.org/wiki/Web_browser",
-        LoadState::Loaded,
-    );
-    state.address_focused = true;
-    state.suggestions_open = true;
-    state.selected_suggestion = 0;
-    state.address_edit.text = "wiki".to_string();
-    let len = state.address_edit.text.len();
-    state.address_edit.set_caret(len);
-    state.pending_focus = Some("address-input".to_string());
-    state.focused_key = None;
-}
-
 pub(crate) fn scene_frameless_hidden(state: &mut State) {
     state.config.layout.frameless = true;
     state.frameless_revealed = false;
@@ -302,36 +259,8 @@ pub(crate) fn scene_no_page_card(state: &mut State) {
     state.config.layout.page_card = false;
 }
 
-pub(crate) fn scene_config_error(state: &mut State) {
-    state.config_error = Some(ConfigError::new(
-        Some(4),
-        "sidebar_width must be between 160 and 360",
-    ));
-}
-
 pub(crate) fn scene_dense(state: &mut State) {
     state.config.appearance.density = solene_core::Density::Compact;
-}
-
-pub(crate) fn scene_menu_main(state: &mut State) {
-    scene_tabs_one(state);
-    state.menu = Some(MenuKind::Main);
-}
-
-pub(crate) fn scene_menu_profile(state: &mut State) {
-    scene_tabs_one(state);
-    state.menu = Some(MenuKind::Profile);
-}
-
-pub(crate) fn scene_menu_extensions(state: &mut State) {
-    scene_tabs_one(state);
-    apply_sample_extensions_state(state, false, false);
-    state.menu = Some(MenuKind::Extensions);
-}
-
-pub(crate) fn scene_site_menu(state: &mut State) {
-    scene_tabs_one(state);
-    state.menu = Some(MenuKind::SiteControls);
 }
 
 fn sample_extensions_state_json(popup: bool, sidebar: bool) -> String {
@@ -405,7 +334,7 @@ fn sample_extensions_state_json(popup: bool, sidebar: bool) -> String {
     )
 }
 
-fn apply_sample_extensions_state(state: &mut State, popup: bool, sidebar: bool) {
+pub(crate) fn apply_sample_extensions_state(state: &mut State, popup: bool, sidebar: bool) {
     let json = sample_extensions_state_json(popup, sidebar);
     let _ = state.apply_extensions_state_json(&json);
     // Headless snapshot scenes freeze the sample state so the mock engine's
@@ -507,13 +436,6 @@ pub(crate) fn scene_palette(state: &mut State) {
 
 pub(crate) fn scene_settings(state: &mut State) {
     scene_single_page(state, "Settings", "solene://settings", LoadState::Loaded);
-}
-
-pub(crate) fn scene_theme_error(state: &mut State) {
-    scene_tabs_one(state);
-    // Missing custom theme: no temp files are written for snapshot scenes.
-    state.config.appearance.theme = "aurora".to_string();
-    let _ = state.refresh_theme();
 }
 
 fn scene_set_view(state: &mut State, view_id: ViewId) -> solene_core::TabId {
