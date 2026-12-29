@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod omnibox;
+pub mod sun;
 mod url;
 
 #[cfg(test)]
