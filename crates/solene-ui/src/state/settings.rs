@@ -312,7 +312,7 @@ impl State {
         }
     }
 
-    fn update_settings(&mut self, change: impl FnOnce(&mut Config)) -> bool {
+    pub(crate) fn update_settings(&mut self, change: impl FnOnce(&mut Config)) -> bool {
         let mut next = self.config.clone();
         change(&mut next);
         if next == self.config {

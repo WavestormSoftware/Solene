@@ -108,7 +108,6 @@ pub(crate) fn scene_single_page(state: &mut State, title: &str, url: &str, load:
     let id = push_tab(state, title, url, false, load, true, false);
     state.browser.select_tab(id);
     state.menu = None;
-    state.hovered_tab = None;
     state.suggestions_open = false;
     state.address_focused = false;
     state.pending_focus = None;
@@ -191,7 +190,6 @@ pub(crate) fn scene_tabs_many(state: &mut State) {
     }
     state.browser.active_tab = active;
     state.menu = None;
-    state.hovered_tab = None;
     state.suggestions_open = false;
     state.address_focused = false;
     state.sync_address_text_now();
@@ -237,7 +235,6 @@ pub(crate) fn scene_tabs_pinned(state: &mut State) {
     );
     state.browser.active_tab = Some(wiki);
     state.menu = None;
-    state.hovered_tab = None;
     state.suggestions_open = false;
     state.address_focused = false;
     state.sync_address_text_now();

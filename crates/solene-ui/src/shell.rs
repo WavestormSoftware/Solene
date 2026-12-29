@@ -103,20 +103,17 @@ impl Shell {
         self.focused = self.index(key);
     }
 
-    pub(crate) fn move_tab(&mut self, from: &str, to: &str, tab: TabId) -> bool {
+    pub(crate) fn move_tab(&mut self, from: &str, to: &str, tab: TabId) -> Option<TabId> {
         let find = |key: &str| self.windows.iter().position(|(name, _)| name == key);
         let (Some(from), Some(to)) = (find(from), find(to)) else {
-            return false;
+            return None;
         };
         if from == to {
-            return false;
+            return None;
         }
-        let Some(moved) = self.windows[from].1.detach_tab(tab) else {
-            return false;
-        };
+        let moved = self.windows[from].1.detach_tab(tab)?;
         let hub = self.windows[to].1.hub.clone();
-        self.windows[to].1.attach_tab(moved, hub.as_deref());
-        true
+        Some(self.windows[to].1.attach_tab(moved, hub.as_deref()))
     }
 }
 
@@ -207,6 +204,10 @@ pub(crate) fn key(shell: &mut Shell, event: &KeyEvent, tx: &mut Tx) -> bool {
     on_key(crate::state::on_app_key)(shell, event, tx)
 }
 
+pub(crate) fn modifiers(shell: &mut Shell, mods: rune::Mods, tx: &mut Tx) {
+    on1(crate::parts::tabs::modifiers)(shell, mods, tx);
+}
+
 pub(crate) fn focus(shell: &mut Shell, focused: bool, tx: &mut Tx) {
     if focused {
         let key = tx.window_key().map(str::to_string);
@@ -266,6 +267,8 @@ pub(crate) enum Open {
     Empty,
     /// A tab from the window that asks.
     Tab(TabId),
+    /// Several, in this order.
+    Tabs(Vec<TabId>),
     Url(String),
     Session(SessionWindow),
 }
@@ -284,8 +287,29 @@ impl Shell {
                     Open::Empty => {}
                     Open::Tab(tab) => match self.windows[from].1.detach_tab(tab) {
                         Some(moved) => state.adopt_only_tab(moved, &hub),
-                        None => return,
+                        None => {
+                            hub.close(id);
+                            return;
+                        }
                     },
+                    Open::Tabs(tabs) => {
+                        let from = &mut self.windows[from].1;
+                        let front = from.browser.active_tab_id();
+                        let mut moved = tabs
+                            .into_iter()
+                            .filter_map(|tab| Some((Some(tab) == front, from.detach_tab(tab)?)));
+                        let Some((_, first)) = moved.next() else {
+                            hub.close(id);
+                            return;
+                        };
+                        state.adopt_only_tab(first, &hub);
+                        for (was_front, tab) in moved {
+                            let id = state.attach_tab(tab, Some(&hub));
+                            if was_front {
+                                state.select_tab(id);
+                            }
+                        }
+                    }
                     Open::Url(url) => state.navigate_active(&url),
                     Open::Session(window) => state.restore_window(window),
                 }
@@ -299,7 +323,9 @@ impl Shell {
             }
             Ask::MoveTab { tab, window } => {
                 let from = self.windows[from].0.clone();
-                self.move_tab(&from, &window, tab);
+                if let Some(id) = self.move_tab(&from, &window, tab) {
+                    self.window_mut(Some(&window)).select_tab(id);
+                }
             }
         }
     }

@@ -655,6 +655,7 @@ impl State {
                 {
                     tab.title = title;
                 }
+                self.place_new_tab(tab_id, self.browser.active_tab_id());
                 if *activate {
                     self.select_tab(tab_id);
                 }
@@ -1442,6 +1443,7 @@ impl State {
                 }
                 self.browser.set_view(tab_id, Some(view_id));
                 self.push_resize_to_tab(tab_id, view_id);
+                self.place_new_tab(tab_id, self.browser.active_tab_id());
                 if popup.activate || popup.is_popup {
                     self.select_tab(tab_id);
                 } else {

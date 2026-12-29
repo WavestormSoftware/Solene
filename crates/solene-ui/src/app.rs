@@ -89,7 +89,7 @@ fn create_private_data_dir() -> std::io::Result<(std::path::PathBuf, std::fs::Fi
 }
 
 /// Run the Solene UI with launch overrides such as a theme name.
-fn build_app(state: State, initial_scheme: ColorScheme) -> App<Shell> {
+pub(crate) fn build_app(state: State, initial_scheme: ColorScheme) -> App<Shell> {
     let title = if state.private_window {
         "Solene — Private"
     } else {
@@ -116,6 +116,7 @@ fn build_app(state: State, initial_scheme: ColorScheme) -> App<Shell> {
         .keep_running()
         .on_close(shell::closed)
         .on_quit(shell::quit)
+        .on_modifiers(shell::modifiers)
         .on_focus(shell::focus)
         .on_visibility(shell::visibility)
         .on_ime(shell::ime)
@@ -144,6 +145,7 @@ pub(crate) fn window_spec(key: String, geometry: Option<Geometry>) -> SharedWind
         .min_size(MIN_SIZE)
         .poll(shell::poll)
         .on_key(shell::key)
+        .on_mods(shell::modifiers)
         .on_focus(shell::focus)
         .on_visibility(shell::visibility)
         .on_ime(shell::ime)

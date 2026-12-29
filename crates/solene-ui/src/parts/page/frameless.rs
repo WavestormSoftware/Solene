@@ -40,6 +40,9 @@ impl State {
 
     /// Something in the bars is in use.
     fn bars_busy(&self) -> bool {
+        if self.parts.tabs.busy() {
+            return true;
+        }
         let focused = self.focused_key.as_deref();
         self.has_banner()
             || self.menu.is_some()

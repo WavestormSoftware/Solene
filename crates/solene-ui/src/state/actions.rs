@@ -73,30 +73,6 @@ pub(crate) fn run_action(
         return true;
     }
     match action {
-        "tab.new" => {
-            state.new_tab();
-            true
-        }
-        "tab.close" => {
-            state.close_active_tab();
-            true
-        }
-        "tab.next" => {
-            state.cycle_tab(1);
-            true
-        }
-        "tab.prev" => {
-            state.cycle_tab(-1);
-            true
-        }
-        "tab.pin" => {
-            state.toggle_pin_active();
-            true
-        }
-        "sidebar.toggle" => {
-            state.toggle_sidebar();
-            true
-        }
         "page.reload" => {
             state.reload_or_stop();
             true
@@ -159,10 +135,6 @@ pub(crate) fn run_action(
         "window.quit" => {
             state.send_closing_extension_window_report();
             tx.quit();
-            true
-        }
-        "tab.reopen" => {
-            state.reopen_closed_tab();
             true
         }
         "history.open" => {
@@ -239,6 +211,9 @@ pub(crate) fn run_action(
 }
 
 pub(crate) fn on_app_key(state: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if crate::parts::tabs::switch_key(state, ev, tx) {
+        return true;
+    }
     if state.current_prompt().is_some()
         || state.dialogs.current_dialog().is_some()
         || state.extensions.install_prompt.is_some()
