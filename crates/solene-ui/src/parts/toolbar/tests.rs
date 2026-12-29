@@ -691,3 +691,17 @@ fn a_shortcut_closes_an_open_panel_and_acts() {
     bar.type_text("sun");
     assert_eq!(bar.rt.state.address_edit.text, "sun");
 }
+
+#[test]
+fn a_shortcut_does_nothing_behind_a_dialog() {
+    let mut bar = Bar::new(|_| {});
+    bar.rt
+        .update(|s, tx| assert!(crate::state::run_action(s, "data.clear", None, tx)));
+    bar.frame();
+    let focus = bar.focus();
+    bar.key(Key::Text("l".into()), CTRL);
+    assert_eq!(bar.focus(), focus);
+    bar.press(Key::Escape);
+    bar.key(Key::Text("l".into()), CTRL);
+    assert_ne!(bar.focus(), focus);
+}

@@ -158,6 +158,21 @@ fn chromium_profiles_are_found_and_read() {
 }
 
 #[test]
+fn a_new_profile_has_nothing_yet() {
+    let dir = TestDir::new();
+    let profile = BrowserProfile {
+        browser: "Chromium".into(),
+        name: "Default".into(),
+        kind: BrowserKind::Chromium,
+        path: dir.to_path_buf(),
+    };
+    let report = Store::in_memory()
+        .import_profile(&profile, true, true)
+        .unwrap();
+    assert_eq!((report.bookmarks, report.visits), (0, 0));
+}
+
+#[test]
 fn damaged_files_give_an_error() {
     let dir = TestDir::new();
     write(&dir.join("Bookmarks"), "[]");

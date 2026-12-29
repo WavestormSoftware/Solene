@@ -1,10 +1,10 @@
 //! The four levels: window, page card, popover, dialog.
 
-use rune::{Color, El, Shadow, Transition, Tx, col, el, row};
+use rune::{Color, El, Key, Shadow, Transition, Tx, col, el, row};
 
 use super::*;
-use crate::shell::on;
-use crate::state::State;
+use crate::shell::{on, on_key};
+use crate::state::{State, action_for_key};
 
 /// The key of the layer that popovers and dialogs mount in.
 pub(crate) const ROOT: &str = "overlays";
@@ -98,7 +98,10 @@ pub(crate) fn dialog(
         .label(label)
         // Not `modal_trap` too: that replaces this one and Escape does nothing.
         .modal_tx(true, on(dismiss));
-    over_window(t, key, sheet)
+    // Shortcuts would act on the window behind it.
+    over_window(t, key, sheet).on_key(on_key(|s, ev, _| {
+        !matches!(ev.key, Key::Escape) && action_for_key(s, ev).is_some()
+    }))
 }
 
 /// Something a site or the engine waits for. A click beside it is no answer.

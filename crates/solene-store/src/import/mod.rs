@@ -86,6 +86,14 @@ impl BrowserProfile {
     }
 }
 
+/// A new profile has no such file, and that is no failure.
+fn nothing_yet<T>(error: ImportError) -> Result<Vec<T>, ImportError> {
+    match error {
+        ImportError::Io(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        error => Err(error),
+    }
+}
+
 impl Store {
     /// Import a profile. Bookmarks go into a folder named after the browser.
     /// Importing again adds only what is new. This reads files: call it on a
@@ -98,7 +106,7 @@ impl Store {
     ) -> Result<ImportReport, ImportError> {
         let mut report = ImportReport::default();
         if bookmarks {
-            let children = profile.read_bookmarks()?;
+            let children = profile.read_bookmarks().or_else(nothing_yet)?;
             if !children.is_empty() {
                 let folder = ImportedBookmark {
                     title: profile.browser.clone(),
@@ -109,7 +117,9 @@ impl Store {
             }
         }
         if history {
-            report.visits = self.history().import(profile.read_history()?);
+            report.visits = self
+                .history()
+                .import(profile.read_history().or_else(nothing_yet)?);
         }
         Ok(report)
     }
