@@ -276,6 +276,9 @@ impl State {
     }
 
     fn send_zoom(&mut self, command: fn(RequestId, ViewId) -> EngineCommand) {
+        if let Some(view_id) = self.active_view() {
+            crate::parts::privacy::zooming(self, view_id);
+        }
         let Some(view_id) = self.active_view() else {
             return;
         };

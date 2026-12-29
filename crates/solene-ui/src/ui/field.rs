@@ -88,6 +88,7 @@ impl<'a> Field<'a> {
         let base = rounded(t, base, t.radius_button);
         match self.error {
             Some(error) => rune::col()
+                .w_full()
                 .gap(6.0)
                 .child(base.border(1.0, t.danger))
                 .child(words(t, error, size::SMALL, REGULAR, t.danger).wrap()),

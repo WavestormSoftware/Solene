@@ -189,6 +189,10 @@ pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, opti
     if options.private_window {
         state.set_private_window(true);
     }
+    state
+        .parts
+        .privacy
+        .use_computer(solene_services::adblock::default_filter_dir());
     if let Some(url) = options.initial_url.as_deref() {
         state.set_pending_initial_url(url.to_string());
     }

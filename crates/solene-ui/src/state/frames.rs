@@ -157,6 +157,10 @@ impl State {
         self.view_viewports.get(&view_id).copied()
     }
 
+    pub(crate) fn waker(&self) -> Option<Waker> {
+        self.render_waker.clone()
+    }
+
     pub(crate) fn install_render_waker(&mut self, waker: Waker) {
         self.render_waker = Some(waker.clone());
         for surface in self.surfaces.values() {

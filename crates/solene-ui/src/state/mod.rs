@@ -251,6 +251,7 @@ pub(crate) fn setup_state(s: &mut State, waker: Waker) {
     // once the real app starts; tests using Runtime directly do not send it.
     let _ = s.sync_search_engine();
     s.start_extensions();
+    crate::parts::privacy::start(s);
 }
 
 pub(crate) fn poll_state(s: &mut State, t: f64, tx: &mut Tx) -> bool {
@@ -265,6 +266,8 @@ pub(crate) fn poll_state(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if !gpu_ready_for_startup {
         s.startup_gpu_wait_ticks = s.startup_gpu_wait_ticks.saturating_add(1);
         tx.wake_after(Duration::from_millis(16));
+    } else if !crate::parts::privacy::is_ready(s) {
+        tx.wake_after(Duration::from_millis(10));
     } else {
         if s.defer_session_restore {
             s.defer_session_restore = false;
@@ -670,6 +673,9 @@ impl State {
             Ok(()) => return true,
             Err(event) => event,
         };
+        if crate::parts::privacy::intercept(self, &event) {
+            return true;
+        }
         crate::parts::event(self, &event) | self.handle_event(event)
     }
 

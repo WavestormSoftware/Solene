@@ -221,6 +221,7 @@ impl State {
             return;
         };
         let url = normalize_address_input(input, &self.config);
+        let url = crate::parts::privacy::typed_address(self, tab_id, input, url);
         self.session.typed = Some((tab_id, url.clone()));
         self.navigate_tab(tab_id, url);
     }
@@ -230,6 +231,9 @@ impl State {
             self.open_internal(tab_id, &url);
             return;
         }
+        let Some(url) = crate::parts::privacy::before_load(self, tab_id, url) else {
+            return;
+        };
         if !self.browser.begin_navigation(tab_id, url.clone()) {
             return;
         }
@@ -426,6 +430,11 @@ impl State {
 
     /// Reload, or stop when the page is still loading. `fresh` skips the cache.
     pub(crate) fn reload(&mut self, fresh: bool) {
+        if let Some(id) = self.browser.active_tab_id()
+            && crate::parts::privacy::retry(self, id)
+        {
+            return;
+        }
         let Some(tab) = self.browser.active_tab() else {
             return;
         };
@@ -552,6 +561,12 @@ impl State {
             return;
         };
         if !is_http_or_https(url) || matches!(tab.navigation.load, LoadState::Failed { .. }) {
+            return;
+        }
+        if !self.config.on("privacy.history") {
+            // The engine keeps a list of its own.
+            let url = url.to_string();
+            self.tell(|request_id| EngineCommand::HistoryRemove { request_id, url });
             return;
         }
         let transition = if self

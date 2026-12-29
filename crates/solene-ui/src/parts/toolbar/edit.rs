@@ -140,6 +140,7 @@ impl State {
         });
         self.menu = None;
         self.leave_address();
+        crate::parts::privacy::typed(self, text);
         open(self, &target, place, tx);
         self.sync_address_text_now();
     }
@@ -347,6 +348,7 @@ impl State {
                 if go {
                     let url = normalize_address_input(&text, &s.config);
                     s.leave_address();
+                    crate::parts::privacy::typed(s, text);
                     open_url(s, &url, Where::Here);
                     s.sync_address_text_now();
                     tx.focus("page-surface", false);

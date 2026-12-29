@@ -15,3 +15,5 @@ solene-core = { path = "../solene-core" }
 solene-services = { path = "../solene-services" }
 solene-store = { path = "../solene-store" }
 solene-engine = { path = "../solene-engine", default-features = false }
+# Passwords go to the desktop keyring. Only `src/keyring.rs` uses it.
+secret-service = { version = "6", default-features = false, features = ["rt-default", "crypto-rust"] }

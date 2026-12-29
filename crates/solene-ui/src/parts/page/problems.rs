@@ -425,7 +425,21 @@ fn problem_page(
         .child(el().h(sp(t, 4.0)))
         .children(words.tries.iter().map(bullet))
         .child(el().h(sp(t, 8.0)))
-        .child(row().gap(sp(t, 8.0)).child(retry).child(details));
+        .child(
+            row()
+                .gap(sp(t, 8.0))
+                .child(retry)
+                .children(crate::parts::privacy::is_held(s, id).then(|| {
+                    ui::button(
+                        t,
+                        "page-continue",
+                        "Continue to the site",
+                        Tone::Normal,
+                        move |s, _tx| crate::parts::privacy::continue_to_site(s, id),
+                    )
+                }))
+                .child(details),
+        );
     if open {
         page = page.child(facts(t, tab, message));
     }

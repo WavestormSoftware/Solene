@@ -336,6 +336,9 @@ impl Shell {
             state.send_closing_extension_window_report();
             state.save_session_on_exit();
         }
+        if let Some((_, state)) = self.windows.first_mut() {
+            crate::parts::privacy::on_exit(state);
+        }
         for (_, state) in &mut self.windows {
             let _ = state.engine.shutdown();
         }
