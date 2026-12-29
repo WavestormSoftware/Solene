@@ -182,10 +182,13 @@ pub(crate) fn settings_section(s: &State, t: &ThemeTokens, _cx: &mut Cx<Shell>) 
             .gap(sp(t, 32.0))
             .child(titled(t, "Ads and trackers", ads(s, t)))
             .child(titled(t, "Connections", connections(s, t)))
-            .child(titled(t, "Proxy", proxy_rows(s, t)))
             .children(site_rows(s, t).map(|rows| titled(t, "Sites with their own settings", rows)))
             .child(titled(t, "Browsing data", data(s, t))),
     )
+}
+
+pub(crate) fn proxy_section(s: &State, t: &ThemeTokens) -> El {
+    titled(t, "Proxy", proxy_rows(s, t))
 }
 
 fn titled(t: &ThemeTokens, title: &str, rows: Vec<El>) -> El {

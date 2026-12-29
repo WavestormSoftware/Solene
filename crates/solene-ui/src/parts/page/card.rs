@@ -257,7 +257,6 @@ fn content(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, tab: &TabState) -> El
         "history" => return view::history::history_page(s, t, tab),
         "bookmarks" => return view::history::bookmarks_page(s, t, tab),
         "diagnostics" => return view::diagnostics::diagnostics_page(s, t, tab),
-        "settings" => return view::settings::settings_page(s, t, tab),
         "extensions" => return view::extensions::manager_page(s, t, tab),
         _ => {}
     }

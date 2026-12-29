@@ -82,6 +82,7 @@ impl<'a> Field<'a> {
             .on_input_key(on_field_key(key))
             .placeholder(label(t, self.hint), t.address_placeholder)
             .single_line()
+            .py(4.0)
             .color(t.text)
             .grow(1.0)
             .min_w(0.0);

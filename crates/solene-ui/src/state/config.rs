@@ -18,6 +18,12 @@ pub(crate) fn desired_color_scheme(config: &Config) -> ColorScheme {
     }
 }
 
+/// The window is on X11, where nothing blurs what lies behind it.
+pub(crate) fn is_x11() -> bool {
+    let set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    set("DISPLAY") && !set("WAYLAND_DISPLAY")
+}
+
 impl State {
     /// Follow the transparency setting. The view keeps its solid colours until
     /// the window really is see-through.

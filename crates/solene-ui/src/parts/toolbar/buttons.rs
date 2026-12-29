@@ -53,6 +53,17 @@ fn simple(name: &str) -> Option<(&'static str, &'static Icon)> {
     })
 }
 
+/// Its picture, for the editor in Settings.
+pub(crate) fn button_picture(name: &str) -> &'static Icon {
+    match name {
+        "downloads" => &icons::DOWNLOAD,
+        "extensions" => &icons::PUZZLE,
+        "profile" => &icons::USER,
+        "menu" => &icons::ELLIPSIS,
+        _ => simple(name).map_or(&icons::SQUARE, |(_, icon)| icon),
+    }
+}
+
 /// Whether pressing the button does something. Settings offers only these.
 pub(crate) fn button_is_ready(name: &str) -> bool {
     simple(name).is_none_or(|(action, _)| is_ready(action))

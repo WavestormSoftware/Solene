@@ -14,7 +14,9 @@ struct Screen {
 fn rows(shell: &Shell, cx: &mut Cx<Shell>) -> El {
     let s = shell.window(None);
     let t = s.tokens(true);
-    let rows = settings_section(s, &t, cx).unwrap();
+    let rows = settings_section(s, &t, cx)
+        .unwrap()
+        .child(super::super::proxy_section(s, &t));
     rune::col()
         .key(crate::ui::ROOT)
         .overlay_target(crate::ui::ROOT)

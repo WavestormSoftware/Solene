@@ -7,7 +7,6 @@ pub(crate) mod extensions;
 pub(crate) mod history;
 mod palette;
 mod prompts;
-pub(crate) mod settings;
 mod widgets;
 
 use rune::{Color, Cx, El, PointerEvent, Tx, col, el, row};

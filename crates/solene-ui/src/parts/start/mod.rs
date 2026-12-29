@@ -13,6 +13,8 @@ mod tests;
 mod tiles;
 mod wave;
 
+pub(crate) use favourites::choose_image;
+
 use rune::{Cx, El, Tx, WakeKey};
 use solene_core::TabId;
 use solene_engine::EngineEvent;

@@ -289,7 +289,7 @@ fn opened_keeps_menu(s: &mut State) {
     tiles(s).menu = menu;
 }
 
-pub(super) fn choose_image(s: &mut State, tx: &mut Tx) {
+pub(crate) fn choose_image(s: &mut State, tx: &mut Tx) {
     let old = s.config.text("start.image");
     let old = Path::new(&old);
     let options = FileDialogOptions {

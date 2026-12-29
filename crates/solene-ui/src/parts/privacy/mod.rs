@@ -45,7 +45,7 @@ pub(crate) use preferences::default_zoom;
 #[allow(unused)]
 pub(crate) use proxy::{proxy_password, set_proxy_password};
 #[allow(unused)]
-pub(crate) use section::settings_section;
+pub(crate) use section::{proxy_section, settings_section};
 #[allow(unused)]
 pub(crate) use sites::{popups_allowed, refresh_site, zooming};
 

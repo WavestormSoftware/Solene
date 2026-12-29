@@ -32,7 +32,7 @@ use crate::state::{MenuKind, State, TOOLBAR_HEIGHT};
 use crate::theme::ThemeTokens;
 use crate::ui;
 
-pub(crate) use buttons::{BUTTONS, button_is_ready};
+pub(crate) use buttons::{BUTTONS, button_is_ready, button_picture};
 pub(crate) use scenes::SCENES;
 pub(crate) use window_buttons::follow_desktop;
 
@@ -42,12 +42,7 @@ const ADDRESS_MENU: &str = "address-menu";
 
 /// Actions that no part carries out yet. Their menu items and buttons stay
 /// away. Take a name out of this list once its part handles it.
-pub(crate) const NOT_YET: &[&str] = &[
-    "tasks.open",
-    "passwords.open",
-    "shortcuts.open",
-    "data.clear",
-];
+pub(crate) const NOT_YET: &[&str] = &["tasks.open", "passwords.open", "data.clear"];
 
 pub(crate) fn is_ready(action: &str) -> bool {
     !NOT_YET.contains(&action)

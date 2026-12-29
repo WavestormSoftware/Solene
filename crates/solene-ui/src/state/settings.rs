@@ -3,7 +3,6 @@
 
 use super::*;
 use solene_core::Density;
-use solene_core::actions::action_label;
 use solene_core::keys;
 
 pub(crate) const BUILTIN_THEMES: &[(&str, &str)] =
@@ -58,19 +57,6 @@ pub(crate) struct CachedCustomTheme {
     pub(crate) last_good: Option<solene_core::ThemeFileConfig>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ShortcutConflict {
-    pub(crate) action: String,
-    pub(crate) chord: String,
-    pub(crate) other_action: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LayoutPreset {
-    Classic,
-    Wide,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ToolbarSide {
     Left,
@@ -85,10 +71,6 @@ pub(crate) struct SettingsUi {
     pub(crate) themes: Vec<String>,
     /// Cache of the selected custom theme file.
     pub(crate) custom_theme: Option<CachedCustomTheme>,
-    pub(crate) shortcut_input: TextEdit,
-    pub(crate) shortcut_target: Option<String>,
-    pub(crate) shortcut_conflict: Option<ShortcutConflict>,
-    pub(crate) shortcut_error: Option<String>,
 }
 
 pub(crate) fn toolbar_available_items(config: &Config) -> Vec<&'static str> {
@@ -117,8 +99,6 @@ impl State {
     pub(crate) fn open_settings_page(&mut self) {
         self.settings.status = None;
         self.settings.error = None;
-        self.settings.shortcut_error = None;
-        self.settings.shortcut_conflict = None;
         let _ = self.refresh_theme_cache_inner(false);
         let _ = self.refresh_custom_themes();
         self.navigate_active("solene://settings");
@@ -377,37 +357,6 @@ impl State {
         self.update_settings(|config| config.layout.page_card = page_card)
     }
 
-    pub(crate) fn apply_layout_preset(&mut self, preset: LayoutPreset) -> bool {
-        let mut next = self.config.clone();
-        match preset {
-            LayoutPreset::Classic => {
-                next.layout = solene_core::LayoutConfig::default();
-                next.toolbar = solene_core::ToolbarConfig::default();
-                next.appearance = solene_core::AppearanceConfig::default();
-            }
-            LayoutPreset::Wide => {
-                next.layout = solene_core::LayoutConfig {
-                    tabs: solene_core::TabsLayout::Horizontal,
-                    sidebar_side: SidebarSide::Right,
-                    sidebar_width: 320,
-                    collapsed: false,
-                    frameless: false,
-                    page_card: true,
-                };
-                next.toolbar = solene_core::ToolbarConfig::default();
-                next.toolbar.address_bar = solene_core::AddressBarLayout::Fill;
-                next.appearance = solene_core::AppearanceConfig {
-                    theme: "wavestorm".to_string(),
-                    ..solene_core::AppearanceConfig::default()
-                };
-            }
-        }
-        if next == self.config {
-            return false;
-        }
-        self.commit_config(next)
-    }
-
     pub(crate) fn toolbar_add(&mut self, side: ToolbarSide, item: &str) -> bool {
         if !TOOLBAR_ITEMS.iter().any(|(id, _)| *id == item) {
             self.settings.error = Some(format!("Unknown toolbar button `{item}`."));
@@ -499,148 +448,6 @@ impl State {
     pub(crate) fn set_search_suggestions(&mut self, suggestions: bool) -> bool {
         self.update_settings(|config| config.search.suggestions = suggestions)
     }
-
-    pub(crate) fn select_shortcut_action(&mut self, action: &str) {
-        self.settings.shortcut_target = Some(action.to_string());
-        self.settings.shortcut_conflict = None;
-        self.settings.shortcut_error = None;
-        let chord = keys::chords_for(&self.config, action)
-            .into_iter()
-            .next()
-            .unwrap_or_default();
-        self.settings.shortcut_input.text = chord;
-        let len = self.settings.shortcut_input.text.len();
-        self.settings.shortcut_input.set_selection(0, len);
-    }
-
-    pub(crate) fn clear_shortcut_feedback(&mut self) {
-        self.settings.shortcut_conflict = None;
-        self.settings.shortcut_error = None;
-    }
-
-    pub(crate) fn assign_shortcut(&mut self) -> bool {
-        let Some(action) = self.settings.shortcut_target.clone() else {
-            self.settings.shortcut_error =
-                Some("Choose an action to edit before assigning a shortcut.".to_string());
-            return false;
-        };
-        let raw = self.settings.shortcut_input.text.clone();
-        let checked =
-            keys::parse_chord(&raw).and_then(|chord| keys::bindable(&chord).map(|()| chord));
-        let chord = match checked {
-            Ok(chord) => chord,
-            Err(message) => {
-                self.settings.shortcut_conflict = None;
-                self.settings.shortcut_error = Some(message);
-                return false;
-            }
-        };
-        let map = keys::bindings(&self.config);
-        if let Some(owner) = map.get(&chord)
-            && owner != &action
-        {
-            let other_label = action_label(owner);
-            self.settings.shortcut_conflict = Some(ShortcutConflict {
-                action: action.clone(),
-                chord: chord.clone(),
-                other_action: owner.to_string(),
-            });
-            self.settings.shortcut_error = Some(format!(
-                "{} is already bound to {}. Choose Replace to reassign it or Cancel to keep the existing shortcut.",
-                keys::chord_label(&chord),
-                other_label
-            ));
-            return false;
-        }
-        if map.get(&chord).is_some_and(|owner| owner == &action) {
-            self.settings.shortcut_conflict = None;
-            self.settings.shortcut_error = None;
-            self.settings.status = Some(format!(
-                "{} is already bound to {}.",
-                keys::chord_label(&chord),
-                action_label(&action)
-            ));
-            return false;
-        }
-        let mut next = self.config.clone();
-        keys::bind(&mut next, &chord, &action);
-        let saved = self.commit_config(next);
-        if saved {
-            self.settings.shortcut_conflict = None;
-            self.settings.shortcut_error = None;
-            self.settings.status = Some(format!(
-                "{} assigned to {}.",
-                keys::chord_label(&chord),
-                action_label(&action)
-            ));
-        }
-        saved
-    }
-
-    pub(crate) fn replace_shortcut_conflict(&mut self) -> bool {
-        let Some(conflict) = self.settings.shortcut_conflict.clone() else {
-            return false;
-        };
-        let mut next = self.config.clone();
-        keys::bind(&mut next, &conflict.chord, &conflict.action);
-        let saved = self.commit_config(next);
-        if saved {
-            self.settings.shortcut_conflict = None;
-            self.settings.shortcut_error = None;
-            self.settings.status = Some(format!(
-                "{} reassigned to {}.",
-                keys::chord_label(&conflict.chord),
-                action_label(&conflict.action)
-            ));
-        }
-        saved
-    }
-
-    pub(crate) fn cancel_shortcut_conflict(&mut self) {
-        self.settings.shortcut_conflict = None;
-        self.settings.shortcut_error = None;
-        self.settings.status = Some("Kept the existing shortcut.".to_string());
-    }
-
-    pub(crate) fn reset_shortcut(&mut self, action: &str) -> bool {
-        let mut next = self.config.clone();
-        keys::reset_action(&mut next, action);
-        let saved = if next == self.config {
-            true
-        } else {
-            self.commit_config(next)
-        };
-        if saved {
-            self.settings.shortcut_conflict = None;
-            self.settings.shortcut_error = None;
-            self.settings.status = Some(format!("{} reset to defaults.", action_label(action)));
-            if self.settings.shortcut_target.as_deref() == Some(action) {
-                self.select_shortcut_action(action);
-            }
-            return true;
-        }
-        false
-    }
-
-    pub(crate) fn reset_all_shortcuts(&mut self) -> bool {
-        let mut next = self.config.clone();
-        next.keys = Config::default().keys;
-        let saved = if next == self.config {
-            true
-        } else {
-            self.commit_config(next)
-        };
-        if saved {
-            self.settings.shortcut_conflict = None;
-            self.settings.shortcut_error = None;
-            self.settings.status = Some("All shortcuts reset to defaults.".to_string());
-            if let Some(target) = self.settings.shortcut_target.clone() {
-                self.select_shortcut_action(&target);
-            }
-            return true;
-        }
-        false
-    }
 }
 
 #[cfg(test)]
@@ -706,131 +513,6 @@ mod tests {
     }
 
     #[test]
-    fn selecting_shortcut_action_prefills_current_chord() {
-        let dir = TempDir::new("select");
-        let mut state = state_with(&dir, "");
-        state.select_shortcut_action("tab.new");
-        assert_eq!(state.settings.shortcut_target.as_deref(), Some("tab.new"));
-        assert_eq!(state.settings.shortcut_input.text, "ctrl+t");
-        state.select_shortcut_action("tab.close");
-        assert_eq!(state.settings.shortcut_input.text, "ctrl+w");
-    }
-
-    #[test]
-    fn invalid_chord_does_not_change_config() {
-        let dir = TempDir::new("invalid-chord");
-        let mut state = state_with(&dir, "# keep\n");
-        let before = state.config.clone();
-        state.select_shortcut_action("tab.new");
-        state.settings.shortcut_input.text = "ctrl+shift".to_string();
-        assert!(!state.assign_shortcut());
-        assert_eq!(state.config, before);
-        assert!(state.settings.shortcut_error.is_some());
-        assert!(state.settings.shortcut_conflict.is_none());
-        assert!(state.settings.error.is_none());
-    }
-
-    #[test]
-    fn conflict_requires_replace_or_cancel_and_names_other_action() {
-        let dir = TempDir::new("conflict");
-        let mut state = state_with(&dir, "# comment\n");
-        let before = state.config.clone();
-        state.select_shortcut_action("tab.new");
-        state.settings.shortcut_input.text = "ctrl+w".to_string();
-        assert!(!state.assign_shortcut());
-        assert_eq!(state.config, before, "conflict must not change config");
-        let error = state
-            .settings
-            .shortcut_error
-            .clone()
-            .expect("conflict message");
-        assert!(error.contains("Close tab"), "{error}");
-        assert!(error.contains("Ctrl+W"), "{error}");
-        let conflict = state
-            .settings
-            .shortcut_conflict
-            .clone()
-            .expect("pending conflict");
-        assert_eq!(conflict.action, "tab.new");
-        assert_eq!(conflict.chord, "ctrl+w");
-        assert_eq!(conflict.other_action, "tab.close");
-        // Cancel leaves config untouched and clears pending state.
-        state.cancel_shortcut_conflict();
-        assert!(state.settings.shortcut_conflict.is_none());
-        assert_eq!(state.config, before);
-        // Assign again, then Replace overwrites the other binding.
-        state.settings.shortcut_input.text = "ctrl+w".to_string();
-        assert!(!state.assign_shortcut());
-        assert!(state.replace_shortcut_conflict());
-        assert_eq!(
-            state.config.keys.get("ctrl+w").map(String::as_str),
-            Some("tab.new")
-        );
-        assert_eq!(
-            keys::chords_for(&state.config, "tab.close"),
-            ["ctrl+f4"],
-            "only the chord that moved is gone"
-        );
-        assert!(state.settings.shortcut_conflict.is_none());
-        // Persisted and survives reload.
-        let reloaded = ConfigStore::new(dir.path.join("solene.toml"));
-        assert_eq!(reloaded.config(), &state.config);
-        let text = std::fs::read_to_string(dir.path.join("solene.toml")).unwrap();
-        assert!(text.contains("# comment"));
-    }
-
-    #[test]
-    fn conflict_with_controlled_default_requires_replace_too() {
-        let dir = TempDir::new("conflict-controlled");
-        let mut state = state_with(&dir, "");
-        state.select_shortcut_action("tab.close");
-        state.settings.shortcut_input.text = "ctrl+t".to_string();
-        assert!(!state.assign_shortcut());
-        assert!(state.settings.shortcut_conflict.is_some());
-        assert_eq!(keys::chords_for(&state.config, "tab.new"), ["ctrl+t"]);
-        assert!(state.replace_shortcut_conflict());
-        assert_eq!(
-            state.config.keys.get("ctrl+t").map(String::as_str),
-            Some("tab.close")
-        );
-        assert!(keys::chords_for(&state.config, "tab.new").is_empty());
-    }
-
-    #[test]
-    fn reset_shortcut_and_reset_all_restore_defaults() {
-        let dir = TempDir::new("reset-shortcuts");
-        let mut state = state_with(&dir, "");
-        state.select_shortcut_action("tab.new");
-        state.settings.shortcut_input.text = "alt+n".to_string();
-        assert!(state.assign_shortcut());
-        assert_eq!(
-            state.config.keys.get("alt+n").map(String::as_str),
-            Some("tab.new")
-        );
-        assert!(state.reset_shortcut("tab.new"));
-        assert_eq!(keys::chords_for(&state.config, "tab.new"), vec!["ctrl+t"]);
-        // Remove a default binding for tab.close, then reset it.
-        state.config.keys.remove("ctrl+t");
-        state
-            .config
-            .keys
-            .insert("ctrl+t".to_string(), "tab.close".to_string());
-        state.reset_shortcut("tab.close");
-        assert_eq!(
-            keys::chords_for(&state.config, "tab.close"),
-            ["ctrl+w", "ctrl+f4"]
-        );
-        // Reset all empties the table; the defaults aren't written to the file.
-        state.config.keys.clear();
-        state
-            .config
-            .keys
-            .insert("alt+z".to_string(), "tab.new".to_string());
-        assert!(state.reset_all_shortcuts());
-        assert_eq!(state.config.keys, Config::default().keys);
-    }
-
-    #[test]
     fn invalid_existing_config_prevents_save_and_keeps_inline_error() {
         let dir = TempDir::new("bad-save");
         let path = dir.path.join("solene.toml");
@@ -845,39 +527,6 @@ mod tests {
             std::fs::read_to_string(&path).unwrap(),
             "# bad\n[layout]\nsidebar_width = 10 # why\n"
         );
-    }
-
-    #[test]
-    fn presets_persist_and_reload() {
-        let dir = TempDir::new("presets");
-        let mut state = state_with(&dir, "# keep me\n");
-        assert!(state.apply_layout_preset(LayoutPreset::Wide));
-        assert_eq!(
-            state.config.layout.tabs,
-            solene_core::TabsLayout::Horizontal
-        );
-        assert_eq!(state.config.layout.sidebar_side, SidebarSide::Right);
-        assert_eq!(state.config.layout.sidebar_width, 320);
-        assert_eq!(
-            state.config.toolbar.address_bar,
-            solene_core::AddressBarLayout::Fill
-        );
-        assert_eq!(state.config.appearance.theme, "wavestorm");
-        let reloaded = ConfigStore::new(dir.path.join("solene.toml"));
-        assert_eq!(reloaded.config(), &state.config);
-        assert!(
-            std::fs::read_to_string(dir.path.join("solene.toml"))
-                .unwrap()
-                .contains("# keep me")
-        );
-        assert!(state.apply_layout_preset(LayoutPreset::Classic));
-        assert_eq!(state.config.layout, solene_core::LayoutConfig::default());
-        assert_eq!(
-            state.config.appearance,
-            solene_core::AppearanceConfig::default()
-        );
-        let reloaded = ConfigStore::new(dir.path.join("solene.toml"));
-        assert_eq!(reloaded.config(), &state.config);
     }
 
     #[test]
