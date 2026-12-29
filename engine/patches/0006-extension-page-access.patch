@@ -37,7 +37,7 @@ index d9de8e95..b3561a4e 100644
      auto source = Utf16String::from_raw(source_text);
      return ContentSecurityPolicy::should_elements_inline_type_behavior_be_blocked_by_content_security_policy(as<Element>(*element), Directive::InlineType::Script, source.utf16_view()) == Directive::Result::Blocked;
 diff --git a/Libraries/LibWeb/WebExtensions/ExtensionAPI.js b/Libraries/LibWeb/WebExtensions/ExtensionAPI.js
-index 42d1bfd3..95fdda1a 100644
+index 42d1bfd3..6e68842d 100644
 --- a/Libraries/LibWeb/WebExtensions/ExtensionAPI.js
 +++ b/Libraries/LibWeb/WebExtensions/ExtensionAPI.js
 @@ -25,7 +25,8 @@
@@ -50,15 +50,54 @@ index 42d1bfd3..95fdda1a 100644
  ) {
      "use strict";
  
-@@ -3406,6 +3407,16 @@
+@@ -63,7 +64,10 @@
+     const RegExpConstructor = RegExp;
+     const RegExpPrototypeExec = RegExp.prototype.exec;
+     const ReflectApply = Reflect.apply;
++    const ProxyConstructor = Proxy;
+     const ReflectDeleteProperty = Reflect.deleteProperty;
++    const ReflectGet = Reflect.get;
++    const ReflectHas = Reflect.has;
+     const ReflectSet = Reflect.set;
+     const StringConstructor = String;
+     const StringPrototypeCharCodeAt = String.prototype.charCodeAt;
+@@ -3406,6 +3410,44 @@
          });
      }
  
 +    // The global object that the scripts of the page see, with what they added to it and changed.
 +    // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Sharing_objects_with_page_scripts
++    // NB: Only primitive values pass, in both directions. Nothing wraps the objects of one world for another, so a page
++    //     that got an object or a function of this world could run code in it with the constructor of its constructor.
 +    if (isContentScript && pageGlobal !== undefined) {
++        // NB: The type of document.all is "undefined", but it is an object.
++        const isPrimitive = (value) =>
++            value === undefined ||
++            value === null ||
++            (typeof value !== "undefined" && typeof value !== "object" && typeof value !== "function");
++        // NB: A getter or setter of the page may throw one of its objects, which does not pass either.
++        const attempt = (operation, fallback) => {
++            try {
++                return operation();
++            } catch {
++                return fallback;
++            }
++        };
++        const handler = {
++            __proto__: null,
++            get: (_, key) => {
++                const value = attempt(() => ReflectGet(pageGlobal, key), undefined);
++                return isPrimitive(value) ? value : undefined;
++            },
++            set: (_, key, value) => isPrimitive(value) && attempt(() => ReflectSet(pageGlobal, key, value), false),
++            has: (_, key) => attempt(() => ReflectHas(pageGlobal, key), false),
++            deleteProperty: (_, key) => attempt(() => ReflectDeleteProperty(pageGlobal, key), false),
++            defineProperty: () => false,
++            setPrototypeOf: () => false,
++            preventExtensions: () => false,
++        };
 +        ObjectDefineProperty(globalObject, "wrappedJSObject", {
-+            value: pageGlobal,
++            value: new ProxyConstructor(ObjectCreate(null), handler),
 +            writable: true,
 +            configurable: true,
 +        });
