@@ -189,7 +189,7 @@ impl Store {
 mod tests {
     use super::*;
     use crate::test_dir::TestDir;
-    use crate::{ROOT, Transition, now};
+    use crate::{ROOT_FOLDER as ROOT, Transition, now};
 
     fn names(dir: &Path) -> Vec<String> {
         let entries = std::fs::read_dir(dir).unwrap();

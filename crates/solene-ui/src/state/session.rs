@@ -133,11 +133,18 @@ impl State {
                 .iter()
                 .position(|tab| Some(tab.id) == self.browser.active_tab_id())
                 .unwrap_or(0),
+            splits: self
+                .splits()
+                .filter(|split| {
+                    let kept = |id: &u64| tabs.iter().any(|tab| tab.id.get() == *id);
+                    split.tabs.iter().all(kept)
+                })
+                .collect(),
             tabs: tabs.into_iter().map(|tab| self.session_tab(tab)).collect(),
         }
     }
 
-    fn restored_tab(&mut self, saved: SessionTab) -> TabId {
+    pub(crate) fn restored_tab(&mut self, saved: SessionTab) -> TabId {
         let id = self.browser.new_tab(saved.url, saved.title);
         let private = self.private_window;
         if let Some(tab) = self.browser.tab_mut(id) {
@@ -182,11 +189,18 @@ impl State {
         self.browser.tabs.clear();
         self.browser.active_tab = None;
         let active = window.active.min(window.tabs.len().saturating_sub(1));
+        let saved_ids: Vec<_> = window.tabs.iter().map(|tab| tab.id).collect();
         let ids: Vec<_> = window
             .tabs
             .into_iter()
             .map(|tab| self.restored_tab(tab))
             .collect();
+        for split in window.splits {
+            let now = |id| saved_ids.iter().position(|saved| *saved == id);
+            if let [Some(left), Some(right)] = split.tabs.map(now) {
+                self.restore_split([ids[left], ids[right]], split.share);
+            }
+        }
         if let Some(id) = ids.get(active) {
             self.select_tab(*id);
             if let Some(tab) = self
@@ -281,18 +295,24 @@ impl State {
 
     /// Free the memory of a tab in the background. It loads again, where it
     /// was, when it is selected.
-    pub(crate) fn put_to_sleep(&mut self, id: TabId) {
+    ///
+    /// Without `unsaved` it stays awake when its state can't be saved, so
+    /// nothing typed is lost.
+    pub(crate) fn put_to_sleep(&mut self, id: TabId, unsaved: bool) {
         let Some(view_id) = self
             .browser
             .tab(id)
-            .filter(|_| self.browser.active_tab_id() != Some(id))
+            .filter(|_| !self.visible_tabs().contains(&id))
             .and_then(|tab| tab.view)
         else {
             return;
         };
-        self.take_snapshot(view_id, move |s, _| {
+        self.take_snapshot(view_id, move |s, saved| {
+            if !saved && !unsaved {
+                return;
+            }
             // The user can have come back to it, or closed it, by now.
-            if s.browser.active_tab_id() == Some(id) || s.tab_for_view(view_id) != Some(id) {
+            if s.visible_tabs().contains(&id) || s.tab_for_view(view_id) != Some(id) {
                 return;
             }
             s.browser.set_view(id, None);
@@ -339,10 +359,6 @@ impl State {
             let rest = hub.session(self.window_id, None);
             self.store.session().save(rest);
         }
-    }
-
-    pub(crate) fn reopen_closed_tab(&mut self) {
-        self.reopen_closed(None);
     }
 
     /// Bring back one closed tab or window, the last one without an id.
@@ -797,6 +813,28 @@ mod tests {
     }
 
     #[test]
+    fn a_split_comes_back_with_both_pages_loaded() {
+        let dir = TempDir::new("split");
+        {
+            let (mut state, _commands, _events) = state_in(dir.path());
+            let left = state.browser.active_tab_id().unwrap();
+            state.navigate_tab(left, "https://left.example/".into());
+            let right = state.browser.new_tab("https://right.example/", "Right");
+            state.browser.new_tab("https://other.example/", "Other");
+            state.restore_split([right, left], 0.375);
+            state.select_tab(left);
+            state.save_session_on_exit();
+        }
+        let (state, commands, _events) = state_in(dir.path());
+        let tabs = &state.browser.tabs;
+        assert_eq!(state.visible_tabs(), [tabs[1].id, tabs[0].id]);
+        assert_eq!(state.splits().next().unwrap().share, 0.375);
+        let mut loaded = created(&commands);
+        loaded.sort();
+        assert_eq!(loaded, ["https://left.example/", "https://right.example/"]);
+    }
+
+    #[test]
     fn a_change_is_saved_once_after_a_short_wait() {
         let dir = TempDir::new("debounce");
         let (mut state, _commands, _events) = state_in(dir.path());
@@ -824,7 +862,7 @@ mod tests {
         assert_eq!(state.browser.tabs.len(), 1);
         take_commands(&commands);
 
-        state.reopen_closed_tab();
+        state.reopen_closed(None);
         assert_eq!(state.browser.tabs.len(), 2);
         assert_eq!(state.browser.tabs[0].title, "Example");
         assert_eq!(
@@ -832,7 +870,7 @@ mod tests {
             Some(state.browser.tabs[0].id)
         );
         assert_eq!(created(&commands), ["https://example.com/"]);
-        state.reopen_closed_tab();
+        state.reopen_closed(None);
         assert_eq!(state.browser.tabs.len(), 2, "nothing left to reopen");
     }
 
@@ -845,7 +883,7 @@ mod tests {
         state.browser.set_view(tab, Some(ViewId::new(7)));
         state.new_tab();
         take_commands(&commands);
-        state.put_to_sleep(tab);
+        state.put_to_sleep(tab, true);
         let sent = take_commands(&commands);
         let [EngineCommand::SnapshotView { request_id, .. }] = sent.as_slice() else {
             panic!("{sent:?}");

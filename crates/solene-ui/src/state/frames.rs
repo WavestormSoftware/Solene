@@ -80,15 +80,15 @@ pub(crate) fn initial_viewport_for_config(config: &Config) -> ViewportSize {
     };
     let toolbar_h = if chrome_visible { TOOLBAR_HEIGHT } else { 0.0 };
     let tab_bar_h = if chrome_visible && horizontal_tabs {
-        36.0
+        crate::parts::tabs::TAB_BAR_HEIGHT
     } else {
         0.0
     };
-    let card_inset = if config.layout.page_card { 2.0 } else { 0.0 };
-    let width = (DEFAULT_WINDOW_WIDTH - sidebar_w - card_inset)
+    let [top, right, bottom, left] = crate::parts::page::insets(&config.layout);
+    let width = (DEFAULT_WINDOW_WIDTH - sidebar_w - left - right)
         .max(1.0)
         .round() as u32;
-    let height = (DEFAULT_WINDOW_HEIGHT - toolbar_h - tab_bar_h - card_inset)
+    let height = (DEFAULT_WINDOW_HEIGHT - toolbar_h - tab_bar_h - top - bottom)
         .max(1.0)
         .round() as u32;
     ViewportSize::new(width, height, 1.0)
@@ -148,10 +148,13 @@ fn render_node_major_minor(path: &str) -> Option<(u32, u32)> {
 }
 
 impl State {
-    pub(crate) fn active_surface(&self) -> Option<&NativeSurface> {
-        let tab = self.browser.active_tab()?;
-        let view_id = tab.view?;
+    pub(crate) fn surface_of(&self, view_id: ViewId) -> Option<&NativeSurface> {
         self.surfaces.get(&view_id)
+    }
+
+    /// The last size a view was given.
+    pub(crate) fn told_size(&self, view_id: ViewId) -> Option<ViewportSize> {
+        self.view_viewports.get(&view_id).copied()
     }
 
     pub(crate) fn install_render_waker(&mut self, waker: Waker) {
@@ -184,6 +187,12 @@ impl State {
         frame: FrameData,
         superseded: bool,
     ) -> bool {
+        match &frame {
+            FrameData::Cpu(cpu) => self.page_picture(view_id, cpu.width, cpu.height),
+            FrameData::DmaBuf(buffer) => {
+                self.page_picture(view_id, buffer.painted_width, buffer.painted_height);
+            }
+        }
         let is_tab = self.tab_for_view(view_id).is_some();
         // Extension popup/sidebar views may paint before the ExtensionsState
         // event names them; keep their frames so a static popup does not stay
@@ -198,6 +207,7 @@ impl State {
             FrameData::Cpu(cpu) => {
                 self.gpu.frames_cpu += 1;
                 if !superseded && allowed {
+                    self.note_picture(view_id, &cpu);
                     let packed = cpu.width.saturating_mul(4) == cpu.stride;
                     let (byte_frame, stride) = cpu_frame_to_byte_frame(cpu);
                     let recycler = self.plane_recycler.clone();
@@ -529,8 +539,9 @@ impl State {
 
     pub(crate) fn push_resize_to_tab(&mut self, tab: TabId, view_id: ViewId) {
         let request_id = self.next_request();
-        let viewport = self.viewport;
+        let viewport = self.page_size(tab).unwrap_or(self.viewport);
         self.view_viewports.insert(view_id, viewport);
+        self.page_was_told(view_id, viewport);
         self.send_tracked(
             request_id,
             tab,
@@ -546,6 +557,7 @@ impl State {
     pub(crate) fn push_resize_to_view(&mut self, view_id: ViewId, viewport: ViewportSize) {
         let request_id = self.next_request();
         self.view_viewports.insert(view_id, viewport);
+        self.page_was_told(view_id, viewport);
         self.send_untracked(EngineCommand::Resize {
             request_id,
             view_id,
@@ -553,29 +565,24 @@ impl State {
         });
     }
 
+    #[cfg(test)]
     pub(crate) fn update_viewport(&mut self, rect: [f32; 4], scale: f32) {
-        if !rect[2].is_finite() || !rect[3].is_finite() || rect[2] < 1.0 || rect[3] < 1.0 {
-            return;
+        if let Some(size) = crate::parts::page::viewport_of(rect, scale) {
+            self.set_viewport(size);
         }
-        let width = rect[2].round().max(1.0) as u32;
-        let height = rect[3].round().max(1.0) as u32;
-        // Pass fractional and high-DPI scales through (clamped only to a
-        // sane range), so 125%, 150% and 200%+ scale factors render sharply.
-        let scale = if scale.is_finite() {
-            scale.clamp(1.0, 4.0)
-        } else {
-            1.0
-        };
-        let viewport = ViewportSize::new(width, height, scale);
+    }
+
+    pub(crate) fn set_viewport(&mut self, viewport: ViewportSize) {
         if viewport == self.viewport {
             return;
         }
         self.viewport = viewport;
-        // Resize only the active tab's view immediately so dragging the window
-        // or sidebar does not relayout every background tab on every frame.
-        // Hidden tabs catch up in `sync_view_state` when selected.
+        // Only the active tab's view hears it now, so dragging the window does
+        // not lay out every background tab on every frame. Hidden tabs and the
+        // halves of a split catch up in `sync_view_state`.
         if let Some(tab) = self.browser.active_tab()
             && let Some(view_id) = tab.view
+            && self.split_half(tab.id).is_none()
         {
             self.push_resize_to_tab(tab.id, view_id);
         }

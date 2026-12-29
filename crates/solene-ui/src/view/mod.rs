@@ -2,31 +2,25 @@
 
 mod basics;
 mod context_menu;
-mod diagnostics;
+pub(crate) mod diagnostics;
 pub(crate) use context_menu::menu_item_keys;
-mod downloads;
-mod extension_popup;
-mod extensions;
+pub(crate) mod downloads;
+pub(crate) mod extension_popup;
+pub(crate) mod extensions;
 mod find;
-mod history;
-mod menus;
-mod page;
+pub(crate) mod history;
 mod palette;
 mod prompts;
-mod settings;
-mod sidebar;
-mod tab_bar;
-mod toolbar;
+pub(crate) mod settings;
 mod widgets;
 
-use rune::{Color, Cx, El, PointerEvent, Tx, col, el, icon, row, text};
+use rune::{Color, Cx, El, PointerEvent, Tx, col, el, row};
 use solene_core::{SidebarSide, TabsLayout};
 
-use crate::icons::TRIANGLE_ALERT;
+use crate::parts::{page, tabs, toolbar};
 use crate::shell::Shell;
 use crate::state::State;
 use crate::theme::{Motion, ThemeTokens};
-use crate::view::widgets::ui_font;
 
 pub(crate) fn view(s: &State, cx: &mut Cx<Shell>) -> El {
     let t = s.tokens(cx.system_dark());
@@ -45,7 +39,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<Shell>) -> El {
         }
     }
 
-    let corner = if window_is_square(cx) {
+    let corner = if window_is_square(cx) || s.is_page_fullscreen() {
         0.0
     } else {
         t.radius_window
@@ -65,6 +59,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<Shell>) -> El {
     let full_screen = cx.is_full_screen();
     let root = root.on_layout_tx(crate::shell::on1(
         move |s: &mut State, [_, _, width, height]: [f32; 4], tx: &mut Tx| {
+            s.window_is_full(full_screen);
             if !full_screen {
                 s.window_resized(width, height, tx);
             }
@@ -72,7 +67,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<Shell>) -> El {
     ));
     let root = crate::ui::rounded(&t, root, corner).clip_rounded(crate::ui::radius(&t, corner));
     let root = if s.is_page_fullscreen() {
-        root.child(page::page_area(s, &t, cx))
+        root.child(page::area(s, &t, cx))
     } else {
         chrome(s, &t, cx, root)
     };
@@ -85,25 +80,19 @@ fn window_is_square(cx: &Cx<Shell>) -> bool {
 }
 
 fn chrome(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, mut root: El) -> El {
-    let (win_w, _) = cx.window_size();
-    if !s.config.layout.frameless || s.frameless_revealed {
-        root = root.child(toolbar::toolbar(s, t, cx, win_w));
-        if let Some(error) = &s.config_error {
-            root = root.child(config_banner(t, error));
-        }
-        if let Some(error) = &s.theme_error {
-            root = root.child(theme_banner(t, error));
-        }
-        root = root.child(main_content(s, t, cx));
-        if s.suggestions_open {
-            root = root.child(toolbar::suggestions_panel(s, t, cx, win_w));
-        }
-        if s.menu.is_some() {
-            root = root.child(menus::menu_scrim(t));
-            root = root.child(menus::menu_panel(s, t));
-        }
-    } else {
-        root = root.child(page::page_area(s, t, cx));
+    if !s.config.layout.frameless {
+        let bar = toolbar::view(s, t, cx);
+        return root.child(bar).child(main_content(s, t, cx));
+    }
+    root = root.child(page::area(s, t, cx));
+    if s.frameless_revealed {
+        let bar = toolbar::view(s, t, cx);
+        let strip = if s.config.layout.tabs == TabsLayout::Horizontal {
+            tabs::tab_bar(s, t, cx)
+        } else {
+            tabs::sidebar(s, t, cx)
+        };
+        root = root.children(page::chrome(s, t, bar, strip));
     }
     root
 }
@@ -142,17 +131,26 @@ fn overlays(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
 }
 
 fn main_content(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
-    let page_el = page::page_area(s, t, cx);
+    let page_el = page::area(s, t, cx);
     if s.config.layout.tabs == TabsLayout::Horizontal {
         return col()
             .key("main-content")
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .child(tab_bar::tab_bar(s, t, cx))
+            .child(crate::parts::tabs::tab_bar(s, t, cx))
             .child(el().w_full().grow(1.0).min_h(0.0).child(page_el));
     }
-    let sidebar_el = sidebar::sidebar(s, t, cx);
+    let sidebar_el = crate::parts::tabs::sidebar(s, t, cx);
+    // While the grip is held the page moves along but keeps its size.
+    let shift = s.drawn_sidebar_width() - s.effective_sidebar_width();
+    let shift = match s.config.layout.sidebar_side {
+        SidebarSide::Left => shift,
+        SidebarSide::Right => -shift,
+    };
+    let page_el = page_el
+        .offset(shift, 0.0)
+        .offset_motion(rune::Anim::INSTANT);
     match s.config.layout.sidebar_side {
         SidebarSide::Left => row()
             .key("main-content")
@@ -171,59 +169,8 @@ fn main_content(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
     }
 }
 
-fn config_banner(t: &ThemeTokens, error: &solene_core::ConfigError) -> El {
-    let message = format!("Settings error — {error}. Keeping the last good settings.");
-    row()
-        .key("config-banner")
-        .role("alert")
-        .label(message.clone())
-        .w_full()
-        .h(30.0)
-        .fill(t.page_card_bg)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.danger)
-        .px(12.0)
-        .gap(8.0)
-        .center_y()
-        .child(icon(&TRIANGLE_ALERT, 14.0).color(t.danger).a11y_hidden())
-        .child(
-            text(message)
-                .font(ui_font(t, 12.0, 500.0))
-                .color(t.danger)
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate()
-                .a11y_hidden(),
-        )
-}
-
-fn theme_banner(t: &ThemeTokens, error: &str) -> El {
-    let message = format!("Theme error — {error}. Keeping the last good theme.");
-    row()
-        .key("theme-banner")
-        .role("alert")
-        .label(message.clone())
-        .w_full()
-        .h(30.0)
-        .fill(t.page_card_bg)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.danger)
-        .px(12.0)
-        .gap(8.0)
-        .center_y()
-        .child(icon(&TRIANGLE_ALERT, 14.0).color(t.danger).a11y_hidden())
-        .child(
-            text(message)
-                .font(ui_font(t, 12.0, 500.0))
-                .color(t.danger)
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate()
-                .a11y_hidden(),
-        )
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::shell::Shell;
     use crate::state::{State, scenes};
     use rune::{Env, Runtime};
@@ -354,7 +301,12 @@ mod tests {
 
     #[test]
     fn default_view_exposes_labelled_controls() {
-        let mut rt = test_runtime(test_state());
+        let mut state = test_state();
+        // The site button and the star belong to a page.
+        let tab = state.browser.active_tab_mut().unwrap();
+        tab.url = "https://example.com/".to_string();
+        tab.navigation.load = solene_core::LoadState::Loaded;
+        let mut rt = test_runtime(state);
         rt.frame(0.0);
         for key in [
             "window",
@@ -367,7 +319,6 @@ mod tests {
             "site-controls",
             "bookmark-star",
             "tb-extensions",
-            "tb-profile",
             "tb-main-menu",
             "tb-minimize",
             "tb-maximize",
@@ -403,26 +354,22 @@ mod tests {
         }
     }
     #[test]
-    fn horizontal_pinned_tabs_expose_unpin_and_close_controls() {
+    fn horizontal_pinned_tabs_stay_reachable() {
         let mut state = test_state();
         state.config.layout.tabs = solene_core::TabsLayout::Horizontal;
         crate::state::scene_tabs_pinned(&mut state);
+        let pinned = state.browser.tabs[0].id;
+        assert!(state.browser.tabs[0].pinned);
         let mut rt = test_runtime(state);
         rt.frame(0.0);
-        let tree = rt.accessibility_tree();
-        let keys: Vec<&str> = tree
-            .nodes
-            .iter()
-            .filter_map(|(_, node)| node.author_id())
-            .collect();
-        assert!(keys.contains(&"tab-bar"), "horizontal tab bar missing");
-        assert!(
-            keys.iter().any(|key| key.starts_with("pin-tab-")),
-            "pinned horizontal tab lacks unpin control"
-        );
-        assert!(
-            keys.iter().any(|key| key.starts_with("close-tab-")),
-            "pinned horizontal tab lacks close control"
-        );
+        assert!(rt.find("tab-bar").is_some(), "horizontal tab bar missing");
+        // A pinned tab is only an icon. Its menu unpins and closes it.
+        let (x, y) = rt.find(&format!("tab-{}", pinned.get())).unwrap();
+        rt.button_down(x, y, rune::PointerButton::Secondary);
+        rt.button_up(x, y, rune::PointerButton::Secondary);
+        rt.frame(0.5);
+        for key in ["menu-tab.pin", "menu-tab.close"] {
+            assert!(rt.find(key).is_some(), "missing {key}");
+        }
     }
 }

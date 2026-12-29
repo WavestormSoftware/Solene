@@ -34,7 +34,7 @@ pub use history::{
     History, HistoryDay, HistoryDays, HistoryPage, HistoryVisit, ImportedVisit, TopSite, Transition,
 };
 pub use icons::Icons;
-pub use session::{Geometry, MAX_HISTORY_STATE, Session, SessionTab, SessionWindow};
+pub use session::{Geometry, MAX_HISTORY_STATE, Session, SessionSplit, SessionTab, SessionWindow};
 pub use sites::{SiteKey, SiteSettings, Sites};
 pub use stats::Stats;
 pub use store::{Area, Store};

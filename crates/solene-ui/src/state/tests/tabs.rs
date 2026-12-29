@@ -27,17 +27,23 @@ fn sidebar_width_clamps_drags_and_snaps() {
     state.toggle_sidebar();
     assert_eq!(state.effective_sidebar_width(), 200.0);
 
-    state.sidebar_drag_start();
-    state.sidebar_drag_to(100.0);
-    assert_eq!(state.effective_sidebar_width(), 300.0);
-    state.sidebar_drag_start();
-    state.sidebar_drag_to(-103.0);
-    assert_eq!(state.effective_sidebar_width(), 200.0);
+    // The layout, and with it the page, changes once: when the grip is let go.
+    let drag = |state: &mut State, dx: f32, cancelled: bool| {
+        let before = state.effective_sidebar_width();
+        state.sidebar_drag_start();
+        state.sidebar_drag_to(dx);
+        assert_eq!(state.effective_sidebar_width(), before);
+        state.sidebar_drag_end(cancelled, &mut Tx::default());
+        state.effective_sidebar_width()
+    };
+    assert_eq!(drag(&mut state, 100.0, false), 300.0);
+    assert_eq!(drag(&mut state, 40.0, true), 300.0);
+    assert_eq!(drag(&mut state, -103.0, false), 200.0);
+    assert_eq!(drag(&mut state, -120.0, false), SIDEBAR_COLLAPSED);
+    assert_eq!(drag(&mut state, 160.0, false), 200.0);
 
     state.config.layout.sidebar_side = SidebarSide::Right;
-    state.sidebar_drag_start();
-    state.sidebar_drag_to(-60.0);
-    assert_eq!(state.effective_sidebar_width(), 260.0);
+    assert_eq!(drag(&mut state, -60.0, false), 260.0);
 
     state.resize_sidebar_by(15.0);
     assert_eq!(state.effective_sidebar_width(), 275.0);
@@ -48,7 +54,7 @@ fn tab_and_bookmark_actions_update_state() {
     let mut state = simple_state();
     assert_eq!(state.browser.tabs.len(), 1);
     let first = state.browser.active_tab_id().unwrap();
-    state.toggle_pin_active();
+    state.toggle_pins(&[first]);
     assert!(state.browser.tab(first).unwrap().pinned);
 
     state.new_tab();
@@ -58,10 +64,10 @@ fn tab_and_bookmark_actions_update_state() {
 
     state.select_tab(first);
     assert_eq!(state.browser.active_tab_id(), Some(first));
-    state.set_pinned(second, false);
+    state.browser.set_pinned(second, false);
     assert!(!state.browser.tab(second).unwrap().pinned);
 
-    state.cycle_tab(1);
+    state.step_tab(1);
     assert_eq!(state.browser.active_tab_id(), Some(second));
     state.close_tab(second);
     assert_eq!(state.browser.tabs.len(), 1);
@@ -170,7 +176,7 @@ fn navigation_creates_views_and_maps_engine_events() {
     assert_eq!(tab.navigation.load, LoadState::Loaded);
     assert!(tab.navigation.can_go_back, "the start page comes before it");
     assert!(tab.navigation.can_go_forward);
-    assert_eq!(state.address_edit.text, "example.com");
+    assert_eq!(state.address_edit.text, "https://example.com");
 
     queue(
         &events,
@@ -187,7 +193,7 @@ fn navigation_creates_views_and_maps_engine_events() {
         },
     );
     assert!(state.drain_engine());
-    assert!(state.active_surface().is_some());
+    assert!(state.surface_of(ViewId::new(7)).is_some());
     let sent = take_commands(&commands);
     assert_eq!(sent.len(), 1);
     match &sent[0] {

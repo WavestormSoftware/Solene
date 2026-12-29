@@ -1,7 +1,7 @@
 //! Tab, navigation, sidebar and menu actions.
 
 use super::*;
-use solene_core::Step;
+use solene_core::{Step, Trail};
 
 pub(crate) fn clamp_sidebar_width(width: f32) -> f32 {
     if width.is_finite() {
@@ -29,12 +29,22 @@ impl State {
         {
             tab.private = true;
         }
+        let opener = self.browser.active_tab_id();
+        self.place_new_tab(id, opener);
+        self.touch_tab(opener);
         self.browser.select_tab(id);
+        self.touch_tab(Some(id));
         self.menu = None;
-        self.suggestions_open = false;
+        self.close_suggestions();
         self.sync_address_after_tab_switch();
         self.sync_view_state();
         self.maybe_send_extension_window_report();
+    }
+
+    fn touch_tab(&mut self, id: Option<TabId>) {
+        if let Some(tab) = id.and_then(|id| self.browser.tab_mut(id)) {
+            tab.last_active = crate::parts::tabs::now();
+        }
     }
 
     pub(crate) fn select_tab(&mut self, id: TabId) {
@@ -43,11 +53,12 @@ impl State {
                 self.user_action_at.remove(&prev);
             }
             self.release_page_input();
+            self.touch_tab(self.browser.active_tab_id());
         }
         if self.browser.select_tab(id) {
+            self.touch_tab(Some(id));
             self.menu = None;
-            self.suggestions_open = false;
-            self.hovered_tab = None;
+            self.close_suggestions();
             self.sync_address_after_tab_switch();
             if self.browser.tab(id).is_some_and(|tab| tab.is_asleep()) {
                 self.wake_tab(id);
@@ -110,55 +121,23 @@ impl State {
             );
             self.forget_view(view_id);
         }
-        let _new_active = self.browser.close_tab(id);
-        if self.hovered_tab == Some(id) {
-            self.hovered_tab = None;
+        self.browser.close_tab(id);
+        if self.private_window {
+            // Closing the last tab made a fresh one.
+            for tab in &mut self.browser.tabs {
+                tab.private = true;
+            }
         }
-        self.suggestions_open = false;
+        self.close_suggestions();
         self.sync_address_after_tab_switch();
         self.sync_view_state();
         self.maybe_send_extension_window_report();
     }
 
-    pub(crate) fn close_active_tab(&mut self) {
-        if let Some(id) = self.browser.active_tab_id() {
-            self.close_tab(id);
-        }
-    }
-
-    pub(crate) fn cycle_tab(&mut self, delta: i32) {
-        let tabs = &self.browser.tabs;
-        if tabs.len() <= 1 {
-            return;
-        }
-        let Some(active) = self.browser.active_tab_id() else {
-            return;
-        };
-        let Some(index) = tabs.iter().position(|tab| tab.id == active) else {
-            return;
-        };
-        let len = tabs.len() as i32;
-        let next = ((index as i32 + delta) % len + len) % len;
-        let id = tabs[next as usize].id;
-        self.select_tab(id);
-    }
-
-    pub(crate) fn set_pinned(&mut self, id: TabId, pinned: bool) {
-        self.browser.set_pinned(id, pinned);
-        self.force_extension_window_report();
-    }
-
-    pub(crate) fn toggle_pin_active(&mut self) {
-        let Some(tab) = self.browser.active_tab() else {
-            return;
-        };
-        let (id, pinned) = (tab.id, tab.pinned);
-        self.browser.set_pinned(id, !pinned);
-        self.force_extension_window_report();
-    }
-
     pub(crate) fn toggle_sidebar(&mut self) {
-        self.config.layout.collapsed = !self.config.layout.collapsed;
+        let collapsed = !self.config.layout.collapsed;
+        self.update_settings(|config| config.layout.collapsed = collapsed);
+        self.config.layout.collapsed = collapsed;
     }
 
     pub(crate) fn toggle_bookmark_active(&mut self) {
@@ -178,34 +157,63 @@ impl State {
     }
 
     pub(crate) fn sidebar_drag_start(&mut self) {
-        if self.config.layout.collapsed {
-            return;
-        }
-        self.sidebar_drag_base = self
-            .sidebar_width_override
-            .unwrap_or(clamp_sidebar_width(self.config.layout.sidebar_width as f32));
+        self.sidebar_drag_base = self.effective_sidebar_width();
     }
 
+    /// The grip moved. Only the drawing follows, the page keeps its size.
     pub(crate) fn sidebar_drag_to(&mut self, dx: f32) {
-        if self.config.layout.collapsed {
+        let raw = self.sidebar_drag_base + self.sidebar_delta(dx);
+        self.parts.tabs.live_width = Some(if raw < SIDEBAR_FOLD {
+            SIDEBAR_COLLAPSED
+        } else {
+            snap_sidebar_width(raw)
+        });
+    }
+
+    /// Now the layout gets the width, in one step.
+    pub(crate) fn sidebar_drag_end(&mut self, cancelled: bool, tx: &mut Tx) {
+        let Some(width) = self.parts.tabs.live_width.take() else {
+            return;
+        };
+        if cancelled {
+            tx.motion(self.motion().gentle());
             return;
         }
-        let dir = match self.config.layout.sidebar_side {
-            SidebarSide::Left => 1.0,
-            SidebarSide::Right => -1.0,
-        };
-        let raw = self.sidebar_drag_base + dx * dir;
-        self.sidebar_width_override = Some(snap_sidebar_width(raw));
+        self.keep_sidebar_width(width);
+        tx.instant();
+    }
+
+    fn sidebar_delta(&self, dx: f32) -> f32 {
+        match self.config.layout.sidebar_side {
+            SidebarSide::Left => dx,
+            SidebarSide::Right => -dx,
+        }
+    }
+
+    fn keep_sidebar_width(&mut self, width: f32) {
+        self.update_settings(|config| {
+            config.layout.collapsed = width <= SIDEBAR_COLLAPSED;
+            if !config.layout.collapsed {
+                config.layout.sidebar_width = width as u16;
+            }
+        });
+        // Also when the file can't be written.
+        self.config.layout.collapsed = width <= SIDEBAR_COLLAPSED;
+        if !self.config.layout.collapsed {
+            self.sidebar_width_override = Some(width);
+        }
+    }
+
+    pub(crate) fn reset_sidebar_width(&mut self, tx: &mut Tx) {
+        self.keep_sidebar_width(SIDEBAR_DEFAULT);
+        tx.motion(self.motion().gentle());
     }
 
     pub(crate) fn resize_sidebar_by(&mut self, delta: f32) {
         if self.config.layout.collapsed {
             return;
         }
-        let base = self
-            .sidebar_width_override
-            .unwrap_or(clamp_sidebar_width(self.config.layout.sidebar_width as f32));
-        self.sidebar_width_override = Some(snap_sidebar_width(base + delta));
+        self.keep_sidebar_width(snap_sidebar_width(self.effective_sidebar_width() + delta));
     }
 
     pub(crate) fn navigate_active(&mut self, input: &str) {
@@ -354,24 +362,21 @@ impl State {
     }
 
     pub(crate) fn go_back(&mut self) {
-        self.step(-1);
+        self.travel(Trail::back);
     }
 
     pub(crate) fn go_forward(&mut self) {
-        self.step(1);
+        self.travel(Trail::forward);
     }
 
-    fn step(&mut self, direction: i32) {
+    /// Move through the tab's history and show what `go` arrives at.
+    pub(crate) fn travel(&mut self, go: impl FnOnce(&mut Trail) -> Option<Step>) {
         let Some(tab) = self.browser.active_tab_mut() else {
             return;
         };
         let tab_id = tab.id;
         let was_web = tab.trail.shows_web();
-        let step = if direction < 0 {
-            tab.trail.back()
-        } else {
-            tab.trail.forward()
-        };
+        let step = go(&mut tab.trail);
         match step {
             Some(Step::Internal { url, title }) => self.show_internal(tab_id, url, title),
             Some(Step::Web { delta, url, title }) => {
@@ -567,37 +572,39 @@ impl State {
         self.reload_or_stop();
     }
 
-    pub(crate) fn toggle_menu(&mut self, kind: MenuKind, tx: Option<&mut Tx>) {
+    /// Bring back a toolbar that hides itself, before something opens from it.
+    pub(crate) fn reveal_toolbar(&mut self) {
         if self.config.layout.frameless {
             self.frameless_revealed = true;
             self.frameless_hide_at = None;
         }
+    }
+
+    pub(crate) fn toggle_menu(&mut self, kind: MenuKind, tx: Option<&mut Tx>) {
+        self.reveal_toolbar();
         if self.menu == Some(kind) {
             self.close_menu(tx);
+            return;
+        }
+        self.menu = Some(kind);
+        self.popover = None;
+        self.parts.toolbar.more = false;
+        self.close_suggestions();
+        if let Some(tx) = tx {
+            tx.focus(kind.first_item_key(), tx.by_keys());
+            tx.motion(self.motion().standard());
         } else {
-            self.menu = Some(kind);
-            self.suggestions_open = false;
-            if let Some(tx) = tx {
-                tx.focus(kind.first_item_key(), true);
-            } else {
-                self.pending_focus = Some(kind.first_item_key().to_string());
-            }
+            self.pending_focus = Some(kind.first_item_key().to_string());
         }
     }
 
+    /// Focus goes back to what opened the menu; an item that wants it elsewhere
+    /// asks for it afterwards.
     pub(crate) fn close_menu(&mut self, tx: Option<&mut Tx>) {
         let Some(kind) = self.menu.take() else { return };
         if let Some(tx) = tx {
-            // Return focus to the menu trigger if focus was inside the menu and the trigger
-            // still exists on screen.
-            let trigger = kind.trigger_key();
-            let inside_menu = self
-                .focused_key
-                .as_deref()
-                .is_some_and(|key| key.starts_with("menu-item-") || key.contains("-item-"));
-            if inside_menu {
-                tx.focus(trigger, true);
-            }
+            tx.focus(kind.trigger_key(), tx.by_keys());
+            tx.motion(self.motion().quick());
         }
     }
 }

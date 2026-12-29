@@ -76,6 +76,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     a("window.quit", "Windows", "Quit Solene", &["ctrl+q"], "exit"),
     a("split.toggle", "Windows", "Split view", &["ctrl+alt+s"], "side by side two pages"),
     a("split.swap", "Windows", "Swap split sides", &[], ""),
+    a("split.focus", "Windows", "Go to the other side", &["ctrl+alt+o"], "split focus switch"),
     a("sidebar.toggle", "Windows", "Toggle sidebar", &["ctrl+\\"], "collapse tabs"),
     a("layout.frameless", "Windows", "Hide toolbar and tabs", &["ctrl+alt+h"], "frameless focus zen"),
 
@@ -122,7 +123,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     a("extensions.install", "Solene", "Install extension from file", &[], ""),
     a("tasks.open", "Solene", "Task manager", &["shift+escape"], "memory processes"),
     a("menu.main", "Solene", "Main menu", &["alt+f", "f10"], ""),
-    a("menu.profile", "Solene", "Profile menu", &[], ""),
+    a("menu.profile", "Solene", "Your data", &[], ""),
     a("menu.extensions", "Solene", "Extensions menu", &[], ""),
     a("menu.site", "Solene", "Site controls", &[], "permissions cookies"),
     a("menu.open", "Solene", "Open main menu", &[], ""),

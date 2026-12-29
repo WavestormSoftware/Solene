@@ -86,7 +86,10 @@ impl Store {
 mod tests {
     use super::*;
     use crate::test_dir::TestDir;
-    use crate::{ClosedItem, DownloadState, ImportedVisit, ROOT, SessionTab, Transition, sites};
+    use crate::{
+        ClosedItem, DownloadState, ImportedVisit, ROOT_FOLDER as ROOT, SessionTab, Transition,
+        sites,
+    };
     use std::path::Path;
 
     #[test]

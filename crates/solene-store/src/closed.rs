@@ -2,7 +2,7 @@
 
 use crate::Area;
 use crate::db::{Db, lock};
-use crate::session::{CLOSED, SessionTab, SessionWindow, read_geometry};
+use crate::session::{CLOSED, SessionTab, SessionWindow, read_geometry, read_splits, write_splits};
 use crate::time::{new_id, now};
 use rusqlite::{Connection, Result, params};
 use std::sync::Mutex;
@@ -37,7 +37,8 @@ impl Closed {
     pub(crate) fn load(db: Db, conn: &Connection) -> Result<Self> {
         let list = conn
             .prepare(
-                "SELECT id, time, kind, window, active, x, y, width, height, maximized
+                "SELECT id, time, kind, window, active, x, y, width, height, maximized,
+                        splits
                  FROM closed ORDER BY id",
             )?
             .query_map([], |row| {
@@ -57,6 +58,7 @@ impl Closed {
                         geometry: read_geometry(row, 5)?,
                         active: index,
                         tabs,
+                        splits: read_splits(&row.get::<_, String>(10)?),
                     })
                 };
                 let time = row.get(1)?;
@@ -131,15 +133,23 @@ impl Closed {
 }
 
 fn insert(conn: &Connection, entry: &ClosedEntry) -> Result<()> {
-    let (kind, window, active, geometry, tabs) = match &entry.item {
+    let (kind, window, active, geometry, tabs, splits) = match &entry.item {
         ClosedItem::Tab { tab, window, index } => {
-            (0, *window, *index, None, std::slice::from_ref(tab))
+            (0, *window, *index, None, std::slice::from_ref(tab), &[][..])
         }
-        ClosedItem::Window(window) => (1, window.id, window.active, window.geometry, &*window.tabs),
+        ClosedItem::Window(window) => (
+            1,
+            window.id,
+            window.active,
+            window.geometry,
+            &*window.tabs,
+            &*window.splits,
+        ),
     };
     conn.execute(
-        "INSERT INTO closed (id, time, kind, window, active, x, y, width, height, maximized)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        "INSERT INTO closed (id, time, kind, window, active, x, y, width, height, maximized,
+                             splits)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             entry.id,
             entry.time,
@@ -150,7 +160,8 @@ fn insert(conn: &Connection, entry: &ClosedEntry) -> Result<()> {
             geometry.map(|g| g.y),
             geometry.map(|g| g.width),
             geometry.map(|g| g.height),
-            geometry.map(|g| g.maximized)
+            geometry.map(|g| g.maximized),
+            write_splits(splits)
         ],
     )?;
     for (position, tab) in tabs.iter().enumerate() {
@@ -199,6 +210,10 @@ mod tests {
             id: 1,
             active: 1,
             tabs: vec![tab(1), tab(2)],
+            splits: vec![crate::SessionSplit {
+                tabs: [2, 1],
+                share: 0.375,
+            }],
             ..Default::default()
         };
         store.closed().push(ClosedItem::Window(window.clone()));

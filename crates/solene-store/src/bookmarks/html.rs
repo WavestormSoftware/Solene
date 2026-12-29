@@ -172,7 +172,7 @@ fn escape(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::{ROOT, Store};
+    use crate::{ROOT_FOLDER as ROOT, Store};
 
     const FILE: &str = r#"<!DOCTYPE NETSCAPE-Bookmark-file-1>
 <!-- <A HREF="https://comment/">no</A> -->

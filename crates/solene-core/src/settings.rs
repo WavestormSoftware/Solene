@@ -215,7 +215,7 @@ pub const SETTINGS: &[Setting] = &[
     s("start.favourites", S::StartPage, "Show", "Favourites", "", Toggle(true), "favorites shortcuts top sites"),
 
     s("toolbar.left", S::Toolbar, "Buttons", "Left side", "", List(&["sidebar", "back", "forward", "reload"]), "buttons"),
-    s("toolbar.right", S::Toolbar, "Buttons", "Right side", "", List(&["extensions", "profile", "menu"]), "buttons"),
+    s("toolbar.right", S::Toolbar, "Buttons", "Right side", "", List(&["extensions", "downloads", "menu"]), "buttons"),
     s("toolbar.address_bar", S::Toolbar, "Address bar", "Address bar width", "",
         Choice("centered", &[("centered", "Centred"), ("fill", "Full width")]), "url omnibox"),
     s("toolbar.address_shows", S::Toolbar, "Address bar", "Address bar shows", "",

@@ -26,13 +26,15 @@ use crate::theme::ThemeTokens;
 
 pub(crate) const DEFAULT_WINDOW_WIDTH: f32 = 1280.0;
 pub(crate) const DEFAULT_WINDOW_HEIGHT: f32 = 800.0;
-pub(crate) const TOOLBAR_HEIGHT: f32 = 40.0;
+pub(crate) const TOOLBAR_HEIGHT: f32 = 46.0;
 pub(crate) const SIDEBAR_MIN: f32 = 160.0;
 pub(crate) const SIDEBAR_MAX: f32 = 360.0;
 pub(crate) const SIDEBAR_DEFAULT: f32 = 200.0;
 pub(crate) const SIDEBAR_COLLAPSED: f32 = 44.0;
-const FRAMELESS_HIDE_DELAY: f64 = 0.6;
-const CONFIG_POLL_INTERVAL: f64 = 0.5;
+/// Let go of the grip below this and only the icons stay.
+const SIDEBAR_FOLD: f32 = 110.0;
+/// How soon an edit of the settings file shows.
+const CONFIG_POLL_INTERVAL: f64 = 1.0;
 const DRAIN_BATCH_LIMIT: usize = 512;
 const DRAIN_EVENT_BUDGET: usize = 1024;
 mod actions;
@@ -54,7 +56,7 @@ mod tabs;
 mod windows;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use actions::*;
 pub(crate) use address::*;
@@ -86,16 +88,14 @@ pub(crate) enum MenuKind {
     Main,
     Profile,
     Extensions,
-    SiteControls,
 }
 
 impl MenuKind {
     pub(crate) fn first_item_key(self) -> &'static str {
         match self {
-            Self::Main => "menu-item-newtab",
-            Self::Profile => "profile-item-history",
+            Self::Main => "menu-tab.new",
+            Self::Profile => "menu-bookmarks.open",
             Self::Extensions => "extensions-item-install",
-            Self::SiteControls => "site-item-cookies",
         }
     }
 
@@ -104,16 +104,22 @@ impl MenuKind {
             Self::Main => "tb-main-menu",
             Self::Profile => "tb-profile",
             Self::Extensions => "tb-extensions",
-            Self::SiteControls => "site-controls",
         }
     }
 
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Main => "Main menu",
-            Self::Profile => "Profile menu",
-            Self::Extensions => "Extensions menu",
-            Self::SiteControls => "Site controls",
+            Self::Profile => "Your data",
+            Self::Extensions => "Extensions",
+        }
+    }
+
+    pub(crate) fn action(self) -> &'static str {
+        match self {
+            Self::Main => "menu.main",
+            Self::Profile => "menu.profile",
+            Self::Extensions => "menu.extensions",
         }
     }
 }
@@ -190,11 +196,10 @@ pub(crate) struct State {
     pub suggestions_open: bool,
     pub selected_suggestion: usize,
     pub menu: Option<MenuKind>,
-    pub hovered_tab: Option<TabId>,
     pub sidebar_width_override: Option<f32>,
     sidebar_drag_base: f32,
     pub frameless_revealed: bool,
-    frameless_hide_at: Option<f64>,
+    pub(crate) frameless_hide_at: Option<f64>,
     pub pending_focus: Option<String>,
     pub focused_key: Option<String>,
     page_focused: bool,
@@ -206,7 +211,6 @@ pub(crate) struct State {
     page_buttons: MouseButtons,
     held_page_keys: Vec<HeldPageKey>,
     wheel_gesture_active: bool,
-    last_address_sig: Option<AddressSig>,
     next_config_check: f64,
     applied_appearance: (AppearanceMode, bool),
     pub viewport: ViewportSize,
@@ -241,6 +245,7 @@ pub(crate) struct State {
 
 pub(crate) fn setup_state(s: &mut State, waker: Waker) {
     let wake: Waker = waker.clone();
+    crate::parts::toolbar::follow_desktop(waker.clone());
     s.install_render_waker(waker);
     s.engine.set_wake_callback(Some(Box::new(move || wake())));
     // Apply the configured search engine and the opt-in suggestions setting
@@ -265,7 +270,8 @@ pub(crate) fn poll_state(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         if s.defer_session_restore {
             s.defer_session_restore = false;
             s.restore_session_on_start();
-            s.sync_address_text_now();
+            // Someone may be typing already.
+            s.refresh_address_if_idle();
             changed = true;
         }
         if let Some(url) = s.pending_initial_url.take() {
@@ -366,7 +372,6 @@ impl State {
             suggestions_open: false,
             selected_suggestion: 0,
             menu: None,
-            hovered_tab: None,
             sidebar_width_override: None,
             sidebar_drag_base: SIDEBAR_DEFAULT,
             frameless_hide_at: None,
@@ -381,7 +386,6 @@ impl State {
             page_buttons: MouseButtons::default(),
             held_page_keys: Vec::new(),
             wheel_gesture_active: false,
-            last_address_sig: None,
             next_config_check: 0.0,
             viewport: initial_viewport,
             extensions: ExtensionsUi::default(),
@@ -443,13 +447,13 @@ impl State {
         Self::new(engine, ConfigStore::new(path))
     }
 
-    fn active_view(&self) -> Option<ViewId> {
+    pub(crate) fn active_view(&self) -> Option<ViewId> {
         self.browser.active_tab().and_then(TabState::shown_view)
     }
 
     fn view_is_visible(&self, view_id: ViewId) -> bool {
         self.window_visible
-            && (self.active_view() == Some(view_id) || self.extensions.is_aux_view(view_id))
+            && (self.visible_views().contains(&view_id) || self.extensions.is_aux_view(view_id))
     }
 
     fn views_in_tabs(&self) -> Vec<ViewId> {
@@ -482,7 +486,14 @@ impl State {
         });
     }
 
+    pub(crate) fn want_window_full(&mut self, full: bool) {
+        self.window_fullscreen_wanted = Some(full);
+    }
+
     pub(crate) fn sync_view_state(&mut self) {
+        self.settle_split();
+        self.settle_fullscreen();
+        let visible = self.visible_views();
         let views = self.views_in_tabs();
         let aux_views = self.extensions.aux_view_ids();
         let mut current: BTreeSet<ViewId> = views.iter().copied().collect();
@@ -498,9 +509,10 @@ impl State {
             .retain(|view_id, _| current.contains(view_id));
         self.view_ime.retain(|view_id, _| current.contains(view_id));
         self.surfaces.retain(|view_id, _| current.contains(view_id));
+        self.forget_page_layouts(|view_id| current.contains(view_id));
 
         for view_id in views {
-            let want_visible = self.window_visible && active_view == Some(view_id);
+            let want_visible = self.window_visible && visible.contains(&view_id);
             let previous_visible = self.view_visible.get(&view_id).copied();
             let visibility_changed = previous_visible != Some(want_visible);
             if visibility_changed {
@@ -521,9 +533,15 @@ impl State {
             }
             self.view_focus.insert(view_id, want_focus);
 
-            let viewport_changed = self.view_viewports.get(&view_id) != Some(&self.viewport);
-            if want_visible && (viewport_changed || previous_visible == Some(false)) {
-                self.push_resize_to_view(view_id, self.viewport);
+            let size = self
+                .tab_for_view(view_id)
+                .map_or(Some(self.viewport), |tab| self.page_size(tab));
+            if want_visible
+                && let Some(size) = size
+                && (self.view_viewports.get(&view_id) != Some(&size)
+                    || previous_visible == Some(false))
+            {
+                self.push_resize_to_view(view_id, size);
             }
         }
         self.sync_extension_aux_focus();
@@ -570,31 +588,11 @@ impl State {
     pub(crate) fn can_bookmark(&self) -> bool {
         self.browser
             .active_tab()
-            .is_some_and(|tab| !tab.is_new_tab())
-    }
-
-    pub(crate) fn site_security(&self) -> &'static str {
-        match self.browser.active_tab().map(|tab| tab.url.as_str()) {
-            Some(url) if url.starts_with("https://") => "Connection is secure",
-            Some(url) if url.starts_with("http://") => "Not secure",
-            Some(url) if url.starts_with("solene://") => "Solene page",
-            _ => "No site loaded",
-        }
+            .is_some_and(|tab| !tab.is_new_tab() && !is_solene_scheme(&tab.url))
     }
 
     pub(crate) fn shortcut_label(&self, action: &str) -> Option<String> {
         solene_core::keys::shortcut(&self.config, action)
-    }
-
-    pub(crate) fn suggestions(&self) -> Vec<Suggestion> {
-        if !self.suggestions_open {
-            return Vec::new();
-        }
-        suggestions_for_mode(
-            &self.config,
-            &self.address_edit.text,
-            !self.engine.capabilities().dmabuf_frames,
-        )
     }
 
     pub(crate) fn motion(&self) -> crate::theme::Motion {
@@ -846,7 +844,7 @@ impl State {
             } => self.on_popup_requested(popup_id, opener, url, activate, is_popup),
             EngineEvent::CursorChanged { view_id, cursor } => {
                 let mapped = input_map::cursor_from_engine(cursor);
-                let active = self.active_view() == Some(view_id)
+                let active = self.visible_views().contains(&view_id)
                     || self.extensions.focused_aux_view == Some(view_id);
                 let changed = active && self.view_cursors.get(&view_id) != Some(&mapped);
                 self.view_cursors.insert(view_id, mapped);
@@ -1137,47 +1135,14 @@ impl State {
         match observed {
             Some(key) => {
                 if self.focused_key.as_deref() != Some(key.as_str()) {
-                    let was_address = self.address_focused;
-                    let now_address = key == "address-input";
                     self.focused_key = Some(key);
-                    if now_address && !was_address {
-                        self.address_focused = true;
-                        self.suggestions_open = false;
-                        self.selected_suggestion = 0;
-                        self.menu = None;
-                        self.address_edit.text = self.full_address_for_active();
-                        let len = self.address_edit.text.len();
-                        self.address_edit.set_selection(0, len);
-                        self.last_address_sig = Some(self.current_address_sig());
-                    } else if !now_address && was_address {
-                        self.address_focused = false;
-                        self.suggestions_open = false;
-                        let text = self.display_address_for_active();
-                        self.address_edit.text = text;
-                        let len = self.address_edit.text.len();
-                        self.address_edit.set_caret(len);
-                        self.last_address_sig = Some(self.current_address_sig());
-                    } else if now_address && was_address {
-                        // Focus arrived after a scene or shortcut already prepared the field.
-                        self.last_address_sig = Some(self.current_address_sig());
-                    }
                     changed = true;
                 }
             }
-            None => {
-                if let Some(previous) = self.focused_key.take() {
-                    if previous == "address-input" || self.address_focused {
-                        self.address_focused = false;
-                        self.suggestions_open = false;
-                        let text = self.display_address_for_active();
-                        self.address_edit.text = text;
-                        let len = self.address_edit.text.len();
-                        self.address_edit.set_caret(len);
-                        self.last_address_sig = Some(self.current_address_sig());
-                    }
-                    changed = true;
-                }
-            }
+            None => changed = self.focused_key.take().is_some(),
+        }
+        if changed {
+            self.on_address_focus(self.focused_key.as_deref() == Some("address-input"), tx);
         }
         let page_focused = self.focused_key.as_deref() == Some("page-surface");
         if self.set_page_focused(page_focused) {
@@ -1225,23 +1190,17 @@ impl State {
             tx.set_color_scheme(desired_color_scheme(&self.config));
             changed = true;
         }
-        if let Some(deadline) = self.frameless_hide_at
-            && t >= deadline
-        {
-            self.frameless_hide_at = None;
-            if self.config.layout.frameless {
-                self.frameless_revealed = false;
-                changed = true;
-            }
-        }
         if t >= self.next_config_check {
             self.next_config_check = t + CONFIG_POLL_INTERVAL;
             let result = self.config_store.reload_if_changed();
             changed |= self.apply_config_reload(result);
-            tx.wake_after(Duration::from_secs_f64(CONFIG_POLL_INTERVAL));
+            // A hidden window looks again when it comes back.
+            if self.window_visible {
+                tx.wake_after(Duration::from_secs_f64(CONFIG_POLL_INTERVAL));
+            }
         }
         if let Some(full) = self.window_fullscreen_wanted.take() {
-            tx.set_full_screen(full);
+            tx.set_full_screen(self.window_full_for_page(full));
         }
         self.sync_transparency(tx);
         changed |= self.session_tick(t);
@@ -1258,5 +1217,12 @@ impl State {
             self.sidebar_width_override
                 .unwrap_or(clamp_sidebar_width(self.config.layout.sidebar_width as f32))
         }
+    }
+
+    /// What the sidebar looks like now. The layout keeps
+    /// [`State::effective_sidebar_width`] until the grip is let go.
+    pub(crate) fn drawn_sidebar_width(&self) -> f32 {
+        let live = self.parts.tabs.live_width;
+        live.unwrap_or_else(|| self.effective_sidebar_width())
     }
 }

@@ -1,6 +1,6 @@
 use super::*;
 use crate::test_dir::TestDir;
-use crate::{BookmarkNode, ROOT, Transition};
+use crate::{BookmarkNode, ROOT_FOLDER as ROOT, Transition};
 
 fn write(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();

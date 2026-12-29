@@ -31,3 +31,8 @@ pub(crate) fn page(_s: &State, _t: &ThemeTokens, _cx: &mut Cx<Shell>, _path: &st
 pub(crate) fn overlays(_s: &State, _t: &ThemeTokens, _cx: &mut Cx<Shell>) -> Vec<El> {
     Vec::new()
 }
+
+/// The toolbar button. `None` leaves its place empty.
+pub(crate) fn button(_s: &State, _t: &ThemeTokens) -> Option<El> {
+    None
+}

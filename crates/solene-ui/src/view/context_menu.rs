@@ -6,7 +6,7 @@ use solene_core::{SidebarSide, ViewId};
 use solene_engine::{ContextMenuAction, ContextMenuKind, ContextMenuRequested};
 
 use crate::shell::Shell;
-use crate::state::{State, TOOLBAR_HEIGHT, engine_search};
+use crate::state::State;
 use crate::theme::ThemeTokens;
 use crate::view::widgets::{focus_border, ui_text};
 
@@ -172,7 +172,7 @@ fn menu_entries(s: &State, request: &ContextMenuRequested) -> Vec<RowEntry> {
         .filter(|text| !text.is_empty());
 
     if let Some(selected_text) = selected {
-        let (engine, _) = engine_search(&s.config);
+        let engine = solene_services::omnibox::search_engine(&s.config.search.default).name;
         let mut group = vec![
             item(
                 "ctx-copy-selection",
@@ -552,10 +552,14 @@ pub(crate) fn overlay(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> Option<
         0.0
     };
     let offset_y = if show_chrome {
-        TOOLBAR_HEIGHT + if s.config_error.is_some() { 30.0 } else { 0.0 }
+        crate::parts::toolbar::height(s)
     } else {
         0.0
     };
+    // The page's own place counts: it can be the right half of a split.
+    let (offset_x, offset_y) = s
+        .page_rect(request.view_id)
+        .map_or((offset_x, offset_y), |rect| (rect[0], rect[1]));
     let raw_x = offset_x + request.x.max(0) as f32;
     let raw_y = offset_y + request.y.max(0) as f32;
     let max_x = (win_w - MENU_WIDTH - 8.0).max(8.0);

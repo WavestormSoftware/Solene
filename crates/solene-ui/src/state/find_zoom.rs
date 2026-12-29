@@ -519,6 +519,9 @@ impl State {
                 changed = true;
             }
         }
+        if changed {
+            self.refresh_suggestions();
+        }
         changed
     }
 
@@ -831,18 +834,11 @@ mod tests {
         assert!(!state.on_autocomplete_results(request_id, vec![history.clone(), search.clone()]));
         assert_eq!(state.find_zoom.autocomplete_entries.len(), 2);
 
-        let suggestions = state.suggestions_combined();
-        assert!(suggestions.iter().any(|item| item.url == history.url));
-        assert!(suggestions.iter().any(|item| item.url == search.url));
+        // The list itself is tested with the toolbar, which draws it.
         assert_eq!(
-            suggestions
-                .iter()
-                .filter(|item| item.url == history.url)
-                .count(),
-            1
+            crate::parts::toolbar::omnibox::searches(&state),
+            [search.title]
         );
-        assert!(suggestions.len() <= 8);
-        assert!(suggestions.last().is_some_and(|item| item.search));
     }
 
     #[test]
@@ -895,50 +891,31 @@ mod tests {
     }
 
     #[test]
-    fn address_suggestions_include_bookmarks_and_dedupe_urls() {
-        let (mut state, _commands, _events) = fake_state();
-        state.store.bookmarks().add(
-            solene_store::ROOT_FOLDER,
-            None,
-            "Example Bookmark",
-            "https://example.com/",
-        );
-        state.address_edit.text = "example".to_string();
-        state.suggestions_open = true;
-        let list = state.suggestions_combined();
-        assert!(list.iter().any(|item| item.title == "Example Bookmark"));
-        assert!(list.iter().any(|item| item.url == "https://example.com/"));
-        assert!(list.iter().filter(|item| item.search).count() <= 1);
-        assert!(list.last().is_some_and(|item| item.search));
-        assert!(list.len() <= 8);
-        let mut seen = std::collections::HashSet::new();
-        for item in &list {
-            let key = item.url.trim_end_matches('/').to_ascii_lowercase();
-            assert!(seen.insert(key), "duplicate suggestion URL {}", item.url);
-        }
-
-        state.address_edit.text.clear();
-        let empty = state.suggestions_combined();
-        assert_eq!(empty[0].title, "Example Bookmark");
-        assert!(empty.len() <= 8);
-    }
-
-    #[test]
-    fn first_address_typing_sends_privacy_default_configure_before_query() {
+    fn nothing_that_is_typed_leaves_before_the_user_asks_for_suggestions() {
         let (mut state, commands, _events) = fake_state();
         state.address_edit.text = "rust".to_string();
         state.on_address_typed();
         let sent = take_commands(&commands);
         assert!(matches!(
             sent.as_slice(),
+            [EngineCommand::ConfigureSearch {
+                engine,
+                suggestions: false,
+                ..
+            }] if engine == "duckduckgo"
+        ));
+
+        state.config.search.suggestions = true;
+        state.on_address_typed();
+        assert!(matches!(
+            take_commands(&commands).as_slice(),
             [
                 EngineCommand::ConfigureSearch {
-                    engine,
-                    suggestions: false,
+                    suggestions: true,
                     ..
                 },
                 EngineCommand::AutocompleteQuery { query, limit: 8, .. },
-            ] if engine == "duckduckgo" && query == "rust"
+            ] if query == "rust"
         ));
     }
 

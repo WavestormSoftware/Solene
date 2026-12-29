@@ -56,6 +56,7 @@ impl Pending {
                     id: next_id(),
                     geometry: None,
                     active: window.active,
+                    splits: Vec::new(),
                     tabs: window
                         .tabs
                         .iter()

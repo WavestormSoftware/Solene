@@ -73,11 +73,11 @@ impl State {
             }
             EngineEvent::LinkHovered { view_id, url } => {
                 self.page_mut(view_id).hovered_link = url;
-                self.active_view() == Some(view_id)
+                self.visible_views().contains(&view_id)
             }
             EngineEvent::TooltipChanged { view_id, text } => {
                 self.page_mut(view_id).tooltip = text;
-                self.active_view() == Some(view_id)
+                self.visible_views().contains(&view_id)
             }
             EngineEvent::ThemeColorChanged { view_id, color } => {
                 self.page_mut(view_id).theme_color = color;
@@ -88,8 +88,10 @@ impl State {
                 fullscreen,
             } => {
                 self.page_mut(view_id).fullscreen = fullscreen;
-                if self.active_view() == Some(view_id) {
-                    self.window_fullscreen_wanted = Some(fullscreen);
+                self.sync_view_state();
+                if fullscreen && self.active_view() != Some(view_id) {
+                    // Only the page in front may take the screen.
+                    self.refuse_fullscreen(view_id);
                 }
                 true
             }

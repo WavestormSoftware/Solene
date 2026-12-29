@@ -36,6 +36,17 @@ pub enum Step {
     },
 }
 
+/// One page behind or ahead, for the menu on the back and forward buttons.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    stop: usize,
+    /// Where it is in the engine's own list; `None` for Solene's pages.
+    pub position: Option<u32>,
+    /// Empty when only the engine knows which page this is.
+    pub url: String,
+    pub title: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Trail {
     stops: Vec<Stop>,
@@ -270,6 +281,92 @@ impl Trail {
         Some(self.step(delta))
     }
 
+    /// The pages behind this one, nearest first.
+    pub fn behind(&self) -> Vec<Place> {
+        let mut places = Vec::new();
+        for (index, stop) in self.stops[..=self.at].iter().enumerate().rev() {
+            let current = index == self.at;
+            match stop {
+                Stop::Internal { .. } if !current => places.push(self.place(index, None)),
+                Stop::Internal { .. } => {}
+                Stop::Web { first, last, .. } => {
+                    let end = if current {
+                        self.position
+                    } else {
+                        last.unwrap_or(self.position) + 1
+                    };
+                    let start = first.unwrap_or(if current { end } else { end - 1 });
+                    places.extend((start..end).rev().map(|at| self.place(index, Some(at))));
+                }
+            }
+        }
+        places
+    }
+
+    /// The pages ahead of this one, nearest first.
+    pub fn ahead(&self) -> Vec<Place> {
+        let mut places = Vec::new();
+        for (index, stop) in self.stops.iter().enumerate().skip(self.at) {
+            let current = index == self.at;
+            match stop {
+                Stop::Internal { .. } if !current => places.push(self.place(index, None)),
+                Stop::Internal { .. } => {}
+                Stop::Web { first, last, .. } => {
+                    let start = if current {
+                        self.position + 1
+                    } else {
+                        first.unwrap_or(self.position)
+                    };
+                    let end = last.map_or(self.length, |last| last + 1);
+                    let end = if current { end } else { end.max(start + 1) };
+                    places.extend((start..end).map(|at| self.place(index, Some(at))));
+                }
+            }
+        }
+        places
+    }
+
+    fn place(&self, stop: usize, position: Option<u32>) -> Place {
+        let (url, title) = match &self.stops[stop] {
+            Stop::Internal { url, title } => (url.clone(), title.clone()),
+            // The stop remembers the page it was left at.
+            Stop::Web {
+                last, url, title, ..
+            } if stop != self.at && last.or(position) == position => (url.clone(), title.clone()),
+            Stop::Web { .. } => Default::default(),
+        };
+        Place {
+            stop,
+            position,
+            url,
+            title,
+        }
+    }
+
+    /// Go straight to a place from [`Self::behind`] or [`Self::ahead`]. `None`
+    /// when the trail has changed since.
+    pub fn jump(&mut self, place: &Place) -> Option<Step> {
+        let valid = match (self.stops.get(place.stop)?, place.position) {
+            (Stop::Internal { url, .. }, None) => *url == place.url,
+            (Stop::Web { first, last, .. }, Some(position)) => {
+                position >= first.unwrap_or(0) && last.is_none_or(|last| position <= last)
+            }
+            _ => false,
+        };
+        if !valid {
+            return None;
+        }
+        self.at = place.stop;
+        if let Stop::Web { url, title, .. } = &mut self.stops[self.at]
+            && !place.url.is_empty()
+        {
+            url.clone_from(&place.url);
+            title.clone_from(&place.title);
+        }
+        let delta = place.position.map_or(0, |to| offset(self.position, to));
+        Some(self.step(delta))
+    }
+
     fn step(&mut self, delta: i32) -> Step {
         match &self.stops[self.at] {
             Stop::Internal { url, title } => Step::Internal {
@@ -320,6 +417,47 @@ mod tests {
             Step::Internal { url, .. } => (url, 0),
             Step::Web { url, delta, .. } => (url, delta),
         }
+    }
+
+    #[test]
+    fn a_place_in_the_menu_leads_straight_there() {
+        let mut t = start();
+        t.open_web("a", "A");
+        t.moved(0, 1);
+        t.set_page("b", "B");
+        t.moved(1, 2);
+        t.open_internal("solene://settings", "Settings");
+        t.open_web("c", "C");
+        t.moved(2, 3);
+
+        let behind = t.behind();
+        let urls: Vec<&str> = behind.iter().map(|place| place.url.as_str()).collect();
+        // Solene left the web at b; what came before only the engine knows.
+        assert_eq!(urls, ["solene://settings", "b", "", "solene://newtab"]);
+        assert_eq!(behind[2].position, Some(0));
+        assert!(t.ahead().is_empty());
+
+        assert_eq!(t.jump(&behind[2]).map(|step| url(Some(step)).1), Some(-2));
+        t.moved(0, 3);
+        let ahead = t.ahead();
+        let positions: Vec<_> = ahead.iter().map(|place| place.position).collect();
+        assert_eq!(positions, [Some(1), None, Some(2)]);
+        assert_eq!(url(t.jump(&ahead[1])), ("solene://settings".into(), 0));
+    }
+
+    #[test]
+    fn a_place_from_an_old_menu_is_refused() {
+        let mut t = start();
+        t.open_web("a", "A");
+        t.moved(0, 1);
+        t.open_internal("solene://settings", "Settings");
+        let old = t.behind();
+        t.back();
+        t.back();
+        t.open_internal("solene://history", "History");
+        let before = t.clone();
+        assert!(t.jump(&old[0]).is_none());
+        assert_eq!(t, before);
     }
 
     #[test]
