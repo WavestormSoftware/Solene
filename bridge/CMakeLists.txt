@@ -43,20 +43,25 @@ find_package(OpenSSL REQUIRED)
 find_package(Lagom CONFIG REQUIRED PATHS "${SOLENE_ENGINE_SDK}/share/Lagom" NO_DEFAULT_PATH)
 
 add_library(solene_bridge SHARED
-    src/engine.cpp
-    src/commands.cpp
-    src/frames.cpp
     src/api.cpp
+    src/protocol.cpp
+    src/engine.cpp
+    src/helper_processes.cpp
     src/view.cpp
+    src/view_commands.cpp
     src/input.cpp
+    src/frames.cpp
     src/basics.cpp
     src/prompts.cpp
-    src/history.cpp
+    src/find_zoom_context.cpp
     src/downloads.cpp
     src/permissions_auth_files.cpp
-    src/find_zoom_context.cpp
+    src/history.cpp
     src/autocomplete.cpp
     src/extensions.cpp
+    src/extension_state.cpp
+    src/extension_views.cpp
+    src/extension_windows.cpp
 )
 
 target_compile_features(solene_bridge PRIVATE cxx_std_23)
@@ -92,13 +97,16 @@ option(SOLENE_BRIDGE_BUILD_TESTS "Build the headless bridge smoke test" ON)
 if (SOLENE_BRIDGE_BUILD_TESTS)
     get_filename_component(SOLENE_BRIDGE_PNG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../target/bridge-smoke" ABSOLUTE)
 
-    add_executable(bridge-smoke test/bridge_smoke.cpp)
+    add_executable(bridge-smoke test/bridge_smoke.cpp src/protocol.cpp)
     target_compile_features(bridge-smoke PRIVATE cxx_std_23)
     target_compile_definitions(bridge-smoke PRIVATE
         "SOLENE_BRIDGE_PNG_DIR=\"${SOLENE_BRIDGE_PNG_DIR}\""
         "SOLENE_ENGINE_SDK_DIR=\"${SOLENE_ENGINE_SDK}\""
     )
-    target_include_directories(bridge-smoke PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_include_directories(bridge-smoke PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
     if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
         target_compile_options(bridge-smoke PRIVATE -Wall -Wextra)
     endif()

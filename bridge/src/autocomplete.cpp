@@ -1,4 +1,4 @@
-// History autocomplete and opt-in search suggestions. Owned by the search builder.
+// History autocomplete and opt-in search suggestions.
 #include "bridge_internal.h"
 
 #include <AK/JsonValue.h>
@@ -41,15 +41,15 @@ Optional<WebView::SearchEngine> select_search_engine(StringView requested)
     return {};
 }
 
-ByteString host_subtitle(String const& url)
+String host_subtitle(String const& url)
 {
     auto parsed = URL::Parser::basic_parse(url.bytes_as_string_view());
     if (parsed.has_value()) {
         auto host = parsed->serialized_host();
         if (!host.is_empty())
-            return ByteString { host };
+            return String::from_utf8_with_replacement_character(host);
     }
-    return ByteString { "History"sv };
+    return "History"_string;
 }
 
 bool looks_like_url_or_private_input(StringView trimmed)
@@ -83,14 +83,14 @@ bool looks_like_url_or_private_input(StringView trimmed)
 
 } // namespace
 
-void BridgeEngine::handle_configure_search(Command const& command)
+void BridgeEngine::handle(commands::ConfigureSearch const& command)
 {
-    auto requested = StringView { command.text.data(), command.text.size() }.trim_whitespace();
+    auto requested = command.engine.bytes_as_string_view().trim_whitespace();
     auto selected = select_search_engine(requested);
 
     WebView::SearchEngineSettings settings;
     // Never send remote search suggestions in private windows.
-    settings.suggestions = (command.flag != 0) && !m_private_profile;
+    settings.suggestions = command.suggestions && !m_private_profile;
     if (selected.has_value()) {
         m_search_engine_name = selected->name;
         settings.engine = selected;
@@ -104,68 +104,32 @@ void BridgeEngine::handle_configure_search(Command const& command)
         m_suggestions_request = nullptr;
     }
     WebView::Application::settings().set_search_engine_settings(move(settings));
-    emit_reply(command.request_id, SOLENE_STATUS_OK);
+    reply_ok(command);
 }
 
-void BridgeEngine::handle_autocomplete_query(Command const& command)
+void BridgeEngine::handle(commands::AutocompleteQuery const& command)
 {
     size_t limit = command.limit == 0 ? 8 : std::min<size_t>(command.limit, 20);
-    StringView query_view { command.text.data(), command.text.size() };
-    StringView trimmed_query = query_view.trim_whitespace();
+    StringView trimmed_query = command.query.bytes_as_string_view().trim_whitespace();
 
-    auto emit_entries = [this](solene_request_id request_id, Vector<ByteString> const& urls,
-                            Vector<ByteString> const& titles, Vector<ByteString> const& subtitles,
-                            Vector<int32_t> const& sources) {
-        Vector<solene_autocomplete_entry> entries;
-        entries.ensure_capacity(urls.size());
-        for (size_t i = 0; i < urls.size(); ++i) {
-            solene_autocomplete_entry entry {};
-            entry.url = to_c_str(urls[i].view());
-            entry.title = to_c_str(titles[i].view());
-            entry.subtitle = to_c_str(subtitles[i].view());
-            entry.source = sources[i];
-            entry.reserved = 0;
-            entries.append(entry);
-        }
-
-        solene_event event {};
-        event.type = SOLENE_EVENT_AUTOCOMPLETE_RESULTS;
-        event.u.autocomplete_results.request_id = request_id;
-        event.u.autocomplete_results.entry_count = static_cast<uint32_t>(entries.size());
-        event.u.autocomplete_results.reserved = 0;
-        event.u.autocomplete_results.entries = entries.is_empty() ? nullptr : entries.data();
-        emit(event);
-    };
-
-    Vector<ByteString> urls;
-    Vector<ByteString> titles;
-    Vector<ByteString> subtitles;
-    Vector<int32_t> sources;
-
-    Vector<WebView::HistoryEntry> history_entries;
+    events::AutocompleteResults results { .request_id = command.request_id };
     if (auto* store = history_store()) {
-        if (trimmed_query.is_empty())
-            history_entries = store->list_entries(StringView {}, 0, limit);
-        else
-            history_entries = store->autocomplete_entries(query_view, limit);
-    }
-    urls.ensure_capacity(history_entries.size());
-    titles.ensure_capacity(history_entries.size());
-    subtitles.ensure_capacity(history_entries.size());
-    sources.ensure_capacity(history_entries.size());
-    for (auto const& entry : history_entries) {
-        ByteString url = entry.url.to_byte_string();
-        ByteString title = entry.title.has_value() ? entry.title.value().to_byte_string() : ByteString {};
-        if (title.is_empty())
-            title = url;
-        urls.append(move(url));
-        titles.append(move(title));
-        subtitles.append(host_subtitle(entry.url));
-        sources.append(SOLENE_AUTOCOMPLETE_SOURCE_HISTORY);
+        auto history_entries = trimmed_query.is_empty()
+            ? store->list_entries(StringView {}, 0, limit)
+            : store->autocomplete_entries(command.query, limit);
+        for (auto const& entry : history_entries) {
+            auto title = entry.title.value_or({});
+            results.entries.append({
+                .url = entry.url,
+                .title = title.is_empty() ? entry.url : title,
+                .subtitle = host_subtitle(entry.url),
+                .source = protocol::AutocompleteSource::History,
+            });
+        }
     }
 
-    emit_reply(command.request_id, SOLENE_STATUS_OK);
-    emit_entries(command.request_id, urls, titles, subtitles, sources);
+    reply_ok(command);
+    emit(results);
 
     // Cancel any older remote suggestions request before possibly starting a
     // new one. The callback below ignores stale request IDs.
@@ -202,11 +166,10 @@ void BridgeEngine::handle_autocomplete_query(Command const& command)
     if (!request)
         return;
 
-    ByteString engine_name = search_engine.name.to_byte_string();
     std::weak_ptr<char> lifetime = m_lifetime_token;
     auto request_id = command.request_id;
     request->set_buffered_request_finished_callback(
-        [this, request_id, limit, engine = move(search_engine), engine_name = move(engine_name), lifetime, emit_entries](
+        [this, request_id, limit, engine = move(search_engine), lifetime](
             u64,
             Requests::RequestTimingInfo const&,
             Optional<Requests::NetworkError> const& network_error,
@@ -271,22 +234,17 @@ void BridgeEngine::handle_autocomplete_query(Command const& command)
             if (suggestion_texts.is_empty())
                 return;
 
-            Vector<ByteString> urls;
-            Vector<ByteString> titles;
-            Vector<ByteString> subtitles;
-            Vector<int32_t> sources;
-            urls.ensure_capacity(suggestion_texts.size());
-            titles.ensure_capacity(suggestion_texts.size());
-            subtitles.ensure_capacity(suggestion_texts.size());
-            sources.ensure_capacity(suggestion_texts.size());
-            for (auto const& text : suggestion_texts) {
-                auto navigation_url = engine.format_search_query_for_navigation(text.bytes_as_string_view()).to_byte_string();
-                urls.append(move(navigation_url));
-                titles.append(text.to_byte_string());
-                subtitles.append(engine_name);
-                sources.append(SOLENE_AUTOCOMPLETE_SOURCE_SEARCH);
+            events::AutocompleteResults results { .request_id = request_id };
+            for (auto& text : suggestion_texts) {
+                auto url = engine.format_search_query_for_navigation(text);
+                results.entries.append({
+                    .url = move(url),
+                    .title = move(text),
+                    .subtitle = engine.name,
+                    .source = protocol::AutocompleteSource::Search,
+                });
             }
-            emit_entries(request_id, urls, titles, subtitles, sources);
+            emit(results);
         });
 
     m_suggestions_request = request;

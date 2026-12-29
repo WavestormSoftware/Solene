@@ -1,4 +1,4 @@
-// Permission prompts, HTTP login and file picker dialogs. Owned by the permissions builder.
+// Permission prompts, HTTP login and file picker dialogs.
 #include "bridge_internal.h"
 
 #include <AK/StringBuilder.h>
@@ -17,50 +17,43 @@ namespace solene {
 
 namespace {
 
-bool valid_utf8_without_nul(std::string const& value)
-{
-    solene_str text { value.data(), value.size() };
-    return is_well_formed_utf8(text) && !contains_nul(text);
-}
-
-int32_t permission_name_code(Web::Permissions::PermissionName name)
+protocol::PermissionKind kind_of(Web::Permissions::PermissionName name)
 {
     switch (name) {
     case Web::Permissions::PermissionName::Camera:
-        return SOLENE_PERMISSION_CAMERA;
+        return protocol::PermissionKind::Camera;
     case Web::Permissions::PermissionName::Geolocation:
-        return SOLENE_PERMISSION_GEOLOCATION;
+        return protocol::PermissionKind::Geolocation;
     case Web::Permissions::PermissionName::Microphone:
-        return SOLENE_PERMISSION_MICROPHONE;
+        return protocol::PermissionKind::Microphone;
     case Web::Permissions::PermissionName::Notifications:
-        return SOLENE_PERMISSION_NOTIFICATIONS;
+        return protocol::PermissionKind::Notifications;
     }
-    return SOLENE_PERMISSION_CAMERA;
+    return protocol::PermissionKind::Camera;
 }
 
-Optional<Web::Permissions::PromptOutcome> permission_outcome_from_code(int32_t outcome)
+Web::Permissions::PromptOutcome to_web(protocol::PermissionOutcome outcome)
 {
     switch (outcome) {
-    case SOLENE_PERMISSION_OUTCOME_ALLOW_ALWAYS:
+    case protocol::PermissionOutcome::AllowAlways:
         return Web::Permissions::PromptOutcome::AllowAlways;
-    case SOLENE_PERMISSION_OUTCOME_ALLOW_ONCE:
+    case protocol::PermissionOutcome::AllowOnce:
         return Web::Permissions::PromptOutcome::AllowOnce;
-    case SOLENE_PERMISSION_OUTCOME_BLOCK:
+    case protocol::PermissionOutcome::Block:
         return Web::Permissions::PromptOutcome::Block;
-    case SOLENE_PERMISSION_OUTCOME_DISMISSED:
+    case protocol::PermissionOutcome::Dismissed:
         return Web::Permissions::PromptOutcome::Dismissed;
-    case SOLENE_PERMISSION_OUTCOME_IGNORED:
+    case protocol::PermissionOutcome::Ignored:
         return Web::Permissions::PromptOutcome::Ignored;
-    case SOLENE_PERMISSION_OUTCOME_CANCELLED:
+    case protocol::PermissionOutcome::Cancelled:
         return Web::Permissions::PromptOutcome::Cancelled;
-    default:
-        return {};
     }
+    VERIFY_NOT_REACHED();
 }
 
 }
 
-void BridgeEngine::handle_request_permission(solene_view_id view_id, WebView::PermissionPromptRequest const& request,
+void BridgeEngine::handle_request_permission(u64 view_id, WebView::PermissionPromptRequest const& request,
     WebView::PermissionPromptCallback callback)
 {
     auto* view = m_views.contains(view_id) ? m_views.at(view_id).get() : nullptr;
@@ -76,33 +69,25 @@ void BridgeEngine::handle_request_permission(solene_view_id view_id, WebView::Pe
     m_pending_permissions.emplace(permission_id,
         PendingPermissionPrompt { view_id, request, std::move(callback) });
 
-    ByteString origin;
-    if (request.is_file)
-        origin = ByteString { "file"sv };
-    else
-        origin = request.top_level_origin.serialize().to_byte_string();
-
-    solene_event event {};
-    event.type = SOLENE_EVENT_PERMISSION_REQUESTED;
-    auto& payload = event.u.permission_requested;
-    payload.permission_id = permission_id;
-    payload.view_id = view_id;
-    payload.permission = permission_name_code(request.name);
-    payload.kind = request.kind == WebView::PermissionPromptKind::Question
-        ? SOLENE_PERMISSION_PROMPT_QUESTION
-        : SOLENE_PERMISSION_PROMPT_SYSTEM_DENIED;
-    payload.is_file = request.is_file ? 1 : 0;
-    payload.show_os_hint = request.show_os_hint ? 1 : 0;
-    payload.origin = to_c_str(origin.view());
-    emit(event);
+    emit(events::PermissionRequested { {
+        .permission_id = permission_id,
+        .view_id = view_id,
+        .permission = kind_of(request.name),
+        .kind = request.kind == WebView::PermissionPromptKind::Question
+            ? protocol::PermissionPromptKind::Question
+            : protocol::PermissionPromptKind::SystemDeniedNotice,
+        .is_file = request.is_file,
+        .show_os_hint = request.show_os_hint,
+        .origin = request.is_file ? "file"_string : request.top_level_origin.serialize(),
+    } });
 
     view->did_show_permission_prompt(request);
 }
 
-void BridgeEngine::handle_cancel_permission_prompts(solene_view_id view_id,
+void BridgeEngine::handle_cancel_permission_prompts(u64 view_id,
     ReadonlySpan<WebView::PermissionPromptRequest> requests)
 {
-    std::vector<solene_permission_id> cancelled;
+    std::vector<u64> cancelled;
     for (auto it = m_pending_permissions.begin(); it != m_pending_permissions.end();) {
         bool matches = false;
         if (it->second.view_id == view_id) {
@@ -121,37 +106,26 @@ void BridgeEngine::handle_cancel_permission_prompts(solene_view_id view_id,
         }
     }
 
-    for (auto permission_id : cancelled) {
-        solene_event event {};
-        event.type = SOLENE_EVENT_PERMISSION_CANCELLED;
-        event.u.permission_cancelled.permission_id = permission_id;
-        event.u.permission_cancelled.view_id = view_id;
-        emit(event);
-    }
+    for (auto permission_id : cancelled)
+        emit(events::PermissionCancelled { .permission_id = permission_id, .view_id = view_id });
 }
 
-void BridgeEngine::handle_answer_permission(Command const& command)
+void BridgeEngine::handle(commands::AnswerPermission const& command)
 {
     auto it = m_pending_permissions.find(command.permission_id);
     if (it == m_pending_permissions.end()) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, 0, 0, "unknown permission prompt"sv);
+        reply_error(command, Failure::InvalidRequest, "unknown permission prompt"sv);
         return;
     }
-    auto outcome = permission_outcome_from_code(command.flag);
-    if (!outcome.has_value()) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid permission outcome"sv);
-        return;
-    }
-
     auto pending = std::move(it->second);
     m_pending_permissions.erase(it);
     auto view_it = m_views.find(pending.view_id);
     if (view_it != m_views.end() && pending.callback)
-        pending.callback(*outcome);
-    emit_reply(command.request_id, SOLENE_STATUS_OK, pending.view_id);
+        pending.callback(to_web(command.outcome));
+    reply_ok(command, pending.view_id);
 }
 
-void BridgeEngine::handle_request_authentication(solene_view_id view_id,
+void BridgeEngine::handle_request_authentication(u64 view_id,
     WebView::ViewImplementation::AuthenticationRequestId request_id, URL::URL const& url,
     WebView::ViewImplementation::NavigatesTopLevelTraversable navigates_top_level)
 {
@@ -168,22 +142,18 @@ void BridgeEngine::handle_request_authentication(solene_view_id view_id,
         auth_id = m_next_auth_id++;
     m_pending_auths.emplace(auth_id, PendingAuthentication { view_id, request_id });
 
-    auto serialized_url = url.serialize().to_byte_string();
-    solene_event event {};
-    event.type = SOLENE_EVENT_AUTH_REQUESTED;
-    auto& payload = event.u.auth_requested;
-    payload.auth_id = auth_id;
-    payload.view_id = view_id;
-    payload.navigates_top_level = navigates_top_level == WebView::ViewImplementation::NavigatesTopLevelTraversable::Yes ? 1 : 0;
-    payload.reserved = 0;
-    payload.url = to_c_str(serialized_url.view());
-    emit(event);
+    emit(events::AuthenticationRequested { {
+        .auth_id = auth_id,
+        .view_id = view_id,
+        .url = url.serialize(),
+        .navigates_top_level = navigates_top_level == WebView::ViewImplementation::NavigatesTopLevelTraversable::Yes,
+    } });
 }
 
-void BridgeEngine::handle_cancel_authentication(solene_view_id view_id,
+void BridgeEngine::handle_cancel_authentication(u64 view_id,
     WebView::ViewImplementation::AuthenticationRequestId request_id)
 {
-    std::vector<solene_auth_id> cancelled;
+    std::vector<u64> cancelled;
     for (auto it = m_pending_auths.begin(); it != m_pending_auths.end();) {
         if (it->second.view_id == view_id && it->second.request_id == request_id) {
             cancelled.push_back(it->first);
@@ -193,26 +163,15 @@ void BridgeEngine::handle_cancel_authentication(solene_view_id view_id,
         }
     }
 
-    for (auto auth_id : cancelled) {
-        solene_event event {};
-        event.type = SOLENE_EVENT_AUTH_CANCELLED;
-        event.u.auth_cancelled.auth_id = auth_id;
-        event.u.auth_cancelled.view_id = view_id;
-        emit(event);
-    }
+    for (auto auth_id : cancelled)
+        emit(events::AuthenticationCancelled { .auth_id = auth_id, .view_id = view_id });
 }
 
-void BridgeEngine::handle_answer_authentication(Command const& command)
+void BridgeEngine::handle(commands::AnswerAuthentication const& command)
 {
-    if (command.flag != 0
-        && (!valid_utf8_without_nul(command.text) || !valid_utf8_without_nul(command.text2))) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid credentials"sv);
-        return;
-    }
-
     auto it = m_pending_auths.find(command.auth_id);
     if (it == m_pending_auths.end()) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, 0, 0, "unknown authentication request"sv);
+        reply_error(command, Failure::InvalidRequest, "unknown authentication request"sv);
         return;
     }
     auto pending = it->second;
@@ -220,25 +179,18 @@ void BridgeEngine::handle_answer_authentication(Command const& command)
 
     auto view_it = m_views.find(pending.view_id);
     if (view_it == m_views.end()) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, pending.view_id, 0, "unknown view"sv);
+        reply_error(command, Failure::InvalidRequest, "unknown view"sv, pending.view_id);
         return;
     }
 
-    if (command.flag != 0) {
-        WebView::AuthenticationStore::Credentials credentials {
-            ByteString { StringView { command.text.data(), command.text.size() } },
-            ByteString { StringView { command.text2.data(), command.text2.size() } },
-        };
-        view_it->second->authentication_closed(pending.request_id,
-            Optional<WebView::AuthenticationStore::Credentials> { std::move(credentials) });
-    } else {
-        view_it->second->authentication_closed(pending.request_id,
-            Optional<WebView::AuthenticationStore::Credentials> {});
-    }
-    emit_reply(command.request_id, SOLENE_STATUS_OK, pending.view_id);
+    Optional<WebView::AuthenticationStore::Credentials> credentials;
+    if (command.accept)
+        credentials = WebView::AuthenticationStore::Credentials { command.username.to_byte_string(), command.password.to_byte_string() };
+    view_it->second->authentication_closed(pending.request_id, std::move(credentials));
+    reply_ok(command, pending.view_id);
 }
 
-void BridgeEngine::handle_request_file_picker(solene_view_id view_id, Web::HTML::FileFilter const& filters,
+void BridgeEngine::handle_request_file_picker(u64 view_id, Web::HTML::FileFilter const& filters,
     Web::HTML::AllowMultipleFiles allow_multiple)
 {
     auto* view = m_views.contains(view_id) ? m_views.at(view_id).get() : nullptr;
@@ -297,7 +249,6 @@ void BridgeEngine::handle_request_file_picker(solene_view_id view_id, Web::HTML:
                 }
             });
     }
-    auto accepted_types = accepted_types_builder.to_byte_string();
 
     auto picker_id = m_next_file_picker_id++;
     if (picker_id == 0)
@@ -305,30 +256,19 @@ void BridgeEngine::handle_request_file_picker(solene_view_id view_id, Web::HTML:
     bool multiple = allow_multiple == Web::HTML::AllowMultipleFiles::Yes;
     m_pending_file_pickers.emplace(picker_id, PendingFilePicker { view_id, multiple });
 
-    solene_event event {};
-    event.type = SOLENE_EVENT_FILE_PICKER_REQUESTED;
-    auto& payload = event.u.file_picker_requested;
-    payload.picker_id = picker_id;
-    payload.view_id = view_id;
-    payload.allow_multiple = multiple ? 1 : 0;
-    payload.reserved = 0;
-    payload.accepted_types = to_c_str(accepted_types.view());
-    emit(event);
+    emit(events::FilePickerRequested { {
+        .picker_id = picker_id,
+        .view_id = view_id,
+        .allow_multiple = multiple,
+        .accepted_types = to_text(accepted_types_builder.string_view()),
+    } });
 }
 
-void BridgeEngine::handle_answer_file_picker(Command const& command)
+void BridgeEngine::handle(commands::AnswerFilePicker const& command)
 {
-    for (auto const& path : command.paths) {
-        solene_str value { path.data(), path.size() };
-        if (path.empty() || path[0] != '/' || contains_nul(value) || !is_well_formed_utf8(value)) {
-            emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid file path"sv);
-            return;
-        }
-    }
-
-    auto it = m_pending_file_pickers.find(command.file_picker_id);
+    auto it = m_pending_file_pickers.find(command.picker_id);
     if (it == m_pending_file_pickers.end()) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "unknown file picker"sv);
+        reply_error(command, Failure::InvalidRequest, "unknown file picker"sv);
         return;
     }
     auto pending = it->second;
@@ -336,7 +276,7 @@ void BridgeEngine::handle_answer_file_picker(Command const& command)
 
     auto view_it = m_views.find(pending.view_id);
     if (view_it == m_views.end()) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, pending.view_id, 0, "unknown view"sv);
+        reply_error(command, Failure::InvalidRequest, "unknown view"sv, pending.view_id);
         return;
     }
 
@@ -344,18 +284,17 @@ void BridgeEngine::handle_answer_file_picker(Command const& command)
     for (auto const& path : command.paths) {
         if (!pending.allow_multiple && !selected_files.is_empty())
             break;
-        ByteString byte_path { path.data(), path.size() };
-        auto selected_or_error = WebView::create_selected_file(byte_path);
+        auto selected_or_error = WebView::create_selected_file(path.to_byte_string());
         if (selected_or_error.is_error())
             continue;
         selected_files.append(selected_or_error.release_value());
     }
 
     view_it->second->file_picker_closed(std::move(selected_files));
-    emit_reply(command.request_id, SOLENE_STATUS_OK, pending.view_id);
+    reply_ok(command, pending.view_id);
 }
 
-void BridgeEngine::remove_pending_prompts_for_view(solene_view_id view_id)
+void BridgeEngine::remove_pending_prompts_for_view(u64 view_id)
 {
     for (auto it = m_pending_permissions.begin(); it != m_pending_permissions.end();) {
         if (it->second.view_id == view_id)

@@ -5,49 +5,47 @@
 
 namespace solene {
 
-void BridgeEngine::handle_release_frame(Command const& command, bool send_reply)
+void BridgeEngine::handle(commands::ReleaseFrame const& command)
 {
-    if (!m_views.contains(command.view_id)) {
-        if (send_reply)
-            emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
+    if (!view_for(command))
+        return;
+    if (!release_frame(command.view_id, command.frame_id)) {
+        reply_error(command, Failure::InvalidRequest, "unknown frame"sv);
         return;
     }
-    auto frames = m_outstanding_frames.find(command.view_id);
-    if (frames == m_outstanding_frames.end() || frames->second.erase(command.frame_id) == 0) {
-        if (send_reply)
-            emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "unknown frame"sv);
-        return;
-    }
+    reply_ok(command);
+}
 
-    auto info = m_frame_info.find(command.frame_id);
-    if (info != m_frame_info.end()) {
-        auto frame_info = info->second;
-        m_frame_info.erase(info);
-        if (frame_info.bitmap_id.has_value()) {
-            auto view_id = frame_info.view_id;
-            auto bitmap_id = *frame_info.bitmap_id;
-            bool release_now = false;
-            auto refs = m_bitmap_frame_refs.find(view_id);
-            if (refs != m_bitmap_frame_refs.end()) {
-                auto bitmap = refs->second.find(bitmap_id);
-                if (bitmap != refs->second.end()) {
-                    if (--bitmap->second <= 0) {
-                        refs->second.erase(bitmap);
-                        auto deferred = m_deferred_bitmap_releases.find(view_id);
-                        if (deferred != m_deferred_bitmap_releases.end() && deferred->second.erase(bitmap_id) > 0)
-                            release_now = true;
-                    }
-                }
-            }
-            if (release_now) {
-                if (auto view = m_views.contains(view_id) ? m_views.at(view_id).get() : nullptr)
-                    view->release_backing_store_now(bitmap_id);
-            }
-        }
-    }
+bool BridgeEngine::release_frame(u64 view_id, u64 frame_id)
+{
+    auto frames = m_outstanding_frames.find(view_id);
+    if (frames == m_outstanding_frames.end() || frames->second.erase(frame_id) == 0)
+        return false;
 
-    if (send_reply)
-        emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
+    auto entry = m_frame_info.find(frame_id);
+    if (entry == m_frame_info.end())
+        return true;
+    auto info = entry->second;
+    m_frame_info.erase(entry);
+    if (!info.bitmap_id.has_value())
+        return true;
+    auto bitmap_id = *info.bitmap_id;
+
+    auto refs = m_bitmap_frame_refs.find(info.view_id);
+    if (refs == m_bitmap_frame_refs.end())
+        return true;
+    auto bitmap = refs->second.find(bitmap_id);
+    if (bitmap == refs->second.end() || --bitmap->second > 0)
+        return true;
+    refs->second.erase(bitmap);
+
+    // The page gave this backing store back while the host still read it.
+    auto deferred = m_deferred_bitmap_releases.find(info.view_id);
+    if (deferred != m_deferred_bitmap_releases.end() && deferred->second.erase(bitmap_id) > 0) {
+        if (auto* view = find_bridge_view(info.view_id))
+            view->release_backing_store_now(bitmap_id);
+    }
+    return true;
 }
 
 void BridgeEngine::defer_or_release_backing_store(BridgeView& view, i32 bitmap_id)
@@ -70,7 +68,7 @@ void BridgeEngine::defer_or_release_backing_store(BridgeView& view, i32 bitmap_i
     view.release_backing_store_now(bitmap_id);
 }
 
-void BridgeEngine::clear_view_frame_accounting(solene_view_id view_id)
+void BridgeEngine::clear_view_frame_accounting(u64 view_id)
 {
     m_bitmap_frame_refs.erase(view_id);
     m_deferred_bitmap_releases.erase(view_id);
@@ -120,23 +118,23 @@ void BridgeView::release_backing_store_now(i32 bitmap_id)
     ViewImplementation::release_backing_store(bitmap_id);
 }
 
-void BridgeEngine::emit_frame_ready(solene_view_id view_id, Gfx::Bitmap const& bitmap, Gfx::IntSize frame_size)
+void BridgeEngine::emit_frame_ready(u64 view_id, Gfx::Bitmap const& bitmap, Gfx::IntSize frame_size)
 {
     if (!m_callback)
         return;
-    int32_t pixel_format = 0;
+    protocol::PixelFormat format;
     switch (bitmap.format()) {
     case Gfx::BitmapFormat::BGRA8888:
-        pixel_format = SOLENE_PIXEL_FORMAT_BGRA8888_PREMULTIPLIED;
+        format = protocol::PixelFormat::Bgra8888Premultiplied;
         break;
     case Gfx::BitmapFormat::BGRx8888:
-        pixel_format = SOLENE_PIXEL_FORMAT_BGRX8888;
+        format = protocol::PixelFormat::Bgrx8888;
         break;
     case Gfx::BitmapFormat::RGBA8888:
-        pixel_format = SOLENE_PIXEL_FORMAT_RGBA8888_PREMULTIPLIED;
+        format = protocol::PixelFormat::Rgba8888Premultiplied;
         break;
     case Gfx::BitmapFormat::RGBx8888:
-        pixel_format = SOLENE_PIXEL_FORMAT_RGBX8888;
+        format = protocol::PixelFormat::Rgbx8888;
         break;
     default:
         return;
@@ -164,22 +162,17 @@ void BridgeEngine::emit_frame_ready(solene_view_id view_id, Gfx::Bitmap const& b
     m_outstanding_frames[view_id].insert(frame_id);
     m_frame_info.emplace(frame_id, GpuFrameInfo { view_id, {} });
 
-    solene_event event {};
-    event.type = SOLENE_EVENT_FRAME_READY;
-    event.u.frame_ready.view_id = view_id;
-    event.u.frame_ready.frame_id = frame_id;
-    event.u.frame_ready.frame_kind = SOLENE_FRAME_KIND_CPU;
-    event.u.frame_ready.reserved = 0;
-    event.u.frame_ready.frame.cpu.width = static_cast<uint32_t>(painted_width);
-    event.u.frame_ready.frame.cpu.height = static_cast<uint32_t>(painted_height);
-    event.u.frame_ready.frame.cpu.stride = static_cast<uint32_t>(stride);
-    event.u.frame_ready.frame.cpu.pixel_format = pixel_format;
-    event.u.frame_ready.frame.cpu.pixels = pixels;
-    event.u.frame_ready.frame.cpu.pixels_len = pixels_len;
-    emit(event);
+    protocol::CpuFrame frame {
+        .width = static_cast<u32>(painted_width),
+        .height = static_cast<u32>(painted_height),
+        .stride = static_cast<u32>(stride),
+        .format = format,
+    };
+    emit(events::FrameReady { .view_id = view_id, .frame_id = frame_id, .frame = { protocol::FrameData::Cpu { frame } } },
+        { .pixels = { pixels, pixels_len } });
 }
 
-void BridgeEngine::emit_frame_ready_dmabuf(solene_view_id view_id, Gfx::LinuxDmaBufHandle const& dmabuf, Gfx::IntSize frame_size, Optional<i32> bitmap_id)
+void BridgeEngine::emit_frame_ready_dmabuf(u64 view_id, Gfx::LinuxDmaBufHandle const& dmabuf, Gfx::IntSize frame_size, Optional<i32> bitmap_id)
 {
     if (!m_callback)
         return;
@@ -202,21 +195,18 @@ void BridgeEngine::emit_frame_ready_dmabuf(solene_view_id view_id, Gfx::LinuxDma
     if (dmabuf.modifier == DRM_FORMAT_MOD_INVALID)
         return;
 
-    int32_t fds[Gfx::LinuxDmaBufHandle::MAXIMUM_PLANE_COUNT];
+    Array<int, Gfx::LinuxDmaBufHandle::MAXIMUM_PLANE_COUNT> fds;
     for (size_t i = 0; i < dmabuf.objects.size(); ++i) {
         int fd = dmabuf.objects[i].fd();
         if (fd < 0)
             return;
-        fds[i] = static_cast<int32_t>(fd);
+        fds[i] = fd;
     }
-    solene_dmabuf_plane planes[Gfx::LinuxDmaBufHandle::MAXIMUM_PLANE_COUNT];
-    for (size_t i = 0; i < dmabuf.planes.size(); ++i) {
-        auto const& plane = dmabuf.planes[i];
+    Vector<protocol::DmaBufPlane> planes;
+    for (auto const& plane : dmabuf.planes) {
         if (plane.object_index >= dmabuf.objects.size())
             return;
-        planes[i].object_index = plane.object_index;
-        planes[i].offset = plane.offset;
-        planes[i].pitch = plane.pitch;
+        planes.append({ .object_index = plane.object_index, .offset = plane.offset, .pitch = plane.pitch });
     }
 
     auto frame_id = m_next_frame_id++;
@@ -225,27 +215,20 @@ void BridgeEngine::emit_frame_ready_dmabuf(solene_view_id view_id, Gfx::LinuxDma
     if (bitmap_id.has_value())
         ++m_bitmap_frame_refs[view_id][*bitmap_id];
 
-    solene_event event {};
-    event.type = SOLENE_EVENT_FRAME_READY;
-    event.u.frame_ready.view_id = view_id;
-    event.u.frame_ready.frame_id = frame_id;
-    event.u.frame_ready.frame_kind = SOLENE_FRAME_KIND_DMABUF;
-    event.u.frame_ready.reserved = 0;
     // Import MUST use the buffer's full allocated size because pitch and
     // DRM format modifier belong to the allocation; pass painted_width/height
     // separately so the UI crops to the painted viewport region when drawing.
-    event.u.frame_ready.frame.dmabuf.width = static_cast<uint32_t>(dmabuf.size.width());
-    event.u.frame_ready.frame.dmabuf.height = static_cast<uint32_t>(dmabuf.size.height());
-    event.u.frame_ready.frame.dmabuf.drm_format = dmabuf.drm_format;
-    event.u.frame_ready.frame.dmabuf.object_count = static_cast<uint32_t>(dmabuf.objects.size());
-    event.u.frame_ready.frame.dmabuf.modifier = dmabuf.modifier;
-    event.u.frame_ready.frame.dmabuf.object_fds = fds;
-    event.u.frame_ready.frame.dmabuf.planes = planes;
-    event.u.frame_ready.frame.dmabuf.plane_count = static_cast<uint32_t>(dmabuf.planes.size());
-    event.u.frame_ready.frame.dmabuf.reserved = 0;
-    event.u.frame_ready.frame.dmabuf.painted_width = static_cast<uint32_t>(painted_width);
-    event.u.frame_ready.frame.dmabuf.painted_height = static_cast<uint32_t>(painted_height);
-    emit(event);
+    protocol::DmaBufFrame frame {
+        .width = static_cast<u32>(dmabuf.size.width()),
+        .height = static_cast<u32>(dmabuf.size.height()),
+        .painted_width = static_cast<u32>(painted_width),
+        .painted_height = static_cast<u32>(painted_height),
+        .drm_format = dmabuf.drm_format,
+        .modifier = dmabuf.modifier,
+        .planes = move(planes),
+    };
+    emit(events::FrameReady { .view_id = view_id, .frame_id = frame_id, .frame = { protocol::FrameData::DmaBuf { move(frame) } } },
+        { .fds = fds.span().slice(0, dmabuf.objects.size()) });
 }
 
 Optional<Gfx::DrmRenderNode> BridgeEngine::presentation_render_node() const
@@ -260,34 +243,35 @@ Vector<u64> BridgeEngine::presentation_drm_format_modifiers() const
     return m_presentation_modifiers;
 }
 
-void BridgeEngine::handle_configure_presentation_gpu(Command const& command)
+void BridgeEngine::handle(commands::ConfigurePresentationGpu const& command)
 {
-    m_has_render_node = command.render_node_major != 0 || command.render_node_minor != 0;
-    m_render_node = { command.render_node_major, command.render_node_minor };
-    m_presentation_modifiers.clear();
-    for (auto modifier : command.presentation_modifiers)
-        m_presentation_modifiers.append(modifier);
-    m_gpu_enabled = command.flag != 0 && !m_presentation_modifiers.is_empty();
+    configure_gpu(command.enable, command.render_node.value_or({ 0, 0 }), command.modifiers);
     for (auto const& entry : m_views) {
         if (entry.second)
             entry.second->set_presents_from_cpu_memory(!m_gpu_enabled);
     }
-    emit_reply(command.request_id, SOLENE_STATUS_OK);
+    reply_ok(command);
 }
 
-void BridgeEngine::handle_set_view_cpu_frames(Command const& command)
+void BridgeEngine::configure_gpu(bool enable, Array<u32, 2> render_node, Vector<u64> modifiers)
 {
-    auto* view = m_views.contains(command.view_id) ? m_views.at(command.view_id).get() : nullptr;
-    if (!view) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
+    m_has_render_node = render_node[0] != 0 || render_node[1] != 0;
+    m_render_node = { render_node[0], render_node[1] };
+    m_presentation_modifiers = move(modifiers);
+    m_gpu_enabled = enable && !m_presentation_modifiers.is_empty();
+}
+
+void BridgeEngine::handle(commands::SetViewCpuFrames const& command)
+{
+    auto* view = view_for(command);
+    if (!view)
         return;
-    }
-    bool use_cpu = command.flag != 0 || !m_gpu_enabled;
+    bool use_cpu = command.use_cpu || !m_gpu_enabled;
     view->set_presents_from_cpu_memory(use_cpu);
     view->request_repaint_from_host();
     if (view->should_emit())
         view->emit_current_frame();
-    emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
+    reply_ok(command);
 }
 
 }

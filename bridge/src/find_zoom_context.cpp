@@ -1,4 +1,4 @@
-// Find in page, zoom and context menu actions. Owned by the find/zoom/menu builder.
+// Find in page, zoom and context menu actions.
 #include "bridge_internal.h"
 
 #include <AK/JsonArray.h>
@@ -12,7 +12,26 @@
 
 namespace solene {
 
-void BridgeEngine::emit_find_in_page_result(solene_view_id view_id, size_t current_match_index, Optional<size_t> const& total_match_count)
+namespace {
+
+protocol::ContextMenuKind kind_of(WebView::ContextMenuKind kind)
+{
+    switch (kind) {
+    case WebView::ContextMenuKind::Page:
+        return protocol::ContextMenuKind::Page;
+    case WebView::ContextMenuKind::Link:
+        return protocol::ContextMenuKind::Link;
+    case WebView::ContextMenuKind::Image:
+        return protocol::ContextMenuKind::Image;
+    case WebView::ContextMenuKind::Media:
+        return protocol::ContextMenuKind::Media;
+    }
+    return protocol::ContextMenuKind::Page;
+}
+
+}
+
+void BridgeEngine::emit_find_in_page_result(u64 view_id, size_t current_match_index, Optional<size_t> const& total_match_count)
 {
     auto to_u32 = [](size_t value) -> uint32_t {
         if (value > std::numeric_limits<uint32_t>::max())
@@ -20,206 +39,140 @@ void BridgeEngine::emit_find_in_page_result(solene_view_id view_id, size_t curre
         return static_cast<uint32_t>(value);
     };
 
-    solene_event event {};
-    event.type = SOLENE_EVENT_FIND_IN_PAGE;
-    event.u.find_in_page.view_id = view_id;
-    event.u.find_in_page.current_match = to_u32(current_match_index);
-    event.u.find_in_page.has_total = total_match_count.has_value() ? 1 : 0;
-    event.u.find_in_page.total_matches = total_match_count.has_value() ? to_u32(*total_match_count) : 0;
-    event.u.find_in_page.reserved = 0;
-    emit(event);
+    Optional<u32> total;
+    if (total_match_count.has_value())
+        total = to_u32(*total_match_count);
+    emit(events::FindInPageResult { .view_id = view_id, .current_match = to_u32(current_match_index), .total_matches = total });
 }
 
-void BridgeEngine::handle_find_in_page(Command const& command)
+void BridgeEngine::handle(commands::FindInPage const& command)
 {
-    auto* view = m_views.contains(command.view_id) ? m_views.at(command.view_id).get() : nullptr;
-    if (!view) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
+    auto* view = view_for(command);
+    if (!view)
         return;
-    }
-    auto query = utf8_to_utf16(StringView { command.text.data(), command.text.size() });
-    if (!query.has_value()) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid find query"sv);
-        return;
-    }
-    view->find_in_page(query.value(), CaseSensitivity::CaseInsensitive);
-    emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
+    view->find_in_page(Utf16String::from_utf8(command.query), CaseSensitivity::CaseInsensitive);
+    reply_ok(command);
 }
 
-void BridgeEngine::handle_find_next(Command const& command)
+void BridgeEngine::handle(commands::FindNext const& command)
 {
-    auto* view = m_views.contains(command.view_id) ? m_views.at(command.view_id).get() : nullptr;
-    if (!view) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
+    auto* view = view_for(command);
+    if (!view)
         return;
-    }
     view->find_in_page_next_match();
-    emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
+    reply_ok(command);
 }
 
-void BridgeEngine::handle_find_previous(Command const& command)
+void BridgeEngine::handle(commands::FindPrevious const& command)
 {
-    auto* view = m_views.contains(command.view_id) ? m_views.at(command.view_id).get() : nullptr;
-    if (!view) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
+    auto* view = view_for(command);
+    if (!view)
         return;
-    }
     view->find_in_page_previous_match();
-    emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
+    reply_ok(command);
 }
 
-void BridgeEngine::handle_find_end(Command const& command)
+void BridgeEngine::handle(commands::FindEnd const& command)
 {
-    auto* view = m_views.contains(command.view_id) ? m_views.at(command.view_id).get() : nullptr;
-    if (!view) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
+    auto* view = view_for(command);
+    if (!view)
         return;
-    }
     view->find_in_page_end();
-    emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
+    reply_ok(command);
 }
 
-void BridgeEngine::handle_zoom_in(Command const& command)
+void BridgeEngine::handle(commands::ZoomIn const& command)
 {
-    auto* view = m_views.contains(command.view_id) ? m_views.at(command.view_id).get() : nullptr;
-    if (!view) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
+    auto* view = view_for(command);
+    if (!view)
         return;
-    }
     view->zoom_in();
-    emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
-    solene_event event {};
-    event.type = SOLENE_EVENT_ZOOM_CHANGED;
-    event.u.zoom_changed.view_id = command.view_id;
-    event.u.zoom_changed.zoom = view->zoom_level();
-    emit(event);
+    reply_ok(command);
+    emit(events::ZoomChanged { .view_id = command.view_id, .zoom = view->zoom_level() });
 }
 
-void BridgeEngine::handle_zoom_out(Command const& command)
+void BridgeEngine::handle(commands::ZoomOut const& command)
 {
-    auto* view = m_views.contains(command.view_id) ? m_views.at(command.view_id).get() : nullptr;
-    if (!view) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
+    auto* view = view_for(command);
+    if (!view)
         return;
-    }
     view->zoom_out();
-    emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
-    solene_event event {};
-    event.type = SOLENE_EVENT_ZOOM_CHANGED;
-    event.u.zoom_changed.view_id = command.view_id;
-    event.u.zoom_changed.zoom = view->zoom_level();
-    emit(event);
+    reply_ok(command);
+    emit(events::ZoomChanged { .view_id = command.view_id, .zoom = view->zoom_level() });
 }
 
-void BridgeEngine::handle_zoom_reset(Command const& command)
+void BridgeEngine::handle(commands::ZoomReset const& command)
 {
-    auto* view = m_views.contains(command.view_id) ? m_views.at(command.view_id).get() : nullptr;
-    if (!view) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
+    auto* view = view_for(command);
+    if (!view)
         return;
-    }
     view->reset_zoom();
-    emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
-    solene_event event {};
-    event.type = SOLENE_EVENT_ZOOM_CHANGED;
-    event.u.zoom_changed.view_id = command.view_id;
-    event.u.zoom_changed.zoom = view->zoom_level();
-    emit(event);
+    reply_ok(command);
+    emit(events::ZoomChanged { .view_id = command.view_id, .zoom = view->zoom_level() });
 }
 
-void BridgeEngine::handle_context_menu_action(Command const& command)
+void BridgeEngine::handle(commands::ContextMenuAction const& command)
 {
-    if (command.flag < SOLENE_CONTEXT_ACTION_COPY_IMAGE || command.flag > SOLENE_CONTEXT_ACTION_SELECT_ALL) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid context menu action"sv);
+    using protocol::ContextMenuAction;
+    using WebView::ContextMenuMediaAction;
+    auto* view = view_for(command);
+    if (!view)
         return;
-    }
-    auto* view = m_views.contains(command.view_id) ? m_views.at(command.view_id).get() : nullptr;
-    if (!view) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
-        return;
-    }
-    switch (command.flag) {
-    case SOLENE_CONTEXT_ACTION_COPY_IMAGE:
+    switch (command.action) {
+    case ContextMenuAction::CopyImage:
         view->copy_context_menu_image();
         break;
-    case SOLENE_CONTEXT_ACTION_MEDIA_TOGGLE_PLAY:
-        view->do_context_menu_media_action(WebView::ContextMenuMediaAction::TogglePlay);
+    case ContextMenuAction::MediaTogglePlay:
+        view->do_context_menu_media_action(ContextMenuMediaAction::TogglePlay);
         break;
-    case SOLENE_CONTEXT_ACTION_MEDIA_TOGGLE_MUTE:
-        view->do_context_menu_media_action(WebView::ContextMenuMediaAction::ToggleMute);
+    case ContextMenuAction::MediaToggleMute:
+        view->do_context_menu_media_action(ContextMenuMediaAction::ToggleMute);
         break;
-    case SOLENE_CONTEXT_ACTION_MEDIA_TOGGLE_CONTROLS:
-        view->do_context_menu_media_action(WebView::ContextMenuMediaAction::ToggleControls);
+    case ContextMenuAction::MediaToggleControls:
+        view->do_context_menu_media_action(ContextMenuMediaAction::ToggleControls);
         break;
-    case SOLENE_CONTEXT_ACTION_MEDIA_TOGGLE_LOOP:
-        view->do_context_menu_media_action(WebView::ContextMenuMediaAction::ToggleLoop);
+    case ContextMenuAction::MediaToggleLoop:
+        view->do_context_menu_media_action(ContextMenuMediaAction::ToggleLoop);
         break;
-    case SOLENE_CONTEXT_ACTION_MEDIA_TOGGLE_STATISTICS:
-        view->do_context_menu_media_action(WebView::ContextMenuMediaAction::ToggleStatistics);
+    case ContextMenuAction::MediaToggleStatistics:
+        view->do_context_menu_media_action(ContextMenuMediaAction::ToggleStatistics);
         break;
-    case SOLENE_CONTEXT_ACTION_MEDIA_TOGGLE_PICTURE_IN_PICTURE:
-        view->do_context_menu_media_action(WebView::ContextMenuMediaAction::TogglePictureInPicture);
+    case ContextMenuAction::MediaTogglePictureInPicture:
+        view->do_context_menu_media_action(ContextMenuMediaAction::TogglePictureInPicture);
         break;
-    case SOLENE_CONTEXT_ACTION_MEDIA_TOGGLE_FULLSCREEN:
-        view->do_context_menu_media_action(WebView::ContextMenuMediaAction::ToggleFullscreen);
+    case ContextMenuAction::MediaToggleFullscreen:
+        view->do_context_menu_media_action(ContextMenuMediaAction::ToggleFullscreen);
         break;
-    case SOLENE_CONTEXT_ACTION_SELECT_ALL:
+    case ContextMenuAction::SelectAll:
         view->select_all();
         break;
-    default:
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid context menu action"sv);
-        return;
     }
-    emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
+    reply_ok(command);
 }
 
-void BridgeEngine::handle_extension_context_menu_click(Command const& command)
+void BridgeEngine::handle(commands::ExtensionContextMenuClick const& command)
 {
-    auto* view = m_views.contains(command.view_id) ? m_views.at(command.view_id).get() : nullptr;
-    if (!view) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
+    auto* view = view_for(command);
+    if (!view)
         return;
-    }
-    if (!modifiers_are_valid(command.modifiers) || command.menu_item_id == 0) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid extension menu click"sv);
-        return;
-    }
-    uint32_t key_modifiers = 0;
-    if (command.modifiers & SOLENE_MOD_ALT)
-        key_modifiers |= static_cast<uint32_t>(Web::UIEvents::Mod_Alt);
-    if (command.modifiers & SOLENE_MOD_CTRL)
-        key_modifiers |= static_cast<uint32_t>(Web::UIEvents::Mod_Ctrl);
-    if (command.modifiers & SOLENE_MOD_SHIFT)
-        key_modifiers |= static_cast<uint32_t>(Web::UIEvents::Mod_Shift);
-    if (command.modifiers & SOLENE_MOD_SUPER)
-        key_modifiers |= static_cast<uint32_t>(Web::UIEvents::Mod_Super);
-    if (command.modifiers & SOLENE_MOD_KEYPAD)
-        key_modifiers |= static_cast<uint32_t>(Web::UIEvents::Mod_Keypad);
-    WebView::ExtensionMenus::click(*view, command.menu_item_id, key_modifiers);
-    emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
+    auto modifiers = to_web(protocol::KeyModifiers { static_cast<u8>(command.modifiers) });
+    WebView::ExtensionMenus::click(*view, command.item_id, modifiers);
+    reply_ok(command);
 }
 
-void BridgeEngine::emit_context_menu_requested(solene_view_id view_id, WebView::ContextMenuRequest const& request)
+void BridgeEngine::emit_context_menu_requested(u64 view_id, WebView::ContextMenuRequest const& request)
 {
-    ByteString link_url;
+    Optional<String> link_url;
     if (request.link_navigation.has_value())
-        link_url = request.link_navigation->url.serialize().to_byte_string();
+        link_url = request.link_navigation->url.serialize();
 
-    ByteString page_url;
+    Optional<String> page_url;
     if (request.navigation.has_value())
-        page_url = request.navigation->url.serialize().to_byte_string();
+        page_url = request.navigation->url.serialize();
     else if (request.media.has_value() && request.media->media_url.has_value())
-        page_url = request.media->media_url->serialize().to_byte_string();
+        page_url = request.media->media_url->serialize();
 
-    ByteString selected_text;
-    if (request.selected_text.has_value())
-        selected_text = request.selected_text->to_byte_string();
-
-    ByteString image_mime_type;
-    if (request.image_mime_type.has_value())
-        image_mime_type = request.image_mime_type->to_byte_string();
-
-    ByteString extension_menus_json;
+    Optional<String> extension_menus_json;
     if (!request.extension_menus.is_empty()) {
         JsonArray menus_array;
         for (auto const& menu : request.extension_menus) {
@@ -240,25 +193,29 @@ void BridgeEngine::emit_context_menu_requested(solene_view_id view_id, WebView::
             menu_obj.set("items"sv, move(items_array));
             menus_array.must_append(move(menu_obj));
         }
-        extension_menus_json = JsonValue { move(menus_array) }.serialized().to_byte_string();
+        extension_menus_json = JsonValue { move(menus_array) }.serialized();
     }
 
-    solene_event event {};
-    event.type = SOLENE_EVENT_CONTEXT_MENU_REQUESTED;
-    auto& payload = event.u.context_menu_requested;
-    payload.view_id = view_id;
-    payload.kind = static_cast<int32_t>(request.kind);
-    payload.is_editable = request.is_editable ? 1 : 0;
-    payload.x = request.widget_position.x();
-    payload.y = request.widget_position.y();
-    payload.image_can_be_copied = request.image_can_be_copied ? 1 : 0;
-    payload.has_media = request.media.has_value() ? 1 : 0;
-    payload.link_url = to_c_str(link_url.view());
-    payload.page_url = to_c_str(page_url.view());
-    payload.selected_text = to_c_str(selected_text.view());
-    payload.image_mime_type = to_c_str(image_mime_type.view());
-    payload.extension_menus_json = to_c_str(extension_menus_json.view());
-    emit(event);
+    // The host treats "no such thing here" and an empty text alike.
+    auto unless_empty = [](Optional<String> text) -> Optional<String> {
+        if (text.has_value() && text->is_empty())
+            return {};
+        return text;
+    };
+    emit(events::ContextMenuRequested { {
+        .view_id = view_id,
+        .kind = kind_of(request.kind),
+        .x = request.widget_position.x(),
+        .y = request.widget_position.y(),
+        .is_editable = request.is_editable,
+        .link_url = unless_empty(move(link_url)),
+        .page_url = unless_empty(move(page_url)),
+        .selected_text = unless_empty(request.selected_text),
+        .image_can_be_copied = request.image_can_be_copied,
+        .image_mime_type = unless_empty(request.image_mime_type),
+        .has_media = request.media.has_value(),
+        .extension_menus_json = move(extension_menus_json),
+    } });
 }
 
 void BridgeView::did_request_context_menu(WebView::ContextMenuRequest request)

@@ -1,28 +1,29 @@
 //! Real LibWebView bridge engine implementation.
 //!
 //! This module talks to `libsolene_bridge.so` through the pure C ABI in
-//! `bridge/include/solene_bridge.h`. All `unsafe` in the crate lives here:
-//! the FFI declarations, the event callback, and the handle lifetime.
+//! `bridge/include/solene_bridge.h`, which carries the messages of
+//! `crate::protocol`. All `unsafe` in the crate lives here: the FFI
+//! declarations, the event callback, and the handle lifetime.
 
 use crate::{
     BufferRecycler, Engine, EngineCapabilities, EngineCommand, EngineError, EngineEvent,
-    WakeCallback,
+    PROTOCOL_HASH, WakeCallback,
 };
-use std::collections::VecDeque;
+use solene_core::RequestId;
+use std::cell::RefCell;
 use std::ffi::c_void;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, MutexGuard};
 
-mod commands;
 mod events;
 mod ffi;
+mod frames;
 #[cfg(test)]
 mod tests;
 
-use commands::send_command;
-use events::{CallbackState, CpuBufferPool, bridge_event_callback, lock_or_recover};
+use events::{CallbackState, bridge_event_callback};
 use ffi::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -72,6 +73,9 @@ impl Default for RealEngineOptions {
     }
 }
 
+/// A larger command buffer is freed after its use.
+const MAX_KEPT_MESSAGE: usize = 64 * 1024;
+
 /// Safe wrapper around the C bridge engine. Create one per process.
 pub struct RealEngine {
     handle: *mut SoleneBridge,
@@ -101,43 +105,21 @@ impl RealEngine {
     }
 
     pub fn with_options(options: RealEngineOptions) -> Result<Self, EngineError> {
-        // SAFETY: The version functions take no pointers and have no
-        // preconditions.
-        let api_version = unsafe { solene_bridge_api_version() };
-        if api_version != BRIDGE_API_VERSION {
+        // SAFETY: These take nothing and return a constant.
+        let (api_version, hash) =
+            unsafe { (solene_bridge_api_version(), solene_bridge_protocol_hash()) };
+        if (api_version, hash) != (BRIDGE_API_VERSION, PROTOCOL_HASH) {
             return Err(EngineError::Unsupported(format!(
-                "bridge API version mismatch: library {api_version}, wrapper {BRIDGE_API_VERSION}"
+                "the bridge library does not match: API {api_version} and protocol {hash:016x}, \
+                 expected {BRIDGE_API_VERSION} and {PROTOCOL_HASH:016x}"
             )));
         }
-        // SAFETY: solene_bridge_version returns a static NUL-terminated string.
-        let version = unsafe { solene_bridge_version() };
-        if version.is_null() {
-            return Err(EngineError::Backend(
-                "bridge returned no version string".to_string(),
-            ));
-        }
 
-        let sdk_directory = options
-            .sdk_directory
-            .as_ref()
-            .map(|path| {
-                path.to_str().map(str::to_owned).ok_or_else(|| {
-                    EngineError::Backend("bridge SDK path is not valid UTF-8".to_string())
-                })
-            })
-            .transpose()?;
-        let profile_directory = options
-            .profile_directory
-            .as_ref()
-            .map(|path| {
-                path.to_str().map(str::to_owned).ok_or_else(|| {
-                    EngineError::Backend("bridge profile path is not valid UTF-8".to_string())
-                })
-            })
-            .transpose()?;
+        let sdk_directory = utf8_path(options.sdk_directory.as_deref(), "SDK")?;
+        let profile_directory = utf8_path(options.profile_directory.as_deref(), "profile")?;
         let mode = match options.mode {
-            RealEngineMode::Normal => SOLENE_BRIDGE_MODE_NORMAL,
-            RealEngineMode::SmokeTest => SOLENE_BRIDGE_MODE_SMOKE_TEST,
+            RealEngineMode::Normal => MODE_NORMAL,
+            RealEngineMode::SmokeTest => MODE_SMOKE_TEST,
         };
 
         let (render_node_major, render_node_minor) =
@@ -146,37 +128,26 @@ impl RealEngine {
             .map_err(|_| {
                 EngineError::Backend("too many presentation DRM format modifiers".to_string())
             })?;
-        let presentation_modifiers_ptr = if options.presentation_modifiers.is_empty() {
-            ptr::null()
-        } else {
-            options.presentation_modifiers.as_ptr()
-        };
-
         let options_c = SoleneBridgeOptions {
             api_version: BRIDGE_API_VERSION,
             flags: if options.private_profile {
-                SOLENE_BRIDGE_FLAG_PRIVATE_PROFILE
+                FLAG_PRIVATE_PROFILE
             } else {
                 0
             },
-            sdk_directory: solene_str_from_str(sdk_directory.as_deref()),
-            profile_directory: solene_str_from_str(profile_directory.as_deref()),
+            protocol_hash: PROTOCOL_HASH,
+            sdk_directory: SoleneStr::new(sdk_directory.as_deref()),
+            profile_directory: SoleneStr::new(profile_directory.as_deref()),
             mode,
             reserved: 0,
             presentation_gpu_enabled: u32::from(options.presentation_gpu_enabled),
             presentation_render_node_major: render_node_major,
             presentation_render_node_minor: render_node_minor,
             presentation_modifier_count,
-            presentation_modifiers: presentation_modifiers_ptr,
+            presentation_modifiers: options.presentation_modifiers.as_ptr(),
         };
 
-        let state = Arc::new(CallbackState {
-            events: Mutex::new(VecDeque::new()),
-            wake: Mutex::new(None),
-            handle: AtomicUsize::new(0),
-            engine_thread: Mutex::new(None),
-            buffer_pool: Arc::new(CpuBufferPool::default()),
-        });
+        let state = Arc::new(CallbackState::default());
         // Reserve one strong reference for the C side's `user_data`; Drop (or
         // its deferred helper thread) releases it only after destroy returns.
         let callback_state = Arc::into_raw(Arc::clone(&state));
@@ -194,18 +165,18 @@ impl RealEngine {
                 &mut handle,
             )
         };
-        if status != SOLENE_STATUS_OK || handle.is_null() {
+        if status != STATUS_OK || handle.is_null() {
             // SAFETY: create failed before returning a handle, so the reserved
             // reference is reclaimed exactly once.
             unsafe { drop(Arc::from_raw(callback_state)) };
-            let error = if status == SOLENE_STATUS_OK {
+            let error = if status == STATUS_OK {
                 EngineError::Backend("bridge returned a null handle".to_string())
             } else {
-                error_from_status(status, 0, 0, "bridge failed to start".to_string())
+                error_from_status(status, None, "bridge failed to start")
             };
             return Err(error);
         }
-        state.handle.store(handle as usize, Ordering::Release);
+        state.handle.store(handle, Ordering::Release);
         Ok(Self {
             handle,
             callback_state,
@@ -250,11 +221,27 @@ impl Engine for RealEngine {
         // If called from a wake callback on the engine thread the bridge
         // rejects it instead of self-joining.
         let status = unsafe { solene_bridge_shutdown(self.handle) };
-        check_sync(status, 0, 0)
+        check(status, None)
     }
 
     fn send(&self, command: EngineCommand) -> Result<(), EngineError> {
-        send_command(self.handle, command)
+        thread_local! {
+            /// Reused for every command, so input events don't allocate.
+            static MESSAGE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+        }
+        let status = MESSAGE.with_borrow_mut(|message| {
+            message.clear();
+            command.encode(message);
+            // SAFETY: self.handle is live until Drop, the bridge synchronizes
+            // concurrent calls, and it copies the message before it returns.
+            let status =
+                unsafe { solene_bridge_send(self.handle, message.as_ptr(), message.len()) };
+            if message.capacity() > MAX_KEPT_MESSAGE {
+                *message = Vec::new();
+            }
+            status
+        });
+        check(status, command.request_id())
     }
 }
 
@@ -304,5 +291,38 @@ impl Drop for RealEngine {
                 drop(Arc::from_raw(callback_state));
             }
         }
+    }
+}
+
+fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn utf8_path(path: Option<&Path>, name: &str) -> Result<Option<String>, EngineError> {
+    path.map(|path| {
+        path.to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| EngineError::Backend(format!("the {name} path is not valid UTF-8")))
+    })
+    .transpose()
+}
+
+/// The result of a bridge call for `request`.
+fn check(status: i32, request: Option<RequestId>) -> Result<(), EngineError> {
+    match status {
+        STATUS_OK => Ok(()),
+        _ => Err(error_from_status(status, request, "bridge command failed")),
+    }
+}
+
+fn error_from_status(status: i32, request: Option<RequestId>, failure: &str) -> EngineError {
+    match status {
+        STATUS_NOT_RUNNING => EngineError::NotRunning,
+        STATUS_CLOSED => EngineError::Closed,
+        STATUS_INVALID_REQUEST => EngineError::InvalidRequest(request.unwrap_or(RequestId::new(0))),
+        STATUS_BACKEND_ERROR => EngineError::Backend(failure.to_string()),
+        other => EngineError::Backend(format!("bridge returned unknown status {other}")),
     }
 }

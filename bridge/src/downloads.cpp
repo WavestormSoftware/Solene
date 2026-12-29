@@ -1,4 +1,4 @@
-// Downloads: FileDownloader observer, path prompt and actions. Owned by the downloads builder.
+// Downloads: FileDownloader observer, path prompt and actions.
 #include "bridge_internal.h"
 
 #include <AK/Error.h>
@@ -20,58 +20,21 @@ namespace solene {
 
 namespace {
 
-int32_t download_status_code(WebView::FileDownloader::DownloadStatus status)
+protocol::DownloadStatus status_of(WebView::FileDownloader::Download const& download)
 {
-    switch (status) {
+    switch (download.status) {
     case WebView::FileDownloader::DownloadStatus::InProgress:
-        return SOLENE_DOWNLOAD_STATUS_IN_PROGRESS;
+        return protocol::DownloadStatus::InProgress;
     case WebView::FileDownloader::DownloadStatus::Paused:
-        return SOLENE_DOWNLOAD_STATUS_PAUSED;
+        return protocol::DownloadStatus::Paused;
     case WebView::FileDownloader::DownloadStatus::Completed:
-        return SOLENE_DOWNLOAD_STATUS_COMPLETED;
+        return protocol::DownloadStatus::Completed;
     case WebView::FileDownloader::DownloadStatus::Canceled:
-        return SOLENE_DOWNLOAD_STATUS_CANCELED;
+        return protocol::DownloadStatus::Canceled;
     case WebView::FileDownloader::DownloadStatus::Failed:
-        return SOLENE_DOWNLOAD_STATUS_FAILED;
+        return protocol::DownloadStatus::Failed;
     }
-    return SOLENE_DOWNLOAD_STATUS_FAILED;
-}
-
-struct DownloadEventStrings {
-    ByteString url;
-    ByteString destination;
-    ByteString error;
-};
-
-void fill_download_event(solene_event& event, WebView::FileDownloader::Download const& download, int32_t change,
-    DownloadEventStrings& strings)
-{
-    strings.url = download.url.serialize().to_byte_string();
-    strings.destination = download.destination.string();
-    if (download.error.has_value())
-        strings.error = download.error->to_byte_string();
-    else
-        strings.error = ByteString {};
-
-    auto& payload = event.u.download_changed;
-    payload.download_id = download.id;
-    payload.change = change;
-    payload.status = download_status_code(download.status);
-    payload.is_private = download.is_private == WebView::IsPrivate::Yes ? 1 : 0;
-    payload.can_resume = download.can_resume ? 1 : 0;
-    payload.can_retry = download.can_retry ? 1 : 0;
-    payload.waiting_to_retry = download.is_waiting_to_retry ? 1 : 0;
-    payload.downloaded_size = download.downloaded_size;
-    payload.total_size = download.total_size.value_or(0);
-    payload.url = to_c_str(strings.url.view());
-    payload.destination = to_c_str(strings.destination.view());
-    payload.error = to_c_str(strings.error.view());
-}
-
-bool valid_utf8_without_nul(std::string const& value)
-{
-    solene_str text { value.data(), value.size() };
-    return is_well_formed_utf8(text) && !contains_nul(text);
+    return protocol::DownloadStatus::Failed;
 }
 
 }
@@ -85,12 +48,12 @@ BridgeDownloadObserver::~BridgeDownloadObserver() = default;
 
 void BridgeDownloadObserver::download_added(WebView::FileDownloader::Download const& download)
 {
-    m_engine.notify_download_added(download);
+    m_engine.notify_download(protocol::DownloadChange::Added, download);
 }
 
 void BridgeDownloadObserver::download_updated(WebView::FileDownloader::Download const& download)
 {
-    m_engine.notify_download_updated(download);
+    m_engine.notify_download(protocol::DownloadChange::Updated, download);
 }
 
 void BridgeDownloadObserver::download_removed(u64 id, WebView::IsPrivate is_private)
@@ -147,135 +110,123 @@ NonnullRefPtr<Core::Promise<ByteString>> BridgeEngine::ask_user_for_download_pat
         path_id = m_next_download_path_id++;
     m_pending_download_paths.emplace(path_id, promise);
 
-    solene_event event {};
-    event.type = SOLENE_EVENT_DOWNLOAD_PATH_REQUESTED;
-    event.u.download_path_requested.path_id = path_id;
-    event.u.download_path_requested.suggested_path = to_c_str(file.view());
-    emit(event);
+    emit(events::DownloadPathRequested { .path_id = path_id, .suggested_path = to_text(file) });
     return promise;
 }
 
-void BridgeEngine::handle_download_url(Command const& command)
+void BridgeEngine::handle(commands::DownloadUrl const& command)
 {
-    auto* view = m_views.contains(command.view_id) ? m_views.at(command.view_id).get() : nullptr;
-    if (!view) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_VIEW, command.view_id, 0, "unknown view"sv);
+    auto* view = view_for(command);
+    if (!view)
         return;
-    }
-    auto parsed = URL::Parser::basic_parse(StringView { command.text.data(), command.text.size() });
+    auto parsed = URL::Parser::basic_parse(command.url.bytes_as_string_view());
     if (!parsed.has_value()) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, command.view_id, 0, "invalid URL"sv);
+        reply_error(command, Failure::InvalidRequest, "invalid URL"sv);
         return;
     }
-    auto prompt_for_path = command.flag != 0
+    auto prompt_for_path = command.prompt_for_path
         ? WebView::ViewImplementation::PromptForPath::Yes
         : WebView::ViewImplementation::PromptForPath::No;
     view->download_url(*parsed, prompt_for_path);
-    emit_reply(command.request_id, SOLENE_STATUS_OK, command.view_id);
+    reply_ok(command);
 }
 
-void BridgeEngine::handle_answer_download_path(Command const& command)
+void BridgeEngine::handle(commands::AnswerDownloadPath const& command)
 {
-    if (command.flag != 0) {
-        if (command.text.empty() || command.text[0] != '/' || !valid_utf8_without_nul(command.text)) {
-            emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, 0, 0, "invalid download path"sv);
-            return;
-        }
-    }
-    auto pending = m_pending_download_paths.find(command.download_path_id);
+    auto pending = m_pending_download_paths.find(command.path_id);
     if (pending == m_pending_download_paths.end()) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, 0, 0, "unknown download path"sv);
+        reply_error(command, Failure::InvalidRequest, "unknown download path"sv);
         return;
     }
     auto promise = std::move(pending->second);
     m_pending_download_paths.erase(pending);
-    emit_reply(command.request_id, SOLENE_STATUS_OK);
+    reply_ok(command);
 
-    if (command.flag != 0)
-        promise->resolve(ByteString { command.text.data(), command.text.size() });
+    if (command.path.has_value())
+        promise->resolve(command.path->to_byte_string());
     else
         promise->reject(Error::from_errno(ECANCELED));
 }
 
-void BridgeEngine::handle_download_action(Command const& command)
+void BridgeEngine::handle(commands::DownloadAction const& command)
 {
     if (!WebView::Application::is_initialized()) {
-        emit_reply(command.request_id, SOLENE_STATUS_BACKEND_ERROR, 0, 0, "downloads unavailable"sv);
+        reply_error(command, Failure::Backend, "downloads unavailable"sv);
         return;
     }
     auto& downloader = WebView::Application::the().file_downloader();
     if (!downloader.download(command.download_id).has_value()) {
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, 0, 0, "unknown download"sv);
+        reply_error(command, Failure::InvalidRequest, "unknown download"sv);
         return;
     }
-    switch (command.flag) {
-    case SOLENE_DOWNLOAD_ACTION_CANCEL:
+    switch (command.action) {
+    case protocol::DownloadAction::Cancel:
         downloader.cancel_download(command.download_id);
         break;
-    case SOLENE_DOWNLOAD_ACTION_PAUSE:
+    case protocol::DownloadAction::Pause:
         downloader.pause_download(command.download_id);
         break;
-    case SOLENE_DOWNLOAD_ACTION_RESUME:
+    case protocol::DownloadAction::Resume:
         downloader.resume_download(command.download_id);
         break;
-    case SOLENE_DOWNLOAD_ACTION_RETRY:
+    case protocol::DownloadAction::Retry:
         downloader.retry_download(command.download_id);
         break;
-    case SOLENE_DOWNLOAD_ACTION_REMOVE:
+    case protocol::DownloadAction::Remove:
         downloader.remove_inactive_download(command.download_id);
         break;
-    default:
-        emit_reply(command.request_id, SOLENE_STATUS_INVALID_REQUEST, 0, 0, "invalid download action"sv);
-        return;
     }
-    emit_reply(command.request_id, SOLENE_STATUS_OK);
+    reply_ok(command);
 }
 
-void BridgeEngine::handle_sync_downloads(Command const& command)
+void BridgeEngine::handle(commands::SyncDownloads const& command)
 {
     if (!WebView::Application::is_initialized()) {
-        emit_reply(command.request_id, SOLENE_STATUS_BACKEND_ERROR, 0, 0, "downloads unavailable"sv);
+        reply_error(command, Failure::Backend, "downloads unavailable"sv);
         return;
     }
     auto downloads = WebView::Application::the().file_downloader().downloads();
-    emit_reply(command.request_id, SOLENE_STATUS_OK);
+    reply_ok(command);
     for (auto const& download : downloads)
-        notify_download_updated(download);
+        notify_download(protocol::DownloadChange::Updated, download);
 }
 
-void BridgeEngine::notify_download_added(WebView::FileDownloader::Download const& download)
+void BridgeEngine::notify_download(protocol::DownloadChange change, WebView::FileDownloader::Download const& download)
 {
     if (m_tearing_down)
         return;
-    solene_event event {};
-    event.type = SOLENE_EVENT_DOWNLOAD_CHANGED;
-    DownloadEventStrings strings;
-    fill_download_event(event, download, SOLENE_DOWNLOAD_CHANGE_ADDED, strings);
-    emit(event);
-}
-
-void BridgeEngine::notify_download_updated(WebView::FileDownloader::Download const& download)
-{
-    if (m_tearing_down)
-        return;
-    solene_event event {};
-    event.type = SOLENE_EVENT_DOWNLOAD_CHANGED;
-    DownloadEventStrings strings;
-    fill_download_event(event, download, SOLENE_DOWNLOAD_CHANGE_UPDATED, strings);
-    emit(event);
+    Optional<u64> total_size;
+    if (download.total_size.value_or(0) != 0)
+        total_size = *download.total_size;
+    Optional<String> error;
+    if (download.error.has_value() && !download.error->is_empty())
+        error = *download.error;
+    emit(events::DownloadChanged {
+        .change = change,
+        .download = {
+            .id = download.id,
+            .url = download.url.serialize(),
+            .destination = to_text(download.destination.string()),
+            .status = status_of(download),
+            .is_private = download.is_private == WebView::IsPrivate::Yes,
+            .downloaded_size = download.downloaded_size,
+            .total_size = total_size,
+            .can_resume = download.can_resume,
+            .can_retry = download.can_retry,
+            .waiting_to_retry = download.is_waiting_to_retry,
+            .error = move(error),
+        },
+    });
 }
 
 void BridgeEngine::notify_download_removed(u64 id, WebView::IsPrivate is_private)
 {
     if (m_tearing_down)
         return;
-    solene_event event {};
-    event.type = SOLENE_EVENT_DOWNLOAD_CHANGED;
-    event.u.download_changed.download_id = id;
-    event.u.download_changed.change = SOLENE_DOWNLOAD_CHANGE_REMOVED;
-    event.u.download_changed.status = SOLENE_DOWNLOAD_STATUS_IN_PROGRESS;
-    event.u.download_changed.is_private = is_private == WebView::IsPrivate::Yes ? 1 : 0;
-    emit(event);
+    emit(events::DownloadChanged {
+        .change = protocol::DownloadChange::Removed,
+        .download = { .id = id, .is_private = is_private == WebView::IsPrivate::Yes },
+    });
 }
 
 }
