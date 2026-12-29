@@ -631,6 +631,8 @@ pub const THEME_COLOR_FIELDS: &[&str] = &[
     "page_bg",
     "page_card_bg",
     "page_card_border",
+    "raised",
+    "scrim",
     "text",
     "text_secondary",
     "text_muted",
@@ -668,6 +670,9 @@ pub struct ThemeFileConfig {
     pub uppercase_mono: Option<bool>,
     pub grid_lines: Option<bool>,
     pub spacing: Option<f32>,
+    /// How see-through the window shell is, 0 (solid) to 100. Wins over the
+    /// setting.
+    pub transparency: Option<f32>,
     /// `[colors]` values are validated `#rrggbb` / `#rrggbbaa` strings.
     pub colors: BTreeMap<String, String>,
     /// `[radii]` corner radii in logical pixels.
@@ -685,6 +690,7 @@ struct RawThemeFile {
     uppercase_mono: Option<bool>,
     grid_lines: Option<bool>,
     spacing: Option<toml::Spanned<toml::Value>>,
+    transparency: Option<toml::Spanned<toml::Value>>,
     colors: Option<BTreeMap<String, toml::Spanned<String>>>,
     radii: Option<BTreeMap<String, toml::Spanned<toml::Value>>>,
     fonts: Option<RawThemeFonts>,
@@ -750,6 +756,18 @@ pub fn parse_theme_file(source: &str) -> Result<ThemeFileConfig, ConfigError> {
             }
             Some(value as f32)
         }
+        None => None,
+    };
+    let transparency = match raw.transparency {
+        Some(raw) => match theme_number(&raw).filter(|value| (0.0..=100.0).contains(value)) {
+            Some(value) => Some(value as f32),
+            None => {
+                return Err(ConfigError::new(
+                    Some(line_number(source, raw.span().start)),
+                    "theme transparency must be a number between 0 and 100",
+                ));
+            }
+        },
         None => None,
     };
     let mut colors = BTreeMap::new();
@@ -836,6 +854,7 @@ pub fn parse_theme_file(source: &str) -> Result<ThemeFileConfig, ConfigError> {
         uppercase_mono: raw.uppercase_mono,
         grid_lines: raw.grid_lines,
         spacing,
+        transparency,
         colors,
         radii,
         font_sans,

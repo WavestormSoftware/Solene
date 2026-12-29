@@ -5,7 +5,6 @@ use super::*;
 use solene_core::Density;
 use solene_core::actions::action_label;
 use solene_core::keys;
-use std::collections::BTreeMap;
 
 pub(crate) const BUILTIN_THEMES: &[(&str, &str)] =
     &[("neutral", "Neutral"), ("wavestorm", "Wavestorm")];

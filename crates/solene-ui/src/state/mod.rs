@@ -156,6 +156,8 @@ pub(crate) struct State {
     pub(crate) hub: Option<Arc<crate::shell::Hub>>,
     window_id: u32,
     pub(crate) asks: Vec<crate::shell::Ask>,
+    /// The desktop can show what is behind the window.
+    pub(crate) see_through: bool,
     next_request_id: u64,
     pending: HashMap<RequestId, PendingRequest>,
     pending_creates: HashMap<TabId, PendingCreate>,
@@ -321,6 +323,7 @@ impl State {
             hub: None,
             window_id: 0,
             asks: Vec::new(),
+            see_through: false,
             next_request_id: 1,
             pending: HashMap::new(),
             pending_creates: HashMap::new(),
