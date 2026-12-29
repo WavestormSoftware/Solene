@@ -7,6 +7,7 @@
 pub mod adblock;
 pub mod omnibox;
 pub mod sun;
+pub mod tabs;
 mod url;
 
 #[cfg(test)]
