@@ -4,6 +4,7 @@
 //! Handlers take the state of the window they run in; the parts wrap them for
 //! the shell.
 
+mod check;
 mod controls;
 mod field;
 mod list;
@@ -11,6 +12,7 @@ mod menu;
 mod notice;
 mod surface;
 
+pub(crate) use check::*;
 pub(crate) use controls::*;
 pub(crate) use field::*;
 pub(crate) use list::*;
