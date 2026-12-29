@@ -191,6 +191,44 @@ Line numbers are from the pinned source tree; paths are relative to each repo.
   `:90-91`; `HAVE_PULSEAUDIO=1` PRIVATE on LibWebView
   (`LibWebView/CMakeLists.txt:274`). Export derived values, not as options.
 
+### Host features around a page (29 Dec 2026)
+
+Ladybird `839165a3`. "(P)" means the line is in the tree with `engine/patches`
+applied. Files are in `Libraries/LibWebView` unless named.
+
+- Session history: `set_reports_session_history(true)` makes the engine call
+  `did_change_session_history()` for every change, also `pushState` and
+  fragments. It does not turn on tab discarding, as `supports_discarding()` is
+  false. `session_history_traversal_items(-1 or 1)` leaves out the current entry
+  and starts with the nearest (`ViewImplementation.cpp:1442` (P)).
+- Leaving a page: `WebContentPage.cpp:5302` (P) `did_request_before_unload`.
+  Without a callback the engine leaves at once. Its text argument is the origin.
+- Other apps: `ViewImplementation.cpp:1889` (P) `handle_external_url` asks
+  `Application::resolve_external_url_handler` (`Application.h:514` (P), default:
+  nobody) before `on_request_external_url_confirmation`. A `mailto:` link the
+  user clicked skips the question and calls `ExternalURLHandler::launch`. In
+  headless mode every such link only gives an error dialog.
+- Pickers: `ViewImplementation.cpp:3941-4021` (P). The select rectangle is the
+  whole control in device pixels. A text field with a `<datalist>` uses the same
+  callback with `DataListSuggestion` items on every key press.
+- Fullscreen: the page waits until `set_is_fullscreen(Yes)`; the size may stay
+  the same (`ViewImplementation.cpp:3791` (P)).
+- Notifications: `NotificationManager::the()` is static and owns the backend
+  until the process ends, so the backend must check that the bridge lives.
+  `PlatformNotification::page_id` is that of `traversable().display_page()`.
+- Site data: `storage_keys_in_range()` of `StorageJar`, `IndexedDBStore` and
+  `FileSystemStore` only lists what is in the database, so nothing in test mode.
+  A storage key is the serialized origin (`LibWebCommon/StorageAPI/StorageKey.h:26`).
+  `CookieJar::delete_all_cookies(url)` misses cookies of other paths; expire each
+  one through `update_cookie()`.
+- `Application::clear_browsing_data` leaves a history store of the host alone
+  (`Application.cpp:4479` (P)).
+- Requests of the browser: RequestServer follows no redirect
+  (`Services/RequestServer/Rust/src/client.rs:876` (P)); the caller does.
+  `start_request` sends cookies unless `IncludeCredentials::No` is given.
+- Content blocker counts (`blocked_request_count`, `BlockedResource::count`) and
+  `on_requests_blocked` exist only with patch 0003.
+
 ## Rune `dev` (`46d482a99c575cacd11a435662526dd2b35d618f`)
 
 - MSRV is Rust 1.99: root `Cargo.toml:215` (`rust-version = "1.99"`),

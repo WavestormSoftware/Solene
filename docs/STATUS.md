@@ -20,7 +20,7 @@ Horizon design (`docs/design.md`) and Ladybird patches allowed.
 |---|---|
 | Work list | `docs/ui-audit.md`, all visible faults of the old version |
 | Design tokens and component library | In `theme.rs` and `ui/`, used by the new screens only |
-| Engine protocol | One schema (`bridge/protocol.schema`) generates both sides. The Rust side and the mock are done, the C++ handlers are being written |
+| Engine protocol | One schema (`bridge/protocol.schema`) generates both sides. Every command has a C++ handler. Tested with the unpatched engine (`bridge-smoke`, `bridge-features`, `real-smoke`, `extension-smoke`, ASan). The branches that call the patches are only type-checked against the patched headers, never built or run |
 | Ladybird patches | Five in `engine/patches/`: PDF, proxy, blocking, page state, host hooks. **Not yet through CI** |
 | Storage | `solene-store` (SQLite): history, bookmarks, sites, icons, downloads, session, groups. Imports the old files once |
 | Services | `solene-services`: address ranking, sun, filter lists, sleep rules, reader, file names, passwords |
@@ -33,12 +33,27 @@ Horizon design (`docs/design.md`) and Ladybird patches allowed.
 Until the new engine is built, only the mock runs the new code. The real browser
 was last tested at tag `polish-0`; its faults are in `docs/ui-audit.md`.
 
+Engine limits the interface has to live with:
+
+- No headers or page ranges in a PDF, and no proxy scripts: these commands
+  reply with an error.
+- Suggestions of a text field (`<datalist>`) are not shown; the bridge closes
+  the list, as there is no event for one yet.
+- Long screenshots are encoded on the engine thread, so frames wait meanwhile.
+- `SetPreferences` allows a default zoom of 0.3 to 5; 0 is refused.
+- A manual `socks5://` proxy also looks up the names.
+
+Measured 29 December 2026, release build: one mouse event costs 60 ns to encode
+and decode in Rust and 52 ns in C++. A click needs about half of each.
+
 ## Commands
 
 ```text
 cargo xtask check                                   fmt, clippy, tests, repo rules
 cargo xtask dev                                     real browser
 cargo test -p solene-engine --features real --lib   real engine tests
+cargo xtask protocol                                write both sides of the schema
+target/solene-bridge/bridge-features                engine commands on local pages
 cargo run -p solene-ui --example directions         the three design directions
 ```
 
