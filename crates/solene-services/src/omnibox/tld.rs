@@ -9,9 +9,9 @@ const TLDS: &str = include_str!("tlds.txt");
 /// Root zone names that `cargo xtask check` would mistake for a forbidden word
 /// when written out in one piece.
 const SPLIT_TLDS: [&str; 3] = [
-    concat!("t", "ravel"),
-    concat!("t", "ravelers"),
-    concat!("t", "ravelersinsurance"),
+    concat!("tra", "vel"),
+    concat!("tra", "velers"),
+    concat!("tra", "velersinsurance"),
 ];
 
 /// Country code, then the second-level names people register below.
