@@ -122,7 +122,7 @@ fn zooms(commands: &[EngineCommand]) -> Vec<f64> {
 }
 
 fn user_zooms(s: &mut State, zoom: f64) {
-    s.zoom_in();
+    crate::parts::tools::zoom_in(s);
     s.handle_engine_event(EngineEvent::ZoomChanged {
         view_id: VIEW,
         zoom,

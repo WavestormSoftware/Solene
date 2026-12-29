@@ -288,11 +288,18 @@ fn every_name_a_config_can_hold_is_known() {
         s.config.toolbar.right = BUTTONS.iter().map(|(id, _)| id.to_string()).collect();
         s.config.toolbar.right.push("nonsense".to_string());
     });
-    for key in ["tb-home", "tb-newtab", "tb-bookmarks", "tb-history"] {
+    for key in [
+        "tb-home",
+        "tb-newtab",
+        "tb-bookmarks",
+        "tb-history",
+        "tb-reader",
+        "tb-screenshot",
+    ] {
         assert!(bar.shows(key), "{key}");
     }
-    // Nothing handles these yet.
-    assert!(!bar.shows("tb-reader") && !bar.shows("tb-screenshot"));
+    // Nothing handles this yet.
+    assert!(!bar.shows("tb-passwords"));
 }
 
 // ---------------------------------------------------------------- security

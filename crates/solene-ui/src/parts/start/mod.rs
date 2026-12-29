@@ -229,7 +229,7 @@ fn keep_focus(s: &mut State, tx: &mut Tx) {
         || s.palette.open
         || s.pending_focus.is_some()
         || s.address_focused
-        || s.find_zoom.context_menu.is_some()
+        || crate::parts::tools::menu_is_open(s)
         || s.current_prompt().is_some()
         || s.dialogs.current_dialog().is_some();
     if free && !covered {

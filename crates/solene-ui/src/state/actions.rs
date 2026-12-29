@@ -112,8 +112,7 @@ pub(crate) fn run_action(
                 || state.extensions.permission_prompt.is_some()
             {
                 state.dismiss_extension_overlay();
-            } else if state.find_zoom.context_menu.is_some() {
-                state.close_context_menu();
+            } else if crate::parts::tools::dismiss(state, tx) {
             } else if state.current_prompt().is_some() {
                 state.dismiss_current_prompt(tx);
             } else if state.dialogs.current_dialog().is_some() {
@@ -151,34 +150,6 @@ pub(crate) fn run_action(
         }
         "downloads.open" => {
             state.open_downloads_page();
-            true
-        }
-        "find.open" => {
-            state.open_find_bar();
-            true
-        }
-        "find.next" => {
-            state.find_next();
-            true
-        }
-        "find.prev" => {
-            state.find_previous();
-            true
-        }
-        "zoom.in" => {
-            state.zoom_in();
-            true
-        }
-        "zoom.out" => {
-            state.zoom_out();
-            true
-        }
-        "zoom.reset" => {
-            state.zoom_reset();
-            true
-        }
-        "page.open_in_other_browser" => {
-            state.open_in_other_browser();
             true
         }
         "window.private" => {
@@ -223,21 +194,8 @@ pub(crate) fn on_app_key(state: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool 
         // tab/window shortcuts that could prune it behind its own handlers.
         return false;
     }
-    if state.find_zoom.context_menu.is_some() {
-        // The context menu is modal for global shortcuts; its items handle
-        // Enter/Space themselves, while arrows/Tab stay inside the menu.
-        match ev.key {
-            Key::Escape => {
-                state.close_context_menu();
-                return true;
-            }
-            Key::Down => return state.move_context_menu_focus(1),
-            Key::Up => return state.move_context_menu_focus(-1),
-            Key::Tab => {
-                return state.move_context_menu_focus(if ev.mods.shift { -1 } else { 1 });
-            }
-            _ => return false,
-        }
+    if crate::parts::tools::has_keyboard(state) {
+        return matches!(ev.key, Key::Escape) && crate::parts::tools::dismiss(state, tx);
     }
     if state.palette.open {
         if state.focused_key.as_deref() == Some("palette-input") {

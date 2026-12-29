@@ -636,6 +636,8 @@ pub(crate) fn internal_page_title(url: &str) -> Option<&'static str> {
         "tasks" => Some("Task manager"),
         "settings" => Some("Settings"),
         "extensions" => Some("Extensions"),
+        "source" => Some("Source"),
+        "reader" => Some("Reader"),
         _ => None,
     }
 }

@@ -127,6 +127,12 @@ lucide!(VOLUME_X, "volume-x");
 lucide!(WIFI, "wifi");
 lucide!(ZAP, "zap");
 lucide!(ZOOM_IN, "zoom-in");
+lucide!(SCISSORS, "scissors");
+lucide!(CLIPBOARD_PASTE, "clipboard-paste");
+lucide!(TEXT_SELECT, "text-select");
+lucide!(CROP, "crop");
+lucide!(WRAP_TEXT, "wrap-text");
+lucide!(LETTERS, "a-large-small");
 
 /// Solene's split-sun mark (sunset variant from `solene-logos/`).
 pub static SOLENE_LOGO: Icon = Icon::svg(

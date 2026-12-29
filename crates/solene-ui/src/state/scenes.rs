@@ -50,8 +50,6 @@ static SCENES: &[SceneEntry] = &[
     ("bookmarks", |s| scene_bookmarks_page(s)),
     ("bookmarks-import", |s| scene_bookmarks_import(s)),
     ("downloads", |s| scene_downloads_page(s)),
-    ("find", |s| scene_find_bar(s)),
-    ("context-menu", |s| scene_context_menu(s)),
     ("popup-blocked", |s| scene_popup_blocked(s)),
     ("prompt-permission", |s| scene_prompt_permission(s)),
     ("prompt-auth", |s| scene_prompt_auth(s)),
@@ -570,50 +568,6 @@ pub(crate) fn scene_downloads_page(state: &mut State) {
     for entry in entries {
         state.downloads.entries.insert(entry.id, entry);
     }
-}
-
-pub(crate) fn scene_find_bar(state: &mut State) {
-    scene_single_page(
-        state,
-        "Web browser — Wikipedia",
-        "https://en.wikipedia.org/wiki/Web_browser",
-        LoadState::Loaded,
-    );
-    let _ = scene_set_view(state, solene_core::ViewId::new(11));
-    state.find_zoom.find_open = true;
-    state.find_zoom.find_query = "browser".to_string();
-    state.find_zoom.find_edit = TextEdit::new("browser");
-    state.find_zoom.find_current = 0;
-    state.find_zoom.find_total = Some(3);
-    state
-        .find_zoom
-        .zoom_by_view
-        .insert(solene_core::ViewId::new(11), 1.1);
-}
-
-pub(crate) fn scene_context_menu(state: &mut State) {
-    scene_single_page(
-        state,
-        "Web browser — Wikipedia",
-        "https://en.wikipedia.org/wiki/Web_browser",
-        LoadState::Loaded,
-    );
-    let view_id = solene_core::ViewId::new(12);
-    let _ = scene_set_view(state, view_id);
-    state.find_zoom.context_menu = Some(solene_engine::ContextMenuRequested {
-        view_id,
-        kind: solene_engine::ContextMenuKind::Link,
-        x: 420,
-        y: 260,
-        is_editable: false,
-        link_url: Some("https://en.wikipedia.org/wiki/Web_browser".to_string()),
-        page_url: Some("https://en.wikipedia.org/wiki/Web_browser".to_string()),
-        selected_text: None,
-        image_can_be_copied: false,
-        image_mime_type: None,
-        has_media: false,
-        extension_menus_json: None,
-    });
 }
 
 pub(crate) fn scene_popup_blocked(state: &mut State) {
