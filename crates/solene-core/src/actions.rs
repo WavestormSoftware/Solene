@@ -1,5 +1,5 @@
-//! One list of named browser actions used by menus, shortcuts, buttons and
-//! the command palette.
+//! One list of named browser actions used by menus, shortcuts, buttons,
+//! tooltips and the command palette.
 
 /// A user-facing action. `id` is the stable name used in config, menus and
 /// commands (for example `tab.new`).
@@ -7,200 +7,127 @@
 pub struct ActionSpec {
     pub id: &'static str,
     pub label: &'static str,
+    pub group: &'static str,
     pub default_chords: &'static [&'static str],
+    /// Extra words the palette should find.
+    pub words: &'static str,
 }
 
+const fn a(
+    id: &'static str,
+    group: &'static str,
+    label: &'static str,
+    default_chords: &'static [&'static str],
+    words: &'static str,
+) -> ActionSpec {
+    ActionSpec {
+        id,
+        label,
+        group,
+        default_chords,
+        words,
+    }
+}
+
+/// Aliases kept for config files and never listed twice in the UI.
+const HIDDEN: &[&str] = &["menu.open", "ui.dismiss"];
+
+impl ActionSpec {
+    pub fn listed(&self) -> bool {
+        !HIDDEN.contains(&self.id)
+    }
+}
+
+#[rustfmt::skip]
 pub const ACTIONS: &[ActionSpec] = &[
-    ActionSpec {
-        id: "tab.new",
-        label: "New tab",
-        default_chords: &["ctrl+t"],
-    },
-    ActionSpec {
-        id: "tab.close",
-        label: "Close tab",
-        default_chords: &["ctrl+w"],
-    },
-    ActionSpec {
-        id: "tab.reopen",
-        label: "Reopen closed tab",
-        default_chords: &["ctrl+shift+t"],
-    },
-    ActionSpec {
-        id: "tab.next",
-        label: "Next tab",
-        default_chords: &["ctrl+tab"],
-    },
-    ActionSpec {
-        id: "tab.prev",
-        label: "Previous tab",
-        default_chords: &["ctrl+shift+tab"],
-    },
-    ActionSpec {
-        id: "tab.pin",
-        label: "Pin tab",
-        default_chords: &[],
-    },
-    ActionSpec {
-        id: "window.new",
-        label: "New window",
-        default_chords: &["ctrl+n"],
-    },
-    ActionSpec {
-        id: "window.private",
-        label: "New private window",
-        default_chords: &["ctrl+shift+n"],
-    },
-    ActionSpec {
-        id: "window.fullscreen",
-        label: "Full screen",
-        default_chords: &["f11"],
-    },
-    ActionSpec {
-        id: "window.quit",
-        label: "Quit Solene",
-        default_chords: &["ctrl+q"],
-    },
-    ActionSpec {
-        id: "address.focus",
-        label: "Focus address bar",
-        default_chords: &["ctrl+l"],
-    },
-    ActionSpec {
-        id: "page.back",
-        label: "Back",
-        default_chords: &["alt+left"],
-    },
-    ActionSpec {
-        id: "page.forward",
-        label: "Forward",
-        default_chords: &["alt+right"],
-    },
-    ActionSpec {
-        id: "page.reload",
-        label: "Reload",
-        default_chords: &["ctrl+r", "f5"],
-    },
-    ActionSpec {
-        id: "page.stop",
-        label: "Stop loading",
-        default_chords: &[],
-    },
-    ActionSpec {
-        id: "page.open_in_other_browser",
-        label: "Open in another browser",
-        default_chords: &[],
-    },
-    ActionSpec {
-        id: "sidebar.toggle",
-        label: "Toggle sidebar",
-        default_chords: &["ctrl+s"],
-    },
-    ActionSpec {
-        id: "bookmark.toggle",
-        label: "Bookmark this page",
-        default_chords: &["ctrl+d"],
-    },
-    ActionSpec {
-        id: "history.open",
-        label: "History",
-        default_chords: &["ctrl+h"],
-    },
-    ActionSpec {
-        id: "bookmarks.open",
-        label: "Bookmarks",
-        default_chords: &[],
-    },
-    ActionSpec {
-        id: "bookmarks.import",
-        label: "Import bookmarks from HTML",
-        default_chords: &[],
-    },
-    ActionSpec {
-        id: "downloads.open",
-        label: "Downloads",
-        default_chords: &["ctrl+j"],
-    },
-    ActionSpec {
-        id: "find.open",
-        label: "Find in page",
-        default_chords: &["ctrl+f"],
-    },
-    ActionSpec {
-        id: "find.next",
-        label: "Find next",
-        default_chords: &["f3"],
-    },
-    ActionSpec {
-        id: "find.prev",
-        label: "Find previous",
-        default_chords: &["shift+f3"],
-    },
-    ActionSpec {
-        id: "zoom.in",
-        label: "Zoom in",
-        default_chords: &["ctrl++", "ctrl+="],
-    },
-    ActionSpec {
-        id: "zoom.out",
-        label: "Zoom out",
-        default_chords: &["ctrl+-"],
-    },
-    ActionSpec {
-        id: "zoom.reset",
-        label: "Reset zoom",
-        default_chords: &["ctrl+0"],
-    },
-    ActionSpec {
-        id: "menu.main",
-        label: "Main menu",
-        default_chords: &[],
-    },
-    ActionSpec {
-        id: "menu.profile",
-        label: "Profile menu",
-        default_chords: &[],
-    },
-    ActionSpec {
-        id: "menu.extensions",
-        label: "Extensions menu",
-        default_chords: &[],
-    },
-    ActionSpec {
-        id: "menu.site",
-        label: "Site controls",
-        default_chords: &[],
-    },
-    ActionSpec {
-        id: "menu.open",
-        label: "Open main menu",
-        default_chords: &[],
-    },
-    ActionSpec {
-        id: "extensions.manage",
-        label: "Manage extensions",
-        default_chords: &[],
-    },
-    ActionSpec {
-        id: "extensions.install",
-        label: "Install extension from file",
-        default_chords: &[],
-    },
-    ActionSpec {
-        id: "settings.open",
-        label: "Settings",
-        default_chords: &["ctrl+,"],
-    },
-    ActionSpec {
-        id: "palette.open",
-        label: "Command palette",
-        default_chords: &["ctrl+shift+p"],
-    },
-    ActionSpec {
-        id: "ui.dismiss",
-        label: "Dismiss",
-        default_chords: &[],
-    },
+    a("tab.new", "Tabs", "New tab", &["ctrl+t"], ""),
+    a("tab.close", "Tabs", "Close tab", &["ctrl+w", "ctrl+f4"], ""),
+    a("tab.reopen", "Tabs", "Reopen closed tab", &["ctrl+shift+t"], "undo restore"),
+    a("tab.duplicate", "Tabs", "Duplicate tab", &[], "copy"),
+    a("tab.pin", "Tabs", "Pin tab", &[], "unpin"),
+    a("tab.mute", "Tabs", "Mute tab", &["ctrl+m"], "unmute sound audio"),
+    a("tab.sleep", "Tabs", "Put tab to sleep", &[], "hibernate discard"),
+    a("tab.close_others", "Tabs", "Close other tabs", &[], ""),
+    a("tab.close_below", "Tabs", "Close tabs below", &[], "right"),
+    a("tab.next", "Tabs", "Next tab", &["ctrl+tab"], "switch"),
+    a("tab.prev", "Tabs", "Previous tab", &["ctrl+shift+tab"], "switch"),
+    a("tab.down", "Tabs", "Tab below", &["ctrl+pagedown"], "next right"),
+    a("tab.up", "Tabs", "Tab above", &["ctrl+pageup"], "previous left"),
+    a("tab.move_down", "Tabs", "Move tab down", &["ctrl+shift+pagedown"], "reorder"),
+    a("tab.move_up", "Tabs", "Move tab up", &["ctrl+shift+pageup"], "reorder"),
+    a("tab.go_1", "Tabs", "Go to tab 1", &["ctrl+1"], ""),
+    a("tab.go_2", "Tabs", "Go to tab 2", &["ctrl+2"], ""),
+    a("tab.go_3", "Tabs", "Go to tab 3", &["ctrl+3"], ""),
+    a("tab.go_4", "Tabs", "Go to tab 4", &["ctrl+4"], ""),
+    a("tab.go_5", "Tabs", "Go to tab 5", &["ctrl+5"], ""),
+    a("tab.go_6", "Tabs", "Go to tab 6", &["ctrl+6"], ""),
+    a("tab.go_7", "Tabs", "Go to tab 7", &["ctrl+7"], ""),
+    a("tab.go_8", "Tabs", "Go to tab 8", &["ctrl+8"], ""),
+    a("tab.go_last", "Tabs", "Go to the last tab", &["ctrl+9"], ""),
+    a("tab.search", "Tabs", "Search open tabs", &["ctrl+shift+a"], "find"),
+    a("tab.group", "Tabs", "Group tabs", &[], "folder"),
+    a("tab.to_window", "Tabs", "Move tab to a new window", &[], "detach"),
+
+    a("window.new", "Windows", "New window", &["ctrl+n"], ""),
+    a("window.private", "Windows", "New private window", &["ctrl+shift+n"], "incognito"),
+    a("window.close", "Windows", "Close window", &["ctrl+shift+w"], ""),
+    a("window.reopen", "Windows", "Reopen closed window", &[], "restore"),
+    a("window.fullscreen", "Windows", "Full screen", &["f11"], ""),
+    a("window.quit", "Windows", "Quit Solene", &["ctrl+q"], "exit"),
+    a("split.toggle", "Windows", "Split view", &["ctrl+alt+s"], "side by side two pages"),
+    a("split.swap", "Windows", "Swap split sides", &[], ""),
+    a("sidebar.toggle", "Windows", "Toggle sidebar", &["ctrl+\\"], "collapse tabs"),
+    a("layout.frameless", "Windows", "Hide toolbar and tabs", &["ctrl+alt+h"], "frameless focus zen"),
+
+    a("address.focus", "Address bar", "Focus address bar", &["ctrl+l", "alt+d", "f6"], ""),
+    a("address.search", "Address bar", "Search the web", &["ctrl+k"], ""),
+    a("address.copy", "Address bar", "Copy link", &["ctrl+shift+c"], "url clean"),
+    a("address.paste_go", "Address bar", "Paste and go", &[], ""),
+
+    a("page.back", "Page", "Back", &["alt+left"], ""),
+    a("page.forward", "Page", "Forward", &["alt+right"], ""),
+    a("page.reload", "Page", "Reload", &["ctrl+r", "f5"], "refresh"),
+    a("page.hard_reload", "Page", "Reload without cache", &["ctrl+shift+r", "ctrl+f5"], "refresh force"),
+    a("page.stop", "Page", "Stop loading", &[], ""),
+    a("page.home", "Page", "Homepage", &["alt+home"], ""),
+    a("page.save", "Page", "Save page", &["ctrl+s"], "download"),
+    a("page.print", "Page", "Print or save as PDF", &["ctrl+p"], "paper"),
+    a("page.screenshot", "Page", "Take a screenshot", &["ctrl+shift+s"], "capture image"),
+    a("page.reader", "Page", "Reader view", &["f9"], "reading article"),
+    a("page.pip", "Page", "Picture in picture", &[], "video popout"),
+    a("page.dark", "Page", "Darken this page", &[], "dark mode"),
+    a("page.source", "Page", "View page source", &["ctrl+u"], "html"),
+    a("page.devtools", "Page", "Developer tools", &["f12", "ctrl+shift+i"], "inspect console"),
+    a("page.open_in_other_browser", "Page", "Open in another browser", &[], ""),
+    a("find.open", "Page", "Find in page", &["ctrl+f"], "search text"),
+    a("find.next", "Page", "Find next", &["f3", "ctrl+g"], ""),
+    a("find.prev", "Page", "Find previous", &["shift+f3", "ctrl+shift+g"], ""),
+    a("zoom.in", "Page", "Zoom in", &["ctrl++", "ctrl+="], "larger"),
+    a("zoom.out", "Page", "Zoom out", &["ctrl+-"], "smaller"),
+    a("zoom.reset", "Page", "Reset zoom", &["ctrl+0"], "actual size"),
+
+    a("bookmark.toggle", "Library", "Bookmark this page", &["ctrl+d"], "star save"),
+    a("bookmark.all", "Library", "Bookmark all tabs", &["ctrl+shift+d"], ""),
+    a("bookmarks.open", "Library", "Bookmarks", &["ctrl+shift+o"], ""),
+    a("bookmarks.import", "Library", "Import from another browser", &[], "firefox chrome html"),
+    a("history.open", "Library", "History", &["ctrl+h"], ""),
+    a("downloads.open", "Library", "Downloads", &["ctrl+j"], ""),
+    a("passwords.open", "Library", "Passwords", &[], "logins keyring"),
+    a("data.clear", "Library", "Clear browsing data", &["ctrl+shift+delete"], "cookies cache history"),
+
+    a("palette.open", "Solene", "Command palette", &["ctrl+shift+p"], "search actions"),
+    a("shortcuts.open", "Solene", "Keyboard shortcuts", &["ctrl+/"], "keys"),
+    a("settings.open", "Solene", "Settings", &["ctrl+,"], "preferences options"),
+    a("extensions.manage", "Solene", "Extensions", &["ctrl+shift+e"], "addons"),
+    a("extensions.install", "Solene", "Install extension from file", &[], ""),
+    a("tasks.open", "Solene", "Task manager", &["shift+escape"], "memory processes"),
+    a("menu.main", "Solene", "Main menu", &["alt+f", "f10"], ""),
+    a("menu.profile", "Solene", "Profile menu", &[], ""),
+    a("menu.extensions", "Solene", "Extensions menu", &[], ""),
+    a("menu.site", "Solene", "Site controls", &[], "permissions cookies"),
+    a("menu.open", "Solene", "Open main menu", &[], ""),
+    a("diagnostics.open", "Solene", "Diagnostics", &[], "gpu frames debug"),
+    a("ui.dismiss", "Solene", "Dismiss", &[], ""),
 ];
 
 /// Look up an action by its stable name.
@@ -234,6 +161,34 @@ mod tests {
                 action.id
             );
             assert!(!action.label.trim().is_empty(), "empty label {}", action.id);
+        }
+    }
+
+    #[test]
+    fn no_default_shortcut_is_used_twice() {
+        let mut seen = BTreeSet::new();
+        for action in ACTIONS {
+            for chord in action.default_chords {
+                assert!(
+                    seen.insert(*chord),
+                    "{chord} is bound twice ({})",
+                    action.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn defaults_leave_text_editing_alone() {
+        let editing = "ctrl+a ctrl+c ctrl+v ctrl+x ctrl+z ctrl+y ctrl+b ctrl+i ctrl+shift+z \
+                       ctrl+shift+v ctrl+left ctrl+right ctrl+backspace ctrl+delete ctrl+home ctrl+end";
+        for action in ACTIONS {
+            for chord in action.default_chords {
+                assert!(
+                    !editing.split_whitespace().any(|e| e == *chord),
+                    "{chord} edits text"
+                );
+            }
         }
     }
 

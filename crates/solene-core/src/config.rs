@@ -1,3 +1,4 @@
+use crate::settings::{Extra, SETTINGS, Value, is_typed};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -190,30 +191,17 @@ impl Default for SearchConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Config {
     pub layout: LayoutConfig,
     pub toolbar: ToolbarConfig,
     pub appearance: AppearanceConfig,
     pub search: SearchConfig,
     pub keys: BTreeMap<String, String>,
+    /// Settings from `crate::settings` that differ from their default.
+    pub extra: Extra,
 }
 
-impl Default for Config {
-    fn default() -> Self {
-        let mut keys = BTreeMap::new();
-        keys.insert("ctrl+t".to_string(), "tab.new".to_string());
-        keys.insert("ctrl+l".to_string(), "address.focus".to_string());
-        keys.insert("ctrl+s".to_string(), "sidebar.toggle".to_string());
-        Self {
-            layout: LayoutConfig::default(),
-            toolbar: ToolbarConfig::default(),
-            appearance: AppearanceConfig::default(),
-            search: SearchConfig::default(),
-            keys,
-        }
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigError {
@@ -1092,6 +1080,8 @@ pub fn parse_config_lenient(source: &str, fallback: &Config) -> (Config, Option<
         Err(()) => fallback.keys.clone(),
     };
 
+    let extra = parse_extra(source, fallback, &mut first_error);
+
     (
         Config {
             layout,
@@ -1099,9 +1089,58 @@ pub fn parse_config_lenient(source: &str, fallback: &Config) -> (Config, Option<
             appearance,
             search,
             keys,
+            extra,
         },
         first_error,
     )
+}
+
+/// Settings described in `crate::settings` that have no typed field.
+fn parse_extra(source: &str, fallback: &Config, first_error: &mut Option<ConfigError>) -> Extra {
+    let mut extra = Extra::new();
+    let Ok(tables) = toml::from_str::<BTreeMap<String, toml::Spanned<RawTableOrOther>>>(source)
+    else {
+        return extra;
+    };
+    for setting in SETTINGS.iter().filter(|s| !is_typed(s.key)) {
+        let (table, key) = setting.key.split_once('.').expect("table.key");
+        let Some(RawTableOrOther::Table(entries)) = tables.get(table).map(|t| t.get_ref()) else {
+            continue;
+        };
+        let Some(entry) = entries.get(key) else {
+            continue;
+        };
+        let parsed = match entry.get_ref() {
+            toml::Value::Boolean(value) => Ok(Value::Bool(*value)),
+            toml::Value::Integer(value) => Ok(Value::Int(*value)),
+            toml::Value::String(value) => Ok(Value::Text(value.clone())),
+            toml::Value::Array(items) => items
+                .iter()
+                .map(|item| item.as_str().map(str::to_string))
+                .collect::<Option<Vec<_>>>()
+                .map(Value::List)
+                .ok_or_else(|| format!("invalid type for {}: expected strings", setting.key)),
+            other => Err(format!(
+                "invalid type for {}: got {}",
+                setting.key,
+                value_type_name(other)
+            )),
+        };
+        match parsed.and_then(|value| setting.check(&value).map(|()| value)) {
+            Ok(value) if value != setting.default() => {
+                extra.insert(setting.key.to_string(), value);
+            }
+            Ok(_) => {}
+            Err(message) => {
+                let line = Some(line_number(source, entry.span().start));
+                record_error(first_error, ConfigError::new(line, message));
+                if let Some(previous) = fallback.extra.get(setting.key) {
+                    extra.insert(setting.key.to_string(), previous.clone());
+                }
+            }
+        }
+    }
+    extra
 }
 
 /// Parses a Solene configuration file, filling in defaults for omitted
@@ -1380,11 +1419,8 @@ page_card = false
         assert_eq!(config.search.default, "duckduckgo");
         assert!(config.search.bangs);
         assert!(!config.search.suggestions);
-        assert_eq!(config.keys.len(), 3);
-        assert_eq!(
-            config.keys.get("ctrl+t").map(String::as_str),
-            Some("tab.new")
-        );
+        assert!(config.keys.is_empty());
+        assert_eq!(crate::keys::chords_for(&config, "tab.new"), ["ctrl+t"]);
     }
 
     #[test]

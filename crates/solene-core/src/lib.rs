@@ -1,6 +1,8 @@
 pub mod actions;
 pub mod config;
 pub mod ids;
+pub mod keys;
+pub mod settings;
 pub mod settings_edit;
 pub mod state;
 pub mod storage;
@@ -16,6 +18,7 @@ pub use ids::{
     AuthId, ClipboardReadId, DownloadPathId, FilePickerId, FrameId, PermissionId, RequestId, TabId,
     ViewId, WindowId,
 };
+pub use settings::{Kind, SETTINGS, Section, Setting, Value, setting};
 pub use settings_edit::update_config_text;
 pub use state::{BrowserState, LoadState, NavigationState, TabState, WindowSet, WindowState};
 pub use storage::{

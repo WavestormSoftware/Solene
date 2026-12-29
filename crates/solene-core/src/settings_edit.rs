@@ -1,7 +1,7 @@
 //! Comment-preserving edits to `solene.toml`.
 //!
 //! The Settings page edits the same file a user edits by hand. This module
-//! updates only the known keys in the five known sections, in place, keeping
+//! updates only the keys Solene knows, in place, keeping
 //! every full-line and trailing comment, every unknown section/key and the
 //! original ordering. Missing known keys or sections are appended.
 //!
@@ -11,8 +11,31 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::{Config, LayoutConfig, ToolbarConfig};
+use crate::settings::{SETTINGS, Value};
 
-const KNOWN_SECTIONS: [&str; 5] = ["layout", "toolbar", "appearance", "search", "keys"];
+/// Sections that are always written out, in this order.
+const CORE_SECTIONS: [&str; 5] = ["layout", "toolbar", "appearance", "search", "keys"];
+
+/// Every section Solene owns: the core ones, then those from `crate::settings`.
+fn known_sections() -> Vec<&'static str> {
+    let mut sections = CORE_SECTIONS.to_vec();
+    for setting in SETTINGS {
+        let table = setting.key.split('.').next().unwrap_or_default();
+        if !sections.contains(&table) {
+            sections.push(table);
+        }
+    }
+    sections
+}
+
+fn format_value(value: &Value) -> String {
+    match value {
+        Value::Bool(value) => format_bool(*value),
+        Value::Int(value) => value.to_string(),
+        Value::Text(value) => quote(value),
+        Value::List(items) => format_array(items),
+    }
+}
 
 fn quote(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
@@ -86,7 +109,24 @@ fn search_fields(config: &crate::config::SearchConfig) -> Vec<(&'static str, Str
     ]
 }
 
+/// Keys to write when the file doesn't have them yet: the typed fields always,
+/// the others only once they differ from their default.
 fn known_fields(section: &str, config: &Config) -> Vec<(&'static str, String)> {
+    let mut fields = typed_fields(section, config);
+    for setting in SETTINGS {
+        let Some((table, key)) = setting.key.split_once('.') else {
+            continue;
+        };
+        if table == section
+            && let Some(value) = config.extra.get(setting.key)
+        {
+            fields.push((key, format_value(value)));
+        }
+    }
+    fields
+}
+
+fn typed_fields(section: &str, config: &Config) -> Vec<(&'static str, String)> {
     match section {
         "layout" => layout_fields(&config.layout),
         "toolbar" => toolbar_fields(&config.toolbar),
@@ -97,10 +137,14 @@ fn known_fields(section: &str, config: &Config) -> Vec<(&'static str, String)> {
 }
 
 fn known_value(section: &str, key: &str, config: &Config) -> Option<String> {
-    known_fields(section, config)
+    typed_fields(section, config)
         .into_iter()
         .find(|(name, _)| *name == key)
         .map(|(_, value)| value)
+        .or_else(|| {
+            let setting = crate::settings::setting(&format!("{section}.{key}"))?;
+            Some(format_value(&config.get(setting.key)))
+        })
 }
 
 #[derive(Debug, Clone, Default)]
@@ -390,6 +434,7 @@ fn rewrite_stmt(stmt: &KeyStmt, value: &str) -> Vec<String> {
 /// Update `existing` so it parses to `config`, preserving comments, unknown
 /// keys/sections and ordering. Returns the new file text.
 pub fn update_config_text(existing: &str, config: &Config) -> String {
+    let known = known_sections();
     let crlf = existing.contains("\r\n");
     let trailing_newline = existing.ends_with('\n') || existing.is_empty();
     let mut lines: Vec<String> = existing
@@ -488,7 +533,7 @@ pub fn update_config_text(existing: &str, config: &Config) -> String {
     let mut seen_bindings: BTreeSet<String> = BTreeSet::new();
     // Empty known sections still exist even without any key statements.
     for (_, name) in &headers {
-        if KNOWN_SECTIONS.contains(&name.as_str()) {
+        if known.contains(&name.as_str()) {
             seen_sections.insert(name.clone());
         }
     }
@@ -497,7 +542,7 @@ pub fn update_config_text(existing: &str, config: &Config) -> String {
         let known_section = stmt
             .section
             .as_deref()
-            .filter(|section| KNOWN_SECTIONS.contains(section));
+            .filter(|section| known.contains(section));
         let Some(section) = known_section else {
             continue;
         };
@@ -535,7 +580,7 @@ pub fn update_config_text(existing: &str, config: &Config) -> String {
     // after the last non-blank line before the next section header.
     let mut section_insert: BTreeMap<String, usize> = BTreeMap::new();
     for (header_index, name) in &headers {
-        if !KNOWN_SECTIONS.contains(&name.as_str()) {
+        if !known.contains(&name.as_str()) {
             continue;
         }
         section_insert.entry(name.clone()).or_insert_with(|| {
@@ -558,7 +603,7 @@ pub fn update_config_text(existing: &str, config: &Config) -> String {
     }
 
     let mut insert_before: BTreeMap<usize, Vec<String>> = BTreeMap::new();
-    for section in KNOWN_SECTIONS {
+    for &section in &known {
         if section == "keys" {
             if seen_sections.contains(section) {
                 let mut missing = Vec::new();
@@ -604,8 +649,10 @@ pub fn update_config_text(existing: &str, config: &Config) -> String {
     }
 
     // Append missing known sections in schema order.
-    for section in KNOWN_SECTIONS {
-        if seen_sections.contains(section) {
+    for &section in &known {
+        if seen_sections.contains(section)
+            || (!CORE_SECTIONS.contains(&section) && known_fields(section, config).is_empty())
+        {
             continue;
         }
         if !out_lines.is_empty() && out_lines.last().is_some_and(|line| !line.trim().is_empty()) {
@@ -842,7 +889,7 @@ suggestions = false
         assert_eq!(parse_config(&updated).unwrap(), config);
         assert!(updated.contains("# just one section"));
         assert!(updated.contains("mode = \"dark\" # stay"));
-        for section in KNOWN_SECTIONS {
+        for section in CORE_SECTIONS {
             assert!(
                 updated.contains(&format!("[{section}]")),
                 "missing {section}"
