@@ -167,11 +167,14 @@ pub(crate) struct State {
     pub(crate) popover: Option<String>,
     /// The desktop can show what is behind the window.
     pub(crate) see_through: bool,
+    /// What the window was last told about it.
+    asked_see_through: bool,
     next_request_id: u64,
     answers: Answers,
     pub(crate) notices: Vec<Notice>,
     notices_moved: bool,
     pub(crate) store: Store,
+    pub(crate) parts: crate::parts::Parts,
     pages: HashMap<ViewId, PageInfo>,
     /// Icons of sites without an open page. Filled while drawing.
     icons: std::cell::RefCell<HashMap<String, Option<rune::Pixels>>>,
@@ -343,11 +346,13 @@ impl State {
             asks: Vec::new(),
             popover: None,
             see_through: false,
+            asked_see_through: false,
             next_request_id: 1,
             answers: Answers::default(),
             notices: Vec::new(),
             notices_moved: false,
             store,
+            parts: Default::default(),
             pages: HashMap::new(),
             icons: Default::default(),
             window_fullscreen_wanted: None,
@@ -665,6 +670,10 @@ impl State {
             Ok(()) => return true,
             Err(event) => event,
         };
+        crate::parts::event(self, &event) | self.handle_event(event)
+    }
+
+    fn handle_event(&mut self, event: EngineEvent) -> bool {
         match event {
             EngineEvent::Reply { request_id, reply } => self.handle_reply(request_id, reply),
             EngineEvent::LoadStarted { view_id, url } => {
@@ -1228,7 +1237,13 @@ impl State {
             changed |= self.apply_config_reload(result);
             tx.wake_after(Duration::from_secs_f64(CONFIG_POLL_INTERVAL));
         }
+        if let Some(full) = self.window_fullscreen_wanted.take() {
+            tx.set_full_screen(full);
+        }
+        self.sync_transparency(tx);
         changed |= self.session_tick(t);
+        changed |= self.poll_notices(t, tx);
+        changed |= crate::parts::poll(self, t, tx);
         changed |= self.extensions_poll();
         changed
     }

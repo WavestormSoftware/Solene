@@ -7,8 +7,8 @@ use solene_store::Store;
 
 use crate::shell::{self, Shell};
 use crate::state::{
-    DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, SCENES, State, TOOLBAR_HEIGHT,
-    desired_color_scheme,
+    DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, State, TOOLBAR_HEIGHT, desired_color_scheme,
+    scenes,
 };
 
 const MIN_SIZE: (f32, f32) = (480.0, 360.0);
@@ -101,7 +101,7 @@ fn build_app(state: State, initial_scheme: ColorScheme) -> App<Shell> {
         shell::view,
     );
     spec.min_size = Some(MIN_SIZE);
-    spec.scenes = SCENES;
+    spec.scenes = scenes();
     spec.setup = Some(shell::setup);
     spec.poll = Some(shell::poll);
     spec.on_key = Some(shell::key);
@@ -153,7 +153,7 @@ pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, opti
     };
     let data_dir = if options.private_window {
         // Never fall back to the persistent data directory for a private window.
-        ephemeral_data_dir.clone()
+        None
     } else {
         Some(solene_core::default_data_dir())
     };

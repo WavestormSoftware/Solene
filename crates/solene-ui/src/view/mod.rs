@@ -25,8 +25,8 @@ use solene_core::{SidebarSide, TabsLayout};
 use crate::icons::TRIANGLE_ALERT;
 use crate::shell::Shell;
 use crate::state::State;
-use crate::theme::ThemeTokens;
-use crate::view::widgets::{radius_for, ui_font};
+use crate::theme::{Motion, ThemeTokens};
+use crate::view::widgets::ui_font;
 
 pub(crate) fn view(s: &State, cx: &mut Cx<Shell>) -> El {
     let t = s.tokens(cx.system_dark());
@@ -35,76 +35,102 @@ pub(crate) fn view(s: &State, cx: &mut Cx<Shell>) -> El {
     // Rune shows its focus ring only for keyboard focus, never after a mouse
     // press. Use the theme accent so the outline is visible in every look.
     cx.focus_ring(2.0, 2.0, t.accent);
-    let (win_w, _win_h) = cx.window_size();
-    let show_chrome = !s.config.layout.frameless || s.frameless_revealed;
+    match t.motion {
+        Motion::Full => {}
+        Motion::Reduced => cx.reduced_motion(true),
+        Motion::Off => {
+            cx.reduced_motion(true);
+            cx.time_scale(8.0);
+            cx.default_transition(rune::Transition::none());
+        }
+    }
 
-    let mut root = col()
+    let corner = if window_is_square(cx) {
+        0.0
+    } else {
+        t.radius_window
+    };
+    let root = col()
         .key("window")
         .role("window")
         .label("Solene")
         .w_full()
         .h_full()
-        .fill(t.window_bg)
-        .radius(radius_for(&t, t.radius_window))
-        .clip_rounded(radius_for(&t, t.radius_window))
+        .fill(t.shell())
         .on_pointer_move_local(crate::shell::on1(
             |s: &mut State, event: PointerEvent, tx: &mut Tx| {
                 s.on_pointer_move(event, tx);
             },
         ));
+    let root = crate::ui::rounded(&t, root, corner).clip_rounded(crate::ui::radius(&t, corner));
+    let root = if s.is_page_fullscreen() {
+        root.child(page::page_area(s, &t, cx))
+    } else {
+        chrome(s, &t, cx, root)
+    };
+    root.child(overlays(s, &t, cx))
+}
 
-    if show_chrome {
-        root = root.child(toolbar::toolbar(s, &t, cx, win_w));
+/// A window that touches the screen edges or its neighbours has no corners.
+fn window_is_square(cx: &Cx<Shell>) -> bool {
+    cx.is_maximized() || cx.is_full_screen() || cx.tiled_edges().is_some_and(|edges| edges.any())
+}
+
+fn chrome(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, mut root: El) -> El {
+    let (win_w, _) = cx.window_size();
+    if !s.config.layout.frameless || s.frameless_revealed {
+        root = root.child(toolbar::toolbar(s, t, cx, win_w));
         if let Some(error) = &s.config_error {
-            root = root.child(config_banner(&t, error));
+            root = root.child(config_banner(t, error));
         }
         if let Some(error) = &s.theme_error {
-            root = root.child(theme_banner(&t, error));
+            root = root.child(theme_banner(t, error));
         }
-        root = root.child(main_content(s, &t, cx));
+        root = root.child(main_content(s, t, cx));
         if s.suggestions_open {
-            root = root.child(toolbar::suggestions_panel(s, &t, cx, win_w));
+            root = root.child(toolbar::suggestions_panel(s, t, cx, win_w));
         }
         if s.menu.is_some() {
-            root = root.child(menus::menu_scrim(&t));
-            root = root.child(menus::menu_panel(s, &t));
+            root = root.child(menus::menu_scrim(t));
+            root = root.child(menus::menu_panel(s, t));
         }
     } else {
-        root = root.child(page::page_area(s, &t, cx));
-    }
-    if let Some(find_bar) = find::find_bar(s, &t, cx, win_w) {
-        root = root.child(find_bar);
-    }
-    if let Some(menu) = context_menu::overlay(s, &t, cx) {
-        root = root.child(menu);
-    }
-    if let Some(scrim) = extension_popup::popup_scrim(s, &t) {
-        root = root.child(scrim);
-    }
-    if let Some(panel) = extension_popup::popup_panel(s, &t) {
-        root = root.child(panel);
-    }
-    if let Some(notice) = extensions::notice(s, &t, win_w) {
-        root = root.child(notice);
-    }
-    if let Some(overlay) = palette::overlay(s, &t, cx) {
-        root = root.child(overlay);
-    }
-    if let Some(notice) = prompts::notices(s, &t, cx) {
-        root = root.child(notice);
-    }
-    if let Some(overlay) = basics::overlay(s, &t, cx) {
-        root = root.child(overlay);
-    }
-    // The shared prompt overlay is above page chrome so no page can cover it.
-    if let Some(overlay) = prompts::overlay(s, &t, cx) {
-        root = root.child(overlay);
-    }
-    // Extension install and permission prompts are the topmost layer.
-    if let Some(overlay) = extensions::modals(s, &t, cx) {
-        root = root.child(overlay);
+        root = root.child(page::page_area(s, t, cx));
     }
     root
+}
+
+/// Everything above the window, lowest layer first. Popovers that belong to a
+/// control mount here through `portal(ui::ROOT, ..)`.
+fn overlays(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
+    let (win_w, _) = cx.window_size();
+    let mut layer = el()
+        .key(crate::ui::ROOT)
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .overlay_target(crate::ui::ROOT);
+    let old = [
+        find::find_bar(s, t, cx, win_w),
+        context_menu::overlay(s, t, cx),
+        extension_popup::popup_scrim(s, t),
+        extension_popup::popup_panel(s, t),
+        extensions::notice(s, t, win_w),
+        palette::overlay(s, t, cx),
+        prompts::notices(s, t, cx),
+        basics::overlay(s, t, cx),
+        // Questions come after page chrome so no page can cover them.
+        prompts::overlay(s, t, cx),
+        extensions::modals(s, t, cx),
+    ];
+    for element in old.into_iter().flatten() {
+        layer = layer.child(element);
+    }
+    layer = layer.children(crate::parts::overlays(s, t, cx));
+    if !s.notices.is_empty() {
+        layer = layer.child(crate::ui::notices(s, t));
+    }
+    layer
 }
 
 fn main_content(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
@@ -191,7 +217,7 @@ fn theme_banner(t: &ThemeTokens, error: &str) -> El {
 mod tests {
     use super::*;
     use crate::shell::Shell;
-    use crate::state::{SCENES, State};
+    use crate::state::{State, scenes};
     use rune::{Env, Runtime};
     use solene_engine::{
         Engine, EngineCapabilities, EngineCommand, EngineError, EngineEvent, WakeCallback,
@@ -239,7 +265,7 @@ mod tests {
 
     #[test]
     fn every_scene_builds_a_rendered_tree() {
-        for (name, scene) in SCENES {
+        for (name, scene) in scenes() {
             let state = test_state();
             let mut state = Shell::from(state);
             scene(&mut state);
@@ -296,7 +322,7 @@ mod tests {
             ),
         ];
         for (name, keys) in expectations {
-            let (_, scene) = SCENES
+            let (_, scene) = scenes()
                 .iter()
                 .find(|(scene_name, _)| scene_name == name)
                 .unwrap_or_else(|| panic!("missing scene {name}"));

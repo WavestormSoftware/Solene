@@ -69,6 +69,9 @@ pub(crate) fn run_action(
     ev: Option<&KeyEvent>,
     tx: &mut Tx,
 ) -> bool {
+    if crate::parts::action(state, action, tx) {
+        return true;
+    }
     match action {
         "tab.new" => {
             state.new_tab();

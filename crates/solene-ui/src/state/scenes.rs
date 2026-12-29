@@ -4,7 +4,20 @@ use super::*;
 
 pub(crate) type SceneEntry = (&'static str, fn(&mut crate::shell::Shell));
 
-pub(crate) static SCENES: &[SceneEntry] = &[
+/// All scenes, those of the parts included.
+pub(crate) fn scenes() -> &'static [SceneEntry] {
+    static ALL: std::sync::OnceLock<Vec<SceneEntry>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| {
+        let own = SCENES.iter().copied();
+        let parts: Vec<_> = crate::parts::scenes().copied().collect();
+        // A part replaces an older scene of the same name.
+        own.filter(|(name, _)| parts.iter().all(|(other, _)| other != name))
+            .chain(parts.iter().copied())
+            .collect()
+    })
+}
+
+static SCENES: &[SceneEntry] = &[
     ("wavestorm", |s| scene_wavestorm(s)),
     ("horizontal-tabs", |s| scene_horizontal_tabs(s)),
     ("layout-wide", |s| scene_layout_wide(s)),

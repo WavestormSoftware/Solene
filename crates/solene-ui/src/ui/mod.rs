@@ -8,12 +8,14 @@ mod controls;
 mod field;
 mod list;
 mod menu;
+mod notice;
 mod surface;
 
 pub(crate) use controls::*;
 pub(crate) use field::*;
 pub(crate) use list::*;
 pub(crate) use menu::*;
+pub(crate) use notice::*;
 pub(crate) use surface::*;
 
 use rune::tok::Family;

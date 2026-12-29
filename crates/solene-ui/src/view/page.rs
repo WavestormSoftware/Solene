@@ -70,7 +70,7 @@ fn page_card(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
     if t.grid_lines {
         card = card.child(grid_layer(t, win_w, win_h));
     }
-    let content = page_content(s, t, scale);
+    let content = page_content(s, t, cx, scale);
     card = card.child(content);
     if s.page_kind() == PageKind::Loading {
         // Overlay the loading line so navigation start/finish does not shift the
@@ -111,7 +111,7 @@ fn grid_layer(t: &ThemeTokens, win_w: f32, win_h: f32) -> El {
     layer
 }
 
-fn page_content(s: &State, t: &ThemeTokens, scale: f32) -> El {
+fn page_content(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, scale: f32) -> El {
     let pad = page_padding(s.config.appearance.density, t.spacing);
     let mut surface_shown = false;
     let inner = if let Some(tab) = s.browser.active_tab() {
@@ -128,7 +128,10 @@ fn page_content(s: &State, t: &ThemeTokens, scale: f32) -> El {
                 .native_surface(surface, rune::SurfaceFit::Stretch)
                 .a11y_hidden()
         } else {
-            if tab.url.starts_with("solene://history") {
+            let path = tab.url.strip_prefix("solene://").unwrap_or_default();
+            if let Some(page) = crate::parts::page(s, t, cx, path) {
+                page
+            } else if tab.url.starts_with("solene://history") {
                 crate::view::history::history_page(s, t, tab)
             } else if tab.url.starts_with("solene://bookmarks") {
                 crate::view::history::bookmarks_page(s, t, tab)

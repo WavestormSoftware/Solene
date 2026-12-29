@@ -610,6 +610,8 @@ pub(crate) fn internal_page_title(url: &str) -> Option<&'static str> {
         "bookmarks" => Some("Bookmarks"),
         "downloads" => Some("Downloads"),
         "diagnostics" => Some("Diagnostics"),
+        "passwords" => Some("Passwords"),
+        "tasks" => Some("Task manager"),
         "settings" => Some("Settings"),
         "extensions" => Some("Extensions"),
         _ => None,

@@ -19,6 +19,22 @@ pub(crate) fn desired_color_scheme(config: &Config) -> ColorScheme {
 }
 
 impl State {
+    /// Follow the transparency setting. The view keeps its solid colours until
+    /// the window really is see-through.
+    pub(super) fn sync_transparency(&mut self, tx: &mut Tx) {
+        let wanted = self.theme_tokens(true).shell_alpha < 1.0;
+        if wanted != self.asked_see_through {
+            self.asked_see_through = wanted;
+            tx.set_window_transparent(wanted);
+            tx.set_window_backdrop(if wanted {
+                rune::WindowBackdrop::Blur
+            } else {
+                rune::WindowBackdrop::None
+            });
+        }
+        self.see_through = wanted;
+    }
+
     /// The theme with the window settings applied.
     pub(crate) fn tokens(&self, system_dark: bool) -> ThemeTokens {
         let mut tokens = self.theme_tokens(system_dark);
