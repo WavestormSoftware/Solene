@@ -56,7 +56,7 @@ impl PageDialog {
     pub(crate) fn initial_focus_key(&self) -> &'static str {
         match self.kind {
             DialogKind::Prompt => "dialog-input",
-            DialogKind::Alert | DialogKind::Confirm => "dialog-ok",
+            _ => "dialog-ok",
         }
     }
 }
@@ -1582,11 +1582,11 @@ impl State {
         };
         let accept = match dialog.kind {
             DialogKind::Alert => true,
-            DialogKind::Confirm | DialogKind::Prompt => accept,
+            _ => accept,
         };
         let text = match dialog.kind {
             DialogKind::Prompt if accept => Some(dialog.input.text.clone()),
-            DialogKind::Alert | DialogKind::Confirm | DialogKind::Prompt => None,
+            _ => None,
         };
         let request_id = self.next_request();
         self.send_untracked(EngineCommand::AnswerDialog {

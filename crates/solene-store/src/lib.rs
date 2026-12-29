@@ -24,7 +24,7 @@ mod stats;
 mod store;
 mod time;
 
-pub use bookmarks::{Bookmark, BookmarkNode, Bookmarks, ImportedBookmark, ROOT};
+pub use bookmarks::{Bookmark, BookmarkNode, Bookmarks, ImportedBookmark, ROOT as ROOT_FOLDER};
 pub use clear::{ClearCategory, ClearRange};
 pub use closed::{Closed, ClosedEntry, ClosedItem};
 pub use downloads::{Download, DownloadState, Downloads};

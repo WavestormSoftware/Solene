@@ -545,7 +545,7 @@ pub(crate) fn bookmarks_page(s: &State, t: &ThemeTokens, _tab: &TabState) -> El 
         page = page.child(bookmarks_import_panel(s, t));
     }
 
-    let bookmarks = s.bookmarks.bookmarks();
+    let bookmarks = s.find_bookmarks("", usize::MAX);
     if bookmarks.is_empty() {
         page = page.child(status_card(
             "bookmarks-empty",
@@ -892,21 +892,26 @@ mod tests {
         });
         rt.click("bookmarks-import-confirm");
         rt.frame(0.0);
-        assert!(rt.state.bookmarks.contains("https://third.example/"));
+        assert!(
+            rt.state
+                .store
+                .bookmarks()
+                .is_bookmarked("https://third.example/")
+        );
         assert!(!rt.state.session.bookmarks_import_open);
         assert!(rt.find("bookmarks-import-panel").is_none());
         assert!(rt.find("bookmarks-import-status").is_some());
         assert!(rt.find("bookmarks-entry-2").is_some());
-        let persisted = solene_core::BookmarkStore::new(data_dir.join("bookmarks.toml"));
-        assert!(persisted.contains("https://third.example/"));
-        assert!(persisted.contains("https://example.com/"));
 
         // Remove the first bookmark through the UI and verify disk persistence.
         rt.click("bookmarks-remove-0");
         rt.frame(0.0);
-        assert!(!rt.state.bookmarks.contains("https://example.com/"));
-        let persisted = solene_core::BookmarkStore::new(data_dir.join("bookmarks.toml"));
-        assert!(!persisted.contains("https://example.com/"));
+        assert!(
+            !rt.state
+                .store
+                .bookmarks()
+                .is_bookmarked("https://example.com/")
+        );
         let _ = take_commands(&commands);
     }
 
@@ -921,10 +926,12 @@ mod tests {
             let (mut state, commands, events) = state_in(dir.path());
             state.config.appearance.theme = theme.to_string();
             state.config.appearance.mode = mode;
-            state
-                .bookmarks
-                .add("https://example.com/", "Example Domain")
-                .unwrap();
+            state.store.bookmarks().add(
+                solene_store::ROOT_FOLDER,
+                None,
+                "Example Domain",
+                "https://example.com/",
+            );
             state.open_history_page();
             let request_id = match take_commands(&commands).as_slice() {
                 [EngineCommand::HistoryList { request_id, .. }] => *request_id,

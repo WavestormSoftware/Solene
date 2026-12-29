@@ -396,7 +396,7 @@ impl State {
         };
 
         if query.is_empty() {
-            for bookmark in self.bookmarks.search("", LIMIT) {
+            for bookmark in self.find_bookmarks("", LIMIT) {
                 push(&mut out, &mut seen, bookmark_suggestion(bookmark));
             }
             for item in base {
@@ -420,7 +420,7 @@ impl State {
 
         // Bookmarks rank after an explicit "Go to" URL and before generic
         // recents or engine suggestions.
-        for bookmark in self.bookmarks.search(query, 4) {
+        for bookmark in self.find_bookmarks(query, 4) {
             push(&mut out, &mut seen, bookmark_suggestion(bookmark));
         }
 

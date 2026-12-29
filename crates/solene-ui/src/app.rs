@@ -3,6 +3,7 @@
 use rune::{App, AppSpec, ColorScheme, SharedWindowSpec, Titlebar};
 use solene_core::ConfigStore;
 use solene_engine::Engine;
+use solene_store::Store;
 
 use crate::shell::{self, Shell};
 use crate::state::{
@@ -156,8 +157,9 @@ pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, opti
     } else {
         Some(solene_core::default_data_dir())
     };
+    let store = data_dir.map_or_else(Store::in_memory, |dir| Store::open(&dir));
     let hub = shell::Hub::new(engine);
-    let mut state = State::new_for_app(hub.port(0), config_store, data_dir);
+    let mut state = State::new_for_app(hub.port(0), config_store, store);
     state.hub = Some(hub);
     if let Some(theme) = options
         .theme

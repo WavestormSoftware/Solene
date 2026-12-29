@@ -1,6 +1,7 @@
 //! Tab, navigation, sidebar and menu actions.
 
 use super::*;
+use solene_core::Step;
 
 pub(crate) fn clamp_sidebar_width(width: f32) -> f32 {
     if width.is_finite() {
@@ -48,19 +49,8 @@ impl State {
             self.suggestions_open = false;
             self.hovered_tab = None;
             self.sync_address_after_tab_switch();
-            if let Some(url) = self.session.lazy_tabs.remove(&id) {
-                let title = self
-                    .browser
-                    .tab(id)
-                    .map(|tab| tab.title.clone())
-                    .unwrap_or_default();
-                self.navigate_tab(id, url);
-                if let Some(tab) = self.browser.tab_mut(id)
-                    && !title.trim().is_empty()
-                    && title != "New Tab"
-                {
-                    tab.title = title;
-                }
+            if self.browser.tab(id).is_some_and(|tab| tab.is_asleep()) {
+                self.wake_tab(id);
             }
             let internal_refresh = self.browser.active_tab().and_then(|tab| {
                 let url = tab.url.clone();
@@ -95,21 +85,7 @@ impl State {
         self.user_action_at.remove(&id);
         self.prune_tab_prompts(id);
         self.pending_creates.remove(&id);
-        self.session.lazy_tabs.remove(&id);
-        if !self.private_window
-            && let Some(tab) = self.browser.tab(id)
-            && !tab.private
-            && !tab.url.trim().is_empty()
-        {
-            self.session.closed_tabs.push_back(ClosedTab {
-                url: tab.url.clone(),
-                title: tab.title.clone(),
-                pinned: tab.pinned,
-            });
-            while self.session.closed_tabs.len() > MAX_CLOSED_TABS {
-                self.session.closed_tabs.pop_front();
-            }
-        }
+        self.remember_closed_tab(id);
         if self.browser.active_tab_id() == Some(id) {
             self.release_page_input();
         }
@@ -122,8 +98,6 @@ impl State {
             self.send_extension_window_report_before_close_tab(id);
             // Drop any presented frame/surface before asking the engine to close
             // the view so GPU backing-store release runs cleanly first.
-            self.surfaces.remove(&view_id);
-            self.gpu.fallback_views.remove(&view_id);
             let request_id = self.next_request();
             self.send_tracked(
                 request_id,
@@ -134,12 +108,7 @@ impl State {
                     view_id,
                 },
             );
-            self.view_visible.remove(&view_id);
-            self.view_focus.remove(&view_id);
-            self.view_viewports.remove(&view_id);
-            self.view_cursors.remove(&view_id);
-            self.view_ime.remove(&view_id);
-            self.held_page_keys.retain(|key| key.view_id != view_id);
+            self.forget_view(view_id);
         }
         let _new_active = self.browser.close_tab(id);
         if self.hovered_tab == Some(id) {
@@ -202,9 +171,10 @@ impl State {
         if tab.is_new_tab() {
             return;
         }
-        let url = tab.url.clone();
-        let title = tab.title.clone();
-        let _ = self.bookmarks.toggle(url, title);
+        let bookmarks = self.store.bookmarks();
+        if bookmarks.remove_url(&tab.url) == 0 {
+            bookmarks.add(solene_store::ROOT_FOLDER, None, &tab.title, &tab.url);
+        }
     }
 
     pub(crate) fn sidebar_drag_start(&mut self) {
@@ -243,75 +213,31 @@ impl State {
             return;
         };
         let url = normalize_address_input(input, &self.config);
+        self.session.typed = Some((tab_id, url.clone()));
         self.navigate_tab(tab_id, url);
     }
 
     pub(crate) fn navigate_tab(&mut self, tab_id: TabId, url: String) {
+        if is_new_tab_url(&url) || internal_page_title(&url).is_some() {
+            self.open_internal(tab_id, &url);
+            return;
+        }
         if !self.browser.begin_navigation(tab_id, url.clone()) {
             return;
         }
-        self.session.lazy_tabs.remove(&tab_id);
-        if url.eq_ignore_ascii_case(TabState::NEW_TAB_URL) {
-            self.refresh_address_if_idle();
-            return;
-        }
-        if let Some(title) = internal_page_title(&url) {
-            let old_view = self.browser.tab(tab_id).and_then(|tab| tab.view);
-            if let Some(view_id) = old_view {
-                if self.browser.active_tab_id() == Some(tab_id) {
-                    self.release_page_input();
-                }
-                self.user_action_at.remove(&tab_id);
-                self.pending_creates.remove(&tab_id);
-                self.prune_tab_prompts(tab_id);
-                self.prune_view_dialogs(view_id);
-                if self.page_pointer_view == Some(view_id) {
-                    self.page_buttons = MouseButtons::default();
-                    self.page_pointer_view = None;
-                }
-                self.send_extension_window_report_before_close_view(view_id);
-                self.surfaces.remove(&view_id);
-                self.gpu.fallback_views.remove(&view_id);
-                let request_id = self.next_request();
-                self.send_tracked(
-                    request_id,
-                    tab_id,
-                    PendingKind::CloseView,
-                    EngineCommand::CloseView {
-                        request_id,
-                        view_id,
-                    },
-                );
-                self.view_visible.remove(&view_id);
-                self.view_focus.remove(&view_id);
-                self.view_viewports.remove(&view_id);
-                self.view_cursors.remove(&view_id);
-                self.view_ime.remove(&view_id);
-                self.held_page_keys.retain(|key| key.view_id != view_id);
-                self.browser.set_view(tab_id, None);
-            }
-            if let Some(tab) = self.browser.tab_mut(tab_id) {
-                tab.title = title.to_string();
-                tab.navigation.load = LoadState::Loaded;
-            }
-            self.sync_view_state();
-            self.maybe_send_extension_window_report();
-            self.refresh_address_if_idle();
-            if self.browser.active_tab_id() == Some(tab_id) {
-                self.prepare_internal_page(&url);
-            }
-            return;
+        if let Some(tab) = self.browser.tab_mut(tab_id) {
+            // Going somewhere else: the kept state is of the page before.
+            tab.snapshot = None;
         }
         let title = fallback_title(&url);
         if !title.is_empty() && title != "New Tab" {
             self.browser.set_title(tab_id, title);
         }
-        let (view, private) = match self.browser.tab(tab_id) {
-            Some(tab) => (tab.view, tab.private),
-            None => return,
+        let Some(view) = self.browser.tab(tab_id).map(|tab| tab.view) else {
+            return;
         };
-        let request_id = self.next_request();
         if let Some(view_id) = view {
+            let request_id = self.next_request();
             self.send_tracked(
                 request_id,
                 tab_id,
@@ -322,112 +248,319 @@ impl State {
                     url,
                 },
             );
+            self.sync_view_state();
         } else {
-            let options = CreateViewOptions {
-                url,
-                viewport: self.viewport,
-                private,
-                opener: None,
-            };
-            self.pending_creates.insert(
-                tab_id,
-                PendingCreate {
-                    request_id,
-                    viewport: self.viewport,
-                },
-            );
-            self.send_tracked(
-                request_id,
-                tab_id,
-                PendingKind::CreateView,
-                EngineCommand::CreateView {
-                    request_id,
-                    options,
-                },
-            );
+            if let Some(tab) = self.browser.tab_mut(tab_id) {
+                tab.trail.forget_engine_entries();
+                tab.sync_history_flags();
+            }
+            self.create_view(tab_id, url, 0);
         }
         self.refresh_address_if_idle();
     }
 
-    pub(crate) fn go_back(&mut self) {
-        let Some(tab) = self.browser.active_tab() else {
+    /// Show one of Solene's pages. The web view stays alive behind it.
+    fn open_internal(&mut self, tab_id: TabId, url: &str) {
+        let title = internal_page_title(url).unwrap_or("New Tab");
+        let url = if title == "New Tab" {
+            TabState::NEW_TAB_URL
+        } else {
+            url
+        };
+        let Some(tab) = self.browser.tab_mut(tab_id) else {
             return;
         };
-        if !tab.navigation.can_go_back {
-            return;
+        tab.trail.open_internal(url, title);
+        self.show_internal(tab_id, url.to_string(), title.to_string());
+    }
+
+    fn show_internal(&mut self, tab_id: TabId, url: String, title: String) {
+        let active = self.browser.active_tab_id() == Some(tab_id);
+        if active {
+            self.release_page_input();
         }
-        let Some(view_id) = tab.view else { return };
-        let tab_id = tab.id;
+        let Some(tab) = self.browser.tab_mut(tab_id) else {
+            return;
+        };
+        tab.navigation.load = if is_new_tab_url(&url) {
+            LoadState::NewTab
+        } else {
+            LoadState::Loaded
+        };
+        tab.url.clone_from(&url);
+        tab.title = title;
+        tab.sync_history_flags();
+        self.sync_view_state();
+        self.maybe_send_extension_window_report();
+        self.refresh_address_if_idle();
+        if active {
+            self.prepare_internal_page(&url);
+        }
+    }
+
+    /// Make the web view of a tab, from its kept state when there is one.
+    fn create_view(&mut self, tab_id: TabId, url: String, traverse: i32) {
+        let Some(tab) = self.browser.tab(tab_id) else {
+            return;
+        };
+        let options = CreateViewOptions {
+            url,
+            viewport: self.viewport,
+            private: tab.private,
+            opener: None,
+            state: tab.snapshot.as_ref().map(|state| state.to_vec()),
+        };
         let request_id = self.next_request();
+        self.pending_creates.insert(
+            tab_id,
+            PendingCreate {
+                request_id,
+                viewport: self.viewport,
+                traverse,
+            },
+        );
         self.send_tracked(
             request_id,
             tab_id,
-            PendingKind::Back,
-            EngineCommand::GoBack {
+            PendingKind::CreateView,
+            EngineCommand::CreateView {
                 request_id,
-                view_id,
+                options,
             },
         );
+    }
+
+    /// Load a tab that shows a page without having it in memory.
+    pub(crate) fn wake_tab(&mut self, tab_id: TabId) {
+        self.load_from_trail(tab_id, 0);
+    }
+
+    fn load_from_trail(&mut self, tab_id: TabId, traverse: i32) {
+        let Some(tab) = self.browser.tab_mut(tab_id) else {
+            return;
+        };
+        let Some(url) = tab.trail.page().map(|(url, _)| url.to_string()) else {
+            return;
+        };
+        let traverse = if tab.snapshot.is_some() {
+            traverse
+        } else {
+            tab.trail.forget_engine_entries();
+            0
+        };
+        tab.navigation.load = LoadState::Loading { progress: None };
+        tab.sync_history_flags();
+        self.create_view(tab_id, url, traverse);
+    }
+
+    pub(crate) fn go_back(&mut self) {
+        self.step(-1);
     }
 
     pub(crate) fn go_forward(&mut self) {
-        let Some(tab) = self.browser.active_tab() else {
+        self.step(1);
+    }
+
+    fn step(&mut self, direction: i32) {
+        let Some(tab) = self.browser.active_tab_mut() else {
             return;
         };
-        if !tab.navigation.can_go_forward {
-            return;
-        }
-        let Some(view_id) = tab.view else { return };
         let tab_id = tab.id;
-        let request_id = self.next_request();
-        self.send_tracked(
-            request_id,
-            tab_id,
-            PendingKind::Forward,
-            EngineCommand::GoForward {
-                request_id,
-                view_id,
-            },
-        );
+        let was_web = tab.trail.shows_web();
+        let step = if direction < 0 {
+            tab.trail.back()
+        } else {
+            tab.trail.forward()
+        };
+        match step {
+            Some(Step::Internal { url, title }) => self.show_internal(tab_id, url, title),
+            Some(Step::Web { delta, url, title }) => {
+                let view = tab.view;
+                if !was_web || delta == 0 {
+                    tab.url = url;
+                    if !title.is_empty() {
+                        tab.title = title;
+                    }
+                    tab.navigation.load = LoadState::Loaded;
+                }
+                tab.sync_history_flags();
+                match view {
+                    None => self.load_from_trail(tab_id, delta),
+                    Some(view_id) => {
+                        if let Some(load) = self.page(view_id).and_then(|page| page.load.clone())
+                            && let Some(tab) = self.browser.tab_mut(tab_id)
+                        {
+                            tab.navigation.load = load;
+                        }
+                        if delta != 0 {
+                            let request_id = self.next_request();
+                            self.send_tracked(
+                                request_id,
+                                tab_id,
+                                PendingKind::Traverse,
+                                EngineCommand::Traverse {
+                                    request_id,
+                                    view_id,
+                                    delta,
+                                },
+                            );
+                        }
+                    }
+                }
+                self.sync_view_state();
+                self.maybe_send_extension_window_report();
+                self.refresh_address_if_idle();
+            }
+            None => {}
+        }
     }
 
     pub(crate) fn reload_or_stop(&mut self) {
+        self.reload(false);
+    }
+
+    /// Reload, or stop when the page is still loading. `fresh` skips the cache.
+    pub(crate) fn reload(&mut self, fresh: bool) {
         let Some(tab) = self.browser.active_tab() else {
             return;
         };
         let tab_id = tab.id;
         let loading = tab.navigation.load.is_loading();
-        let view = tab.view;
         let url = tab.url.clone();
-        if let Some(view_id) = view {
-            let request_id = self.next_request();
-            if loading {
-                self.send_tracked(
-                    request_id,
-                    tab_id,
-                    PendingKind::Stop,
-                    EngineCommand::Stop {
-                        request_id,
-                        view_id,
-                    },
-                );
-            } else {
-                if let Some(tab) = self.browser.tab_mut(tab_id) {
-                    tab.navigation.load = LoadState::Loading { progress: None };
-                }
-                self.send_tracked(
-                    request_id,
-                    tab_id,
-                    PendingKind::Reload,
-                    EngineCommand::Reload {
-                        request_id,
-                        view_id,
-                    },
-                );
+        if !tab.trail.shows_web() {
+            if !is_new_tab_url(&url) {
+                self.prepare_internal_page(&url);
             }
-        } else if !is_new_tab_url(&url) {
-            self.navigate_tab(tab_id, url);
+            return;
         }
+        let Some(view_id) = tab.view else {
+            if !loading {
+                self.wake_tab(tab_id);
+            }
+            return;
+        };
+        let request_id = self.next_request();
+        if loading && !fresh {
+            self.send_tracked(
+                request_id,
+                tab_id,
+                PendingKind::Stop,
+                EngineCommand::Stop {
+                    request_id,
+                    view_id,
+                },
+            );
+            return;
+        }
+        if let Some(tab) = self.browser.tab_mut(tab_id) {
+            tab.navigation.load = LoadState::Loading { progress: None };
+        }
+        let command = if fresh {
+            EngineCommand::HardReload {
+                request_id,
+                view_id,
+            }
+        } else {
+            EngineCommand::Reload {
+                request_id,
+                view_id,
+            }
+        };
+        self.send_tracked(request_id, tab_id, PendingKind::Reload, command);
+    }
+
+    /// The page in a view went somewhere or changed its state. While one of
+    /// Solene's pages is in front only the trail hears of it.
+    pub(super) fn on_page_moved(
+        &mut self,
+        tab_id: TabId,
+        view_id: ViewId,
+        url: Option<String>,
+        load: Option<LoadState>,
+    ) -> bool {
+        let page = self.page_mut(view_id);
+        if let Some(load) = &load {
+            page.load = Some(load.clone());
+        }
+        let Some(tab) = self.browser.tab_mut(tab_id) else {
+            return false;
+        };
+        if let Some(url) = &url {
+            tab.trail.set_page(url, "");
+        }
+        if !tab.trail.shows_web() {
+            return false;
+        }
+        let before = (tab.url.clone(), tab.title.clone(), tab.navigation.clone());
+        if let Some(url) = url {
+            tab.url = if is_new_tab_url(&url) {
+                TabState::NEW_TAB_URL.to_string()
+            } else {
+                url
+            };
+        }
+        if let Some(load) = load {
+            if load == LoadState::NewTab {
+                tab.title = "New Tab".to_string();
+            }
+            tab.navigation.load = load;
+        }
+        if (tab.title.is_empty() || tab.title == "New Tab") && !tab.is_new_tab() {
+            tab.title = fallback_title(&tab.url);
+        }
+        let changed = before != (tab.url.clone(), tab.title.clone(), tab.navigation.clone());
+        if changed {
+            self.refresh_address_if_idle();
+        }
+        changed
+    }
+
+    pub(super) fn on_page_title(&mut self, view_id: ViewId, title: String) -> bool {
+        let Some(tab) = self
+            .tab_for_view(view_id)
+            .and_then(|id| self.browser.tab_mut(id))
+        else {
+            return false;
+        };
+        tab.trail.set_page("", &title);
+        if !tab.private
+            && let Some((url, _)) = tab.trail.page()
+        {
+            self.store.history().set_title(url, &title);
+        }
+        if !tab.trail.shows_web() || tab.title == title {
+            return false;
+        }
+        let id = tab.id;
+        self.browser.set_title(id, title)
+    }
+
+    pub(super) fn on_view_created(&mut self, tab_id: TabId, view_id: ViewId) {
+        if self.browser.tab(tab_id).is_some_and(|tab| tab.muted) {
+            self.set_tab_muted(tab_id, true);
+        }
+        let _ = view_id;
+    }
+
+    pub(super) fn record_visit(&mut self, tab_id: TabId, url: &str) {
+        let Some(tab) = self.browser.tab(tab_id).filter(|tab| !tab.private) else {
+            return;
+        };
+        if !is_http_or_https(url) || matches!(tab.navigation.load, LoadState::Failed { .. }) {
+            return;
+        }
+        let transition = if self
+            .session
+            .typed
+            .take_if(|typed| typed.0 == tab_id)
+            .is_some()
+        {
+            solene_store::Transition::Typed
+        } else {
+            solene_store::Transition::Link
+        };
+        let title = tab.trail.page().map_or("", |(_, title)| title);
+        self.store.history().record_visit(url, title, transition);
     }
 
     pub(crate) fn retry_active_tab(&mut self) {

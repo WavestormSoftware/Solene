@@ -10,8 +10,8 @@ use rune::{
     PointerEvent, TextEdit, Tx, Waker, WheelEvent,
 };
 use solene_core::{
-    AddressShows, AppearanceMode, BookmarkStore, BrowserState, Config, ConfigError, ConfigStore,
-    LoadState, ReloadResult, RequestId, SessionStore, SidebarSide, TabId, TabState, ViewId,
+    AddressShows, AppearanceMode, BrowserState, Config, ConfigError, ConfigStore, LoadState,
+    ReloadResult, RequestId, SidebarSide, TabId, TabState, ViewId,
 };
 use solene_engine::{
     BufferRecycler, CpuFrame, CreateViewOptions, Engine, EngineCommand, EngineError, EngineEvent,
@@ -20,6 +20,8 @@ use solene_engine::{
 };
 
 use crate::input_map;
+use solene_store::Store;
+
 use crate::theme::ThemeTokens;
 
 pub(crate) const DEFAULT_WINDOW_WIDTH: f32 = 1280.0;
@@ -35,6 +37,7 @@ const DRAIN_BATCH_LIMIT: usize = 512;
 const DRAIN_EVENT_BUDGET: usize = 1024;
 mod actions;
 mod address;
+mod ask;
 mod config;
 mod dialogs;
 mod downloads;
@@ -42,6 +45,7 @@ mod extensions;
 mod find_zoom;
 mod frames;
 mod input;
+mod page;
 mod palette;
 mod scenes;
 mod session;
@@ -54,6 +58,7 @@ mod tests;
 
 pub(crate) use actions::*;
 pub(crate) use address::*;
+pub(crate) use ask::*;
 pub(crate) use config::*;
 pub(crate) use dialogs::*;
 pub(crate) use downloads::*;
@@ -61,6 +66,7 @@ pub(crate) use extensions::*;
 pub(crate) use find_zoom::*;
 pub(crate) use frames::*;
 pub(crate) use input::*;
+pub(crate) use page::*;
 pub(crate) use palette::*;
 pub(crate) use scenes::*;
 pub(crate) use session::*;
@@ -127,8 +133,7 @@ enum PendingKind {
     Navigate,
     Reload,
     Stop,
-    Back,
-    Forward,
+    Traverse,
     CloseView,
     Other,
 }
@@ -143,6 +148,8 @@ struct PendingRequest {
 struct PendingCreate {
     request_id: RequestId,
     viewport: ViewportSize,
+    /// Entries to go back or forward once a restored view is there.
+    traverse: i32,
 }
 
 pub(crate) struct State {
@@ -161,6 +168,15 @@ pub(crate) struct State {
     /// The desktop can show what is behind the window.
     pub(crate) see_through: bool,
     next_request_id: u64,
+    answers: Answers,
+    pub(crate) notices: Vec<Notice>,
+    notices_moved: bool,
+    pub(crate) store: Store,
+    pages: HashMap<ViewId, PageInfo>,
+    /// Icons of sites without an open page. Filled while drawing.
+    icons: std::cell::RefCell<HashMap<String, Option<rune::Pixels>>>,
+    /// The page asked to fill the screen, or to stop doing so.
+    window_fullscreen_wanted: Option<bool>,
     pending: HashMap<RequestId, PendingRequest>,
     pending_creates: HashMap<TabId, PendingCreate>,
 
@@ -168,7 +184,6 @@ pub(crate) struct State {
     pub address_focused: bool,
     pub suggestions_open: bool,
     pub selected_suggestion: usize,
-    pub bookmarks: BookmarkStore,
     pub menu: Option<MenuKind>,
     pub hovered_tab: Option<TabId>,
     pub sidebar_width_override: Option<f32>,
@@ -285,21 +300,22 @@ impl State {
         config_store: ConfigStore,
         data_dir: Option<std::path::PathBuf>,
     ) -> Self {
-        Self::new_with_data_dir_options(engine, config_store, data_dir, false)
+        let store = data_dir.map_or_else(Store::in_memory, |dir| Store::open(&dir));
+        Self::with_store(engine, config_store, store, false)
     }
 
     pub(crate) fn new_for_app(
         engine: Box<dyn Engine>,
         config_store: ConfigStore,
-        data_dir: Option<std::path::PathBuf>,
+        store: Store,
     ) -> Self {
-        Self::new_with_data_dir_options(engine, config_store, data_dir, true)
+        Self::with_store(engine, config_store, store, true)
     }
 
-    fn new_with_data_dir_options(
+    fn with_store(
         engine: Box<dyn Engine>,
         config_store: ConfigStore,
-        data_dir: Option<std::path::PathBuf>,
+        store: Store,
         defer_session_restore: bool,
     ) -> Self {
         let config = config_store.config().clone();
@@ -328,16 +344,19 @@ impl State {
             popover: None,
             see_through: false,
             next_request_id: 1,
+            answers: Answers::default(),
+            notices: Vec::new(),
+            notices_moved: false,
+            store,
+            pages: HashMap::new(),
+            icons: Default::default(),
+            window_fullscreen_wanted: None,
             pending: HashMap::new(),
             pending_creates: HashMap::new(),
             address_edit: TextEdit::default(),
             address_focused: false,
             suggestions_open: false,
             selected_suggestion: 0,
-            bookmarks: data_dir
-                .as_ref()
-                .map(|dir| BookmarkStore::new(dir.join("bookmarks.toml")))
-                .unwrap_or_else(BookmarkStore::in_memory),
             menu: None,
             hovered_tab: None,
             sidebar_width_override: None,
@@ -375,12 +394,7 @@ impl State {
             popup_allowlist: HashSet::new(),
             user_action_at: HashMap::new(),
             private_window: false,
-            session: SessionUi::new(
-                data_dir
-                    .as_ref()
-                    .map(|dir| SessionStore::new(dir.join("session.toml")))
-                    .unwrap_or_else(SessionStore::in_memory),
-            ),
+            session: SessionUi::default(),
             downloads: DownloadsState::default(),
             find_zoom: FindZoomState::default(),
             palette: PaletteUi::default(),
@@ -422,7 +436,7 @@ impl State {
     }
 
     fn active_view(&self) -> Option<ViewId> {
-        self.browser.active_tab().and_then(|tab| tab.view)
+        self.browser.active_tab().and_then(TabState::shown_view)
     }
 
     fn view_is_visible(&self, view_id: ViewId) -> bool {
@@ -542,7 +556,7 @@ impl State {
         self.browser
             .active_tab()
             .filter(|tab| !tab.is_new_tab())
-            .is_some_and(|tab| self.bookmarks.contains(&tab.url))
+            .is_some_and(|tab| self.store.bookmarks().is_bookmarked(&tab.url))
     }
 
     pub(crate) fn can_bookmark(&self) -> bool {
@@ -601,6 +615,10 @@ impl State {
         id
     }
 
+    fn peek_request(&self) -> u64 {
+        u64::from(self.window_id) << crate::shell::WINDOW_SHIFT | self.next_request_id
+    }
+
     fn send_tracked(
         &mut self,
         request_id: RequestId,
@@ -643,6 +661,10 @@ impl State {
     }
 
     pub(crate) fn handle_engine_event(&mut self, event: EngineEvent) -> bool {
+        let event = match self.take_answer(event) {
+            Ok(()) => return true,
+            Err(event) => event,
+        };
         match event {
             EngineEvent::Reply { request_id, reply } => self.handle_reply(request_id, reply),
             EngineEvent::LoadStarted { view_id, url } => {
@@ -661,27 +683,20 @@ impl State {
                 let Some(tab_id) = self.tab_for_view(view_id) else {
                     return prompts_changed;
                 };
-                let is_new_tab = is_new_tab_url(&url);
                 self.user_action_at.remove(&tab_id);
-                let Some(tab) = self.browser.tab_mut(tab_id) else {
-                    return false;
-                };
-                tab.url = if is_new_tab {
-                    TabState::NEW_TAB_URL.to_string()
+                let page = self.page_mut(view_id);
+                page.icon = None;
+                page.theme_color = None;
+                page.hovered_link = None;
+                page.picker = None;
+                page.login_field = None;
+                let load = if is_new_tab_url(&url) {
+                    LoadState::NewTab
                 } else {
-                    url
+                    LoadState::Loading { progress: None }
                 };
-                if is_new_tab {
-                    tab.title = "New Tab".to_string();
-                    tab.navigation.load = LoadState::NewTab;
-                } else {
-                    if tab.title.is_empty() || tab.title == "New Tab" {
-                        tab.title = fallback_title(&tab.url);
-                    }
-                    tab.navigation.load = LoadState::Loading { progress: None };
-                }
-                self.refresh_address_if_idle();
-                prompts_changed || true
+                self.on_page_moved(tab_id, view_id, Some(url), Some(load));
+                true
             }
             EngineEvent::UrlChanged { view_id, url } => {
                 if is_solene_scheme(&url) {
@@ -690,55 +705,42 @@ impl State {
                 let Some(tab_id) = self.tab_for_view(view_id) else {
                     return false;
                 };
-                let changed = self.browser.tab(tab_id).is_none_or(|tab| tab.url != url);
-                if changed {
-                    self.browser.set_url(tab_id, url);
-                    self.refresh_address_if_idle();
-                }
-                changed
+                self.on_page_moved(tab_id, view_id, Some(url), None)
             }
-            EngineEvent::TitleChanged { view_id, title } => {
-                let Some(tab_id) = self.tab_for_view(view_id) else {
-                    return false;
-                };
-                if self
-                    .browser
-                    .tab(tab_id)
-                    .is_some_and(|tab| tab.title == title)
-                {
-                    return false;
-                }
-                self.browser.set_title(tab_id, title)
-            }
+            EngineEvent::TitleChanged { view_id, title } => self.on_page_title(view_id, title),
             EngineEvent::LoadProgress { view_id, progress } => {
                 let Some(tab_id) = self.tab_for_view(view_id) else {
                     return false;
                 };
-                let before = self
+                let loading = self
                     .browser
                     .tab(tab_id)
-                    .map(|tab| tab.navigation.load.clone());
-                let after = self.browser.set_progress(tab_id, progress);
-                if after {
-                    let now = self
-                        .browser
-                        .tab(tab_id)
-                        .map(|tab| tab.navigation.load.clone());
-                    return now != before;
+                    .is_some_and(|tab| tab.trail.shows_web());
+                if !loading {
+                    return false;
                 }
-                false
+                let load = |s: &Self| s.browser.tab(tab_id).map(|tab| tab.navigation.load.clone());
+                let before = load(self);
+                self.browser.set_progress(tab_id, progress) && load(self) != before
             }
             EngineEvent::HistoryChanged {
                 view_id,
-                can_go_back,
-                can_go_forward,
+                position,
+                length,
                 ..
             } => {
-                let Some(tab_id) = self.tab_for_view(view_id) else {
+                let Some(tab) = self
+                    .tab_for_view(view_id)
+                    .and_then(|tab| self.browser.tab_mut(tab))
+                else {
                     return false;
                 };
-                self.browser
-                    .set_history_flags(tab_id, can_go_back, can_go_forward)
+                tab.trail.moved(position, length);
+                let before = tab.navigation.clone();
+                tab.sync_history_flags();
+                let changed = before != tab.navigation;
+                self.session.snapshots_due.insert(view_id);
+                changed
             }
             EngineEvent::LoadFinished { view_id, url } => {
                 if is_solene_scheme(&url) {
@@ -747,24 +749,9 @@ impl State {
                 let Some(tab_id) = self.tab_for_view(view_id) else {
                     return false;
                 };
-                let host = host_of_url(&url);
-                let title_was_placeholder = self
-                    .browser
-                    .tab(tab_id)
-                    .is_some_and(|tab| tab.title.is_empty() || tab.title == "New Tab");
-                let Some(tab) = self.browser.tab_mut(tab_id) else {
-                    return false;
-                };
-                let changed = tab.url != url
-                    || tab.navigation.load != LoadState::Loaded
-                    || (title_was_placeholder && !host.is_empty());
-                tab.url = url;
-                tab.navigation.load = LoadState::Loaded;
-                if title_was_placeholder && !host.is_empty() {
-                    tab.title = host;
-                }
-                self.refresh_address_if_idle();
-                changed
+                self.session.snapshots_due.insert(view_id);
+                self.record_visit(tab_id, &url);
+                self.on_page_moved(tab_id, view_id, Some(url), Some(LoadState::Loaded))
             }
             EngineEvent::LoadFailed {
                 view_id,
@@ -782,6 +769,7 @@ impl State {
                 {
                     self.find_zoom.context_menu = None;
                 }
+                self.pages.remove(&view_id);
                 self.surfaces.remove(&view_id);
                 self.gpu.fallback_views.remove(&view_id);
                 self.find_zoom.zoom_by_view.remove(&view_id);
@@ -800,6 +788,7 @@ impl State {
                     self.page_buttons = MouseButtons::default();
                     self.page_pointer_view = None;
                 }
+                self.pages.remove(&view_id);
                 self.surfaces.remove(&view_id);
                 self.gpu.fallback_views.remove(&view_id);
                 self.find_zoom.zoom_by_view.remove(&view_id);
@@ -926,6 +915,36 @@ impl State {
             EngineEvent::ExtensionWindowRequest { request_id, json } => {
                 self.on_extension_window_request(request_id, json)
             }
+            other @ (EngineEvent::FaviconChanged { .. }
+            | EngineEvent::IndicatorsChanged { .. }
+            | EngineEvent::MediaChanged(_)
+            | EngineEvent::LinkHovered { .. }
+            | EngineEvent::TooltipChanged { .. }
+            | EngineEvent::ThemeColorChanged { .. }
+            | EngineEvent::FullscreenChanged { .. }
+            | EngineEvent::SelectRequested(_)
+            | EngineEvent::ColorRequested { .. }
+            | EngineEvent::DateRequested(_)
+            | EngineEvent::PickerClosed { .. }
+            | EngineEvent::NotificationShown(_)
+            | EngineEvent::NotificationClosed { .. }
+            | EngineEvent::ExternalLinkRequested { .. }
+            | EngineEvent::LoginFieldFocused(_)
+            | EngineEvent::LoginFieldBlurred { .. }
+            | EngineEvent::LoginSubmitted(_)
+            | EngineEvent::PageBlockedChanged { .. }
+            | EngineEvent::RequestsBlocked { .. }) => self.on_page_event(other),
+            // Answers that nobody waits for any more.
+            EngineEvent::ScreenshotReady { .. }
+            | EngineEvent::PageSource { .. }
+            | EngineEvent::ScriptResult { .. }
+            | EngineEvent::ViewHistory { .. }
+            | EngineEvent::ViewSnapshot { .. }
+            | EngineEvent::SiteInfoResult { .. }
+            | EngineEvent::SiteDataResult { .. }
+            | EngineEvent::Fetched { .. }
+            | EngineEvent::Processes { .. }
+            | EngineEvent::DevTools { .. } => false,
             EngineEvent::ShutdownRequested => {
                 self.send_closing_extension_window_report();
                 self.shutdown_requested = true;
@@ -972,7 +991,7 @@ impl State {
                         });
                         return false;
                     }
-                    entry.map(|create| create.viewport)
+                    entry.map(|create| (create.viewport, create.traverse))
                 } else {
                     None
                 };
@@ -995,9 +1014,17 @@ impl State {
                     });
                 }
                 let changed = self.browser.set_view(pending.tab, Some(view_id));
-                if let Some(viewport) = created_viewport {
+                if let Some((viewport, delta)) = created_viewport {
                     self.view_viewports.insert(view_id, viewport);
+                    if delta != 0 {
+                        self.tell(|request_id| EngineCommand::Traverse {
+                            request_id,
+                            view_id,
+                            delta,
+                        });
+                    }
                 }
+                self.on_view_created(pending.tab, view_id);
                 self.sync_view_state();
                 self.maybe_send_extension_window_report();
                 changed

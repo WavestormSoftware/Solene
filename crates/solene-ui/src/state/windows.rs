@@ -15,10 +15,10 @@ impl State {
 
     /// Another window on the same profile and engine.
     pub(crate) fn sibling(&self, engine: Box<dyn Engine>, window: u32) -> Self {
-        let mut state = Self::new_with_data_dir_options(
+        let mut state = Self::with_store(
             engine,
             ConfigStore::new(self.config_store.path()),
-            None,
+            self.store.clone(),
             true,
         );
         state.defer_session_restore = false;
@@ -29,7 +29,7 @@ impl State {
     }
 
     pub(crate) fn detach_tab(&mut self, id: TabId) -> Option<MovedTab> {
-        let mut tab = self.browser.tab(id)?.clone();
+        let tab = self.browser.tab(id)?.clone();
         // A view that is still being created answers this window; let it land.
         if self.pending_creates.contains_key(&id) {
             return None;
@@ -42,9 +42,6 @@ impl State {
             self.prune_view_dialogs(view);
             self.forget_view(view)
         });
-        if let Some(url) = self.session.lazy_tabs.remove(&id) {
-            tab.url = url;
-        }
         self.browser.close_tab(id);
         self.sync_address_after_tab_switch();
         self.sync_view_state();
@@ -58,6 +55,7 @@ impl State {
             self.page_buttons = MouseButtons::default();
             self.page_pointer_view = None;
         }
+        self.pages.remove(&view);
         self.surfaces.remove(&view);
         self.gpu.fallback_views.remove(&view);
         self.view_visible.remove(&view);
@@ -104,6 +102,7 @@ impl State {
     /// The window is gone while others stay.
     pub(crate) fn window_closed(&mut self) {
         self.send_closing_extension_window_report();
+        self.remember_closed_window();
         for view_id in self.views_in_tabs() {
             let request_id = self.next_request();
             self.send_untracked(EngineCommand::CloseView {

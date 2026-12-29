@@ -5,7 +5,7 @@
 //! [`Shell`], and [`on`], [`on1`] and [`edit`] take a handler to the window it
 //! ran in.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -15,6 +15,7 @@ use solene_engine::{
     BufferRecycler, Engine, EngineCapabilities, EngineCommand, EngineError, EngineEvent,
     WakeCallback,
 };
+use solene_store::SessionWindow;
 
 use crate::state::State;
 
@@ -245,31 +246,37 @@ pub(crate) fn quit(shell: &mut Shell, _tx: &mut Tx) {
 
 /// What a window asks of the app, because it needs more than itself.
 pub(crate) enum Ask {
-    /// A new window, with a tab from this one or an address.
-    Window {
-        tab: Option<TabId>,
-        url: Option<String>,
-    },
-    MoveTab {
-        tab: TabId,
-        window: String,
-    },
+    Window(Open),
+    MoveTab { tab: TabId, window: String },
+}
+
+/// What a new window starts with.
+pub(crate) enum Open {
+    Empty,
+    /// A tab from the window that asks.
+    Tab(TabId),
+    Url(String),
+    Session(SessionWindow),
 }
 
 impl Shell {
     fn answer(&mut self, from: usize, ask: Ask, tx: &mut Tx) {
         match ask {
-            Ask::Window { tab, url } => {
+            Ask::Window(open) => {
                 let Some(hub) = self.windows[from].1.hub.clone() else {
                     return;
                 };
                 self.opened += 1;
                 let id = self.opened;
                 let mut state = self.windows[from].1.sibling(hub.port(id), id);
-                if let Some(moved) = tab.and_then(|tab| self.windows[from].1.detach_tab(tab)) {
-                    state.adopt_only_tab(moved, &hub);
-                } else if let Some(url) = url {
-                    state.navigate_active(&url);
+                match open {
+                    Open::Empty => {}
+                    Open::Tab(tab) => match self.windows[from].1.detach_tab(tab) {
+                        Some(moved) => state.adopt_only_tab(moved, &hub),
+                        None => return,
+                    },
+                    Open::Url(url) => state.navigate_active(&url),
+                    Open::Session(window) => state.restore_window(window),
                 }
                 if let Some(waker) = &self.waker {
                     state.install_render_waker(waker.clone());
@@ -322,6 +329,8 @@ struct Routes {
 pub(crate) struct Hub {
     engine: Box<dyn Engine>,
     routes: Mutex<Routes>,
+    /// What each open window would restore.
+    sessions: Mutex<BTreeMap<u32, SessionWindow>>,
 }
 
 impl Hub {
@@ -329,6 +338,7 @@ impl Hub {
         Arc::new(Self {
             engine,
             routes: Mutex::default(),
+            sessions: Mutex::default(),
         })
     }
 
@@ -348,6 +358,16 @@ impl Hub {
 
     pub(crate) fn move_view(&self, view: ViewId, window: u32) {
         self.routes().views.insert(view, window);
+    }
+
+    /// Update or drop one window and get all of them, to save together.
+    pub(crate) fn session(&self, window: u32, now: Option<SessionWindow>) -> Vec<SessionWindow> {
+        let mut all = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        match now {
+            Some(now) => all.insert(window, now),
+            None => all.remove(&window),
+        };
+        all.values().cloned().collect()
     }
 
     fn routes(&self) -> MutexGuard<'_, Routes> {

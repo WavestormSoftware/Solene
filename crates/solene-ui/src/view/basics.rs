@@ -207,6 +207,7 @@ pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<Shell>) -> Option
         DialogKind::Alert => ("alertdialog", "Alert"),
         DialogKind::Confirm => ("dialog", "Confirm"),
         DialogKind::Prompt => ("dialog", "Prompt"),
+        DialogKind::BeforeUnload => ("alertdialog", "Leave this page?"),
     };
     let host = s
         .tab_for_view(dialog.view_id)

@@ -5,7 +5,7 @@ mod detect;
 mod firefox;
 
 use crate::time::new_id;
-use crate::{ImportedBookmark, ImportedVisit, ROOT, Store};
+use crate::{ImportedBookmark, ImportedVisit, ROOT_FOLDER, Store};
 use rusqlite::Connection;
 use std::fmt;
 use std::io;
@@ -105,7 +105,7 @@ impl Store {
                     children,
                     ..Default::default()
                 };
-                report.bookmarks = self.bookmarks().import(ROOT, &[folder]);
+                report.bookmarks = self.bookmarks().import(ROOT_FOLDER, &[folder]);
             }
         }
         if history {

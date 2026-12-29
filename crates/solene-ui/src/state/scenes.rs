@@ -591,17 +591,24 @@ pub(crate) fn scene_history_page(state: &mut State) {
 
 pub(crate) fn scene_bookmarks_page(state: &mut State) {
     scene_single_page(state, "Bookmarks", "solene://bookmarks", LoadState::Loaded);
-    let _ = state.bookmarks.add(
-        "https://en.wikipedia.org/wiki/Web_browser",
+    state.store.bookmarks().add(
+        solene_store::ROOT_FOLDER,
+        None,
         "Web browser — Wikipedia",
+        "https://en.wikipedia.org/wiki/Web_browser",
     );
-    let _ = state.bookmarks.add(
-        "https://github.com/anomalyco/solene",
+    state.store.bookmarks().add(
+        solene_store::ROOT_FOLDER,
+        None,
         "anomalyco/solene — GitHub",
+        "https://github.com/anomalyco/solene",
     );
-    let _ = state
-        .bookmarks
-        .add("https://docs.rs/rune", "rune — docs.rs");
+    state.store.bookmarks().add(
+        solene_store::ROOT_FOLDER,
+        None,
+        "rune — docs.rs",
+        "https://docs.rs/rune",
+    );
     state.session.bookmarks_page_open = true;
 }
 
@@ -629,6 +636,7 @@ pub(crate) fn scene_downloads_page(state: &mut State) {
             can_resume: false,
             can_retry: false,
             waiting_to_retry: false,
+            bytes_per_second: 0,
             error: None,
         },
         solene_engine::DownloadEntry {
@@ -642,6 +650,7 @@ pub(crate) fn scene_downloads_page(state: &mut State) {
             can_resume: true,
             can_retry: false,
             waiting_to_retry: false,
+            bytes_per_second: 0,
             error: None,
         },
         solene_engine::DownloadEntry {
@@ -655,6 +664,7 @@ pub(crate) fn scene_downloads_page(state: &mut State) {
             can_resume: false,
             can_retry: false,
             waiting_to_retry: false,
+            bytes_per_second: 0,
             error: None,
         },
         solene_engine::DownloadEntry {
@@ -668,6 +678,7 @@ pub(crate) fn scene_downloads_page(state: &mut State) {
             can_resume: false,
             can_retry: true,
             waiting_to_retry: false,
+            bytes_per_second: 0,
             error: Some("Network error".to_string()),
         },
     ];

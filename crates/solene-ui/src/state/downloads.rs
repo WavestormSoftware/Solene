@@ -405,6 +405,7 @@ mod tests {
             can_resume: true,
             can_retry: true,
             waiting_to_retry: false,
+            bytes_per_second: 0,
             error: None,
         }
     }
