@@ -23,15 +23,7 @@ pub(crate) const SEARCH_ENGINES: &[(&str, &str)] = &[
     ("yandex", "Yandex"),
 ];
 
-pub(crate) const TOOLBAR_ITEMS: &[(&str, &str)] = &[
-    ("sidebar", "Sidebar"),
-    ("back", "Back"),
-    ("forward", "Forward"),
-    ("reload", "Reload"),
-    ("extensions", "Extensions"),
-    ("profile", "Profile"),
-    ("menu", "Menu"),
-];
+pub(crate) use crate::parts::toolbar::BUTTONS as TOOLBAR_ITEMS;
 
 pub(crate) fn toolbar_item_label(name: &str) -> String {
     TOOLBAR_ITEMS
@@ -105,6 +97,7 @@ pub(crate) fn toolbar_available_items(config: &Config) -> Vec<&'static str> {
         .filter(|(id, _)| {
             !config.toolbar.left.iter().any(|item| item == id)
                 && !config.toolbar.right.iter().any(|item| item == id)
+                && crate::parts::toolbar::button_is_ready(id)
         })
         .map(|(id, _)| *id)
         .collect()
@@ -301,7 +294,6 @@ impl State {
                     self.sidebar_width_override = None;
                 }
                 if !self.address_focused && !self.suggestions_open {
-                    self.last_address_sig = None;
                     self.refresh_address_if_idle();
                 }
                 let _ = self.sync_search_engine();
@@ -903,12 +895,12 @@ mod tests {
         assert!(state.toolbar_add(ToolbarSide::Right, "sidebar"));
         assert_eq!(
             state.config.toolbar.right,
-            vec!["extensions", "profile", "menu", "sidebar"]
+            vec!["extensions", "downloads", "menu", "sidebar"]
         );
         assert!(state.toolbar_move(ToolbarSide::Right, 3, -1));
         assert_eq!(
             state.config.toolbar.right,
-            vec!["extensions", "profile", "sidebar", "menu"]
+            vec!["extensions", "downloads", "sidebar", "menu"]
         );
         assert!(!state.toolbar_move(ToolbarSide::Right, 0, -1));
         assert!(!state.toolbar_move(ToolbarSide::Right, 9, 1));

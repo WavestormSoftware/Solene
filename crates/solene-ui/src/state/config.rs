@@ -150,7 +150,6 @@ impl State {
                     self.frameless_hide_at = None;
                 }
                 if !self.address_focused && !self.suggestions_open {
-                    self.last_address_sig = None;
                     self.refresh_address_if_idle();
                 }
                 let _ = self.sync_search_engine();
@@ -169,7 +168,6 @@ impl State {
                         self.frameless_hide_at = None;
                     }
                     if !self.address_focused && !self.suggestions_open {
-                        self.last_address_sig = None;
                         self.refresh_address_if_idle();
                     }
                     let _ = self.sync_search_engine();

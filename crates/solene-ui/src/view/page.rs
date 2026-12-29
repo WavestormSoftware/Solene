@@ -8,7 +8,7 @@ use solene_core::{Density, LoadState, TabState};
 
 use crate::icons::{GLOBE, LOCK, SOLENE_LOGO};
 use crate::shell::Shell;
-use crate::state::{PageKind, State, host_of_url};
+use crate::state::{State, host_of_url};
 use crate::theme::ThemeTokens;
 use crate::view::extension_popup;
 use crate::view::widgets::{
@@ -72,21 +72,6 @@ fn page_card(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
     }
     let content = page_content(s, t, cx, scale);
     card = card.child(content);
-    if s.page_kind() == PageKind::Loading {
-        // Overlay the loading line so navigation start/finish does not shift the
-        // page surface height by 3 px and trigger redundant engine resizes.
-        card = card.child(
-            el().key("loading-line")
-                .absolute(0.0, 0.0)
-                .w_full()
-                .h(3.0)
-                .linear_gradient(
-                    std::f32::consts::FRAC_PI_2,
-                    [(0.0, t.gradient_start), (1.0, t.gradient_end)],
-                )
-                .a11y_hidden(),
-        );
-    }
     card
 }
 

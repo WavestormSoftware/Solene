@@ -29,6 +29,8 @@ pub(crate) struct Item {
     pub note: Option<String>,
     pub off: bool,
     pub danger: bool,
+    /// The name isn't ours: never put it in capitals.
+    pub plain: bool,
 }
 
 impl Item {
@@ -62,6 +64,15 @@ impl Item {
     }
     pub(crate) fn enabled(mut self, enabled: bool) -> Self {
         self.off = !enabled;
+        self
+    }
+    pub(crate) fn key(mut self, key: impl Into<String>) -> Self {
+        self.key = key.into();
+        self
+    }
+    /// A page title or another name that isn't ours.
+    pub(crate) fn plain(mut self) -> Self {
+        self.plain = true;
         self
     }
     pub(crate) fn danger(mut self) -> Self {
@@ -157,6 +168,16 @@ impl<'t> Menu<'t> {
         self.push(Item::new(key, name), Some(mark), press)
     }
 
+    /// An item with its own picture in front, such as a site's icon.
+    pub(crate) fn marked(
+        self,
+        item: Item,
+        mark: El,
+        press: impl Fn(&mut State, &mut Tx) + 'static,
+    ) -> Self {
+        self.push(item, Some(mark), press)
+    }
+
     fn push(
         self,
         item: Item,
@@ -184,13 +205,12 @@ impl<'t> Menu<'t> {
         if let Some(mark) = mark {
             base = base.child(mark);
         }
-        base = base.child(
+        let name = if item.plain {
+            plain(t, item.name, size::BODY, MEDIUM, ink)
+        } else {
             words(t, item.name, size::BODY, MEDIUM, ink)
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate()
-                .a11y_hidden(),
-        );
+        };
+        base = base.child(name.grow(1.0).min_w(0.0).truncate().a11y_hidden());
         if let Some(note) = item.note {
             base = base.child(plain(t, note, size::SMALL, REGULAR, t.text_muted));
         }

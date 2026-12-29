@@ -26,4 +26,4 @@ pub use storage::{
     Bookmark, BookmarkStore, SessionStore, SessionTab, SessionWindow, attr_value, decode_entities,
     default_data_dir, parse_bookmark_html, write_atomic,
 };
-pub use trail::{Step, Trail};
+pub use trail::{Place, Step, Trail};

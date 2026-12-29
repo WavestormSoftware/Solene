@@ -1794,13 +1794,13 @@ mode = "light" # keep mode comment
         rt.frame(0.0);
         assert_eq!(
             rt.state.config.toolbar.right,
-            vec!["extensions", "profile", "menu", "sidebar"]
+            vec!["extensions", "downloads", "menu", "sidebar"]
         );
         rt.click("settings-toolbar-right-up-3");
         rt.frame(0.0);
         assert_eq!(
             rt.state.config.toolbar.right,
-            vec!["extensions", "profile", "sidebar", "menu"]
+            vec!["extensions", "downloads", "sidebar", "menu"]
         );
         rt.click("settings-address-bar-fill");
         rt.frame(0.0);

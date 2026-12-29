@@ -4,7 +4,7 @@ use rune::{Align, Color, Cx, El, Key, KeyEvent, Tx, icon, row, text_input};
 
 use crate::icons::{ARROW_LEFT, ARROW_RIGHT, SEARCH, X};
 use crate::shell::Shell;
-use crate::state::{State, TOOLBAR_HEIGHT, find_count_text};
+use crate::state::{State, find_count_text};
 use crate::theme::ThemeTokens;
 use crate::view::widgets::{IconButtonSpec, action_button, input_font, ui_label, ui_text};
 
@@ -14,11 +14,7 @@ pub(crate) fn find_bar(s: &State, t: &ThemeTokens, _cx: &mut Cx<Shell>, win_w: f
     }
     let width = 360.0;
     let x = (win_w - width - 12.0).max(8.0);
-    let y = if s.config_error.is_some() {
-        TOOLBAR_HEIGHT + 38.0
-    } else {
-        TOOLBAR_HEIGHT + 8.0
-    };
+    let y = crate::parts::toolbar::height(s) + 8.0;
 
     let input_focused = s.focused_key.as_deref() == Some("find-input");
     let input = text_input(&s.find_zoom.find_edit, input_font(t, 12.5, 400.0).lh(22.0))

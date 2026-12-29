@@ -122,7 +122,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     a("extensions.install", "Solene", "Install extension from file", &[], ""),
     a("tasks.open", "Solene", "Task manager", &["shift+escape"], "memory processes"),
     a("menu.main", "Solene", "Main menu", &["alt+f", "f10"], ""),
-    a("menu.profile", "Solene", "Profile menu", &[], ""),
+    a("menu.profile", "Solene", "Your data", &[], ""),
     a("menu.extensions", "Solene", "Extensions menu", &[], ""),
     a("menu.site", "Solene", "Site controls", &[], "permissions cookies"),
     a("menu.open", "Solene", "Open main menu", &[], ""),

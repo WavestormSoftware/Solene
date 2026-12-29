@@ -102,6 +102,7 @@ lucide!(PICTURE_IN_PICTURE_2, "picture-in-picture-2");
 lucide!(PLAY, "play");
 lucide!(POWER, "power");
 lucide!(PRINTER, "printer");
+lucide!(RESTORE, "restore");
 lucide!(ROTATE_CCW, "rotate-ccw");
 lucide!(SCAN, "scan");
 lucide!(SHARE, "share");

@@ -6,7 +6,7 @@
 
 use crate::icons::SHIELD;
 use crate::shell::Shell;
-use crate::state::{PromptKind, State, TOOLBAR_HEIGHT};
+use crate::state::{PromptKind, State};
 use crate::theme::ThemeTokens;
 use crate::view::widgets::{focus_border, input_font, ui_text};
 use rune::{Color, Cx, El, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row, text_input};
@@ -513,7 +513,7 @@ pub(crate) fn notices(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> Option<
     let safe_focused = s.focused_key.as_deref() == Some("popup-dismiss");
     let allow_focused = s.focused_key.as_deref() == Some("popup-allow-site");
     let x = (win_w - 372.0).max(8.0);
-    let y = TOOLBAR_HEIGHT + 8.0;
+    let y = crate::parts::toolbar::height(s) + 8.0;
     let label = format!("Popup blocked from {}", notice.site);
     Some(
         col()

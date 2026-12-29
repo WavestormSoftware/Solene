@@ -144,7 +144,7 @@ impl Default for ToolbarConfig {
             ],
             right: vec![
                 "extensions".to_string(),
-                "profile".to_string(),
+                "downloads".to_string(),
                 "menu".to_string(),
             ],
             address_bar: AddressBarLayout::Centered,
@@ -1427,7 +1427,10 @@ page_card = false
             config.toolbar.left,
             vec!["sidebar", "back", "forward", "reload"]
         );
-        assert_eq!(config.toolbar.right, vec!["extensions", "profile", "menu"]);
+        assert_eq!(
+            config.toolbar.right,
+            vec!["extensions", "downloads", "menu"]
+        );
         assert_eq!(config.toolbar.address_bar, AddressBarLayout::Centered);
         assert_eq!(config.toolbar.address_shows, AddressShows::Host);
         assert_eq!(config.appearance.mode, AppearanceMode::System);
