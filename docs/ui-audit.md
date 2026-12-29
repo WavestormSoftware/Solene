@@ -10,6 +10,37 @@ in the code, still to be reproduced before it is fixed. Screenshots are in
 
 Verdicts: works, broken, fake, partial, missing, ugly.
 
+## Outcome, 29 December 2026
+
+Every line above, after the second pass. **Seen** = done again in the running
+browser on the real engine. **Test** = only an automatic test or a rendered scene.
+
+| Line | Now | Proof |
+|---|---|---|
+| 1, 25, 26, 28 history and internal pages | One history per tab holds web and Solene pages. Form text and scroll position survive Back | Seen |
+| 2 toolbar dragging | Every empty spot drags, also maximized and tiled | Seen, Wayland and X11 |
+| 3, 4 site panel and lock | Real connection state, certificate, permissions, data, zoom. A lock only when the engine confirmed it | Seen |
+| 5 to 11 tabs | All built | Seen |
+| 12 focus ring | Only after a key press | Seen |
+| 13 new window | Real second window | Seen |
+| 14 profile menu | Removed. It was fake; the old toolbar item name still loads | Test |
+| 15 lists, colour and date pickers | Built | Lists seen, colour and date test |
+| 16 full screen page | Built | Seen |
+| 17 notifications | Go to the desktop | Seen |
+| 18 leave this page | Asks | Test |
+| 19 links to other apps | Asks first | Seen |
+| 20 Enter in the address bar | Searches or opens what you typed; completion only for addresses | Seen |
+| 21, 22 mock page, fixed sites | Gone from the real browser | Seen |
+| 23, 24 image actions, paste | Fixed | Test |
+| 27 page menu with tabs on top | Fixed | Test |
+| Toolbar and address bar table | All fixed, sidebar state is saved, tooltips on every icon button | Seen |
+| Tabs table | All built | Seen, groups and multi-select partly by test |
+| Menus table | One main menu with icons and shortcuts, arrow keys work | Seen |
+| Internal pages table | All rebuilt. Presets are removed | Seen |
+| Dialogs, find, palette table | All rebuilt. File dialogs are the desktop's own | Seen, sign in by test |
+| Under the surface | One component library in `ui/`. A few old dialogs remain in `view/prompts.rs` and `view/basics.rs` | |
+| The engine can't do this | All four now work, through the patches in `engine/patches/` | Seen |
+
 ## Broken or fake
 
 | # | Item | Verdict | Proof | What happens |

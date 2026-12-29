@@ -1,43 +1,72 @@
 # Solene status
 
-Last updated: 29 December 2026 (11:00), branch `phase-5-polish`. Older detail: `docs/history.md`.
+Last updated: 29 December 2026, branch `phase-5-polish`. Older detail: `docs/history.md`.
 
 ## Pins
 
 | Component | Version |
 |---|---|
 | Ladybird | `2026.52.0`, `839165a3e293f736395ac4268ce3c5ea1f489e99`, five patches |
-| Engine key | changes with every patch, see `cargo xtask engine status`. Last unpatched: `cd1fb1dde71a6beef22314cbd402ddc486cc0159dc7de2e47dee594fc48e7e70` |
+| Engine key | `a05515ad67ea0dc34a353339f5225d694843b85bc263fb3919fa4461c812d9ce`, built by CI |
 | Rune | `dev`, `46d482a99c575cacd11a435662526dd2b35d618f` |
-| Bridge API | 9 |
 
 ## Where we are
 
-Phases 0 to 5 are merged into `main`. Now: a second pass on phase 5, with the
-Horizon design (`docs/design.md`) and Ladybird patches allowed.
+Phases 0 to 5 are merged into `main`. The second pass on phase 5 is finished on
+this branch and waits for review in a pull request. Next is phase 6; don't start
+it without being asked.
 
-| Part | State |
-|---|---|
-| Work list | `docs/ui-audit.md`, all visible faults of the old version |
-| Design tokens and component library | In `theme.rs` and `ui/`, used by the new screens only |
-| Engine protocol | One schema generates both sides. The C++ handlers exist (branch `try-engine`); **an independent review is still due before they go into `phase-5-polish`** |
-| Ladybird patches | Five in `engine/patches/`, built by CI, key `e6a293d2...`. Branch `engine-next` fixes form text that was lost when a link left the page; its build has to be fetched and tested |
-| Storage, services | `solene-store` (times in **milliseconds**) and `solene-services` (times in **seconds**) |
-| Screens done | page area, toolbar, tabs, start page, privacy, page tools (`parts/`) |
-| Screens to do | settings, downloads, library, site panel with permissions and dialogs (started in worktree `agent-a22c5018fe53d5aac`), passwords, extras (palette, extensions, tasks) |
+- Design: `docs/design.md` (Horizon). Work list with outcomes: `docs/ui-audit.md`.
+- All features, how each was tested, and all shortcuts: `docs/features.md`.
+- Engine limits: `docs/engine-capabilities.md`.
 
-## What works and what doesn't
+## Known weak points
 
-Branch `try-engine` holds everything together: 398 interface tests pass on the
-mock engine.
+- **Memory.** 442 MB for one article on the first start, 261 MB before. About
+  150 MB of it is left over from preparing the ad block lists. The next start
+  uses the prepared copy, and the main process drops from 269 to 161 MB.
+- **First start.** Ads are not blocked until the lists are ready, about half a
+  minute on this machine.
+- **Picture in picture on Wayland.** An app can't keep its own window on top or
+  choose its place there. Right-click the title in the taskbar and choose "Keep above".
+- **Extensions** with only a background service worker are refused.
+- **Printing** has no preview and ignores `@page`. PDF headers leave out titles
+  in non-Latin letters.
+- **Dark pages** and **JavaScript off** work around the engine: a script, and a
+  filter rule. `<noscript>` text stays hidden.
+- **Passwords** are not offered inside frames from another site.
+- **Proxy:** WebRTC has no network while a proxy is on. `socks5` looks up names
+  locally, `socks5h` doesn't.
+- **Reload** restores no form text. A tab with typed text never goes to sleep.
+- A page from the cache says "Connection not checked" until it is reloaded.
+- Not built: match case in find, undo and redo in menus, a colour dropper,
+  dropping a tab on the start page, autoplay per site, which extensions act on
+  a site in the site panel.
+- Old dialogs left in the old code style: `view/prompts.rs`, `view/basics.rs`.
 
-Tried by real mouse and keyboard on the patched engine: dragging and maximizing
-the window by the toolbar, back and forward across web and Solene pages, split
-view, sums in the address bar, the sky and clock, select lists, find, the link
-menu, view source, reader view, opening the print dialog.
+## Measured
 
-Not tried on the real engine: saving a PDF, screenshots, ad blocking, proxy,
-HTTPS-only, clearing data, sleeping tabs, a second window, the keyring.
+Release builds, 60 Hz, private KWin desktop, real engine. Old is `dd16bc6`.
+
+| | Old | New |
+|---|---|---|
+| Idle start page, CPU in 20 s | 10 ms | 20 ms |
+| Idle article, CPU in 20 s | 10 ms | 20 ms |
+| Memory, start page, first start | 149 MB | 294 MB |
+| Memory, article, first start | 261 MB | 442 MB |
+
+CPU time for one frame. A frame may take 16.7 ms at 60 Hz, 8.3 ms at 120 Hz.
+
+| | Old median | Old slowest | New median | New slowest |
+|---|---|---|---|---|
+| Scroll a page | 0.6 ms | 0.9 ms | 1.0 ms | 1.4 ms |
+| Switch between 50 tabs | 0.3 ms | 1.4 ms | 0.8 ms | 5.7 ms |
+| Scroll 50 tabs | 0.5 ms | 1.5 ms | 0.9 ms | 3.2 ms |
+| Sidebar in and out | 0.9 ms | 2.5 ms | 1.4 ms | 7.1 ms |
+| Open and close a tab | 0.5 ms | 1.6 ms | 0.9 ms | 4.8 ms |
+
+No frame was late. To measure again: build with `--features real,measure` and
+set `RUNE_FRAME_LOG=FILE`.
 
 ## Commands
 
@@ -47,17 +76,13 @@ cargo xtask dev                                     real browser
 cargo test -p solene-engine --features real --lib   real engine tests
 cargo xtask protocol                                write both sides of the schema
 target/solene-bridge/bridge-features                engine commands on local pages
-cargo run -p solene-ui --example directions         the three design directions
 ```
-
-## Baseline (`dd16bc6`)
-
-- `cargo xtask check`: pass.
-- Release build with the real engine: 1 min 33 s, 70 MB binary.
-- Idle, scroll and tab switch numbers will be measured from a saved copy of this build.
 
 ## Notes for the next session
 
-- `--inspect-socket` works in debug builds only.
+- `--inspect-socket` works in debug builds only, and replaces file dialogs with
+  virtual ones. Test real dialogs without it.
 - Inspector events skip the compositor. Test window dragging with real pointer input.
-- File dialogs need Rune's `native-file-dialog` feature. It is off now.
+- `solene_store::now()` is in milliseconds, `solene-services` and the engine use seconds.
+- Tests must never start other programs or use the desktop's bus, see `launch.rs`.
+- After an engine change, delete `target/solene-bridge`: it keeps the old headers.

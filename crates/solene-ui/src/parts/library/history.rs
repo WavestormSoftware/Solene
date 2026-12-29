@@ -66,6 +66,7 @@ fn line(
     t: &ThemeTokens,
     clock: (Clock, &Zone),
     visit: &solene_store::HistoryVisit,
+    sites: bool,
 ) -> El {
     let url = visit.url.to_string();
     let host = host_of_url(&url);
@@ -118,12 +119,12 @@ fn line(
                         .min_w(0.0)
                         .a11y_hidden(),
                 )
-                .child(
+                .children(sites.then(|| {
                     ui::plain(t, host.clone(), size::SMALL, REGULAR, t.text_muted)
                         .truncate()
                         .max_w(200.0)
-                        .a11y_hidden(),
-                ),
+                        .a11y_hidden()
+                })),
         );
     let time = visit.time;
     with_menu(s, t, base, &key.clone(), &title, move |menu| {
@@ -169,7 +170,8 @@ fn done(s: &mut State, tx: &mut Tx) {
     tx.motion(s.motion().standard());
 }
 
-pub(super) fn page(s: &State, t: &ThemeTokens) -> El {
+/// `sites`: room for the site beside the title.
+pub(super) fn page(s: &State, t: &ThemeTokens, sites: bool) -> El {
     let ui_state = &s.parts.library.history;
     let zone = Zone::system();
     let clock = Clock::system();
@@ -185,7 +187,7 @@ pub(super) fn page(s: &State, t: &ThemeTokens) -> El {
         let mut last = "";
         for visit in &day.visits {
             if last != visit.url.as_ref() {
-                lines.push(line(s, t, (clock, &zone), visit));
+                lines.push(line(s, t, (clock, &zone), visit, sites));
             }
             last = visit.url.as_ref();
         }

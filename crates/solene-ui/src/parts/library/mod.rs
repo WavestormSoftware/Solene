@@ -96,9 +96,9 @@ pub(crate) fn poll(s: &mut State, _t: f64, _tx: &mut Tx) -> bool {
     open != was
 }
 
-pub(crate) fn page(s: &State, t: &ThemeTokens, _cx: &mut Cx<Shell>, path: &str) -> Option<El> {
+pub(crate) fn page(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, path: &str) -> Option<El> {
     match first(path) {
-        "history" => Some(history::page(s, t)),
+        "history" => Some(history::page(s, t, cx.window_size().0 > 720.0)),
         "bookmarks" => Some(bookmarks::page(s, t, path)),
         _ => None,
     }
