@@ -383,10 +383,10 @@ index 00000000..51fb1be1
 +}
 diff --git a/Libraries/LibWeb/HTML/Printing.h b/Libraries/LibWeb/HTML/Printing.h
 new file mode 100644
-index 00000000..b6035220
+index 00000000..1b77240e
 --- /dev/null
 +++ b/Libraries/LibWeb/HTML/Printing.h
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,36 @@
 +/*
 + * Copyright (c) 2026-present, the Ladybird developers.
 + *
@@ -396,6 +396,7 @@ index 00000000..b6035220
 +#pragma once
 +
 +#include <AK/Types.h>
++#include <LibGC/HoldsNoCellEdges.h>
 +#include <LibGfx/Rect.h>
 +#include <LibGfx/Size.h>
 +#include <LibWeb/Export.h>
@@ -420,6 +421,8 @@ index 00000000..b6035220
 +WEB_API void queue_print_task(Page&, PrintSettings const&);
 +
 +}
++
++GC_UNTRACED_CAPTURE(Web::HTML::PrintSettings);
 diff --git a/Libraries/LibWeb/HTML/Window.cpp b/Libraries/LibWeb/HTML/Window.cpp
 index ddffb466..41143433 100644
 --- a/Libraries/LibWeb/HTML/Window.cpp
@@ -479,7 +482,7 @@ index c0f46020..bf5b4d08 100644
  
      virtual bool is_headless() const = 0;
 diff --git a/Libraries/LibWeb/Painting/PaintingRustBridge.cpp b/Libraries/LibWeb/Painting/PaintingRustBridge.cpp
-index 7425ba52..ecd804ed 100644
+index 7425ba52..513cd43b 100644
 --- a/Libraries/LibWeb/Painting/PaintingRustBridge.cpp
 +++ b/Libraries/LibWeb/Painting/PaintingRustBridge.cpp
 @@ -33,6 +33,7 @@
@@ -509,9 +512,9 @@ index 7425ba52..ecd804ed 100644
 +        return false;
 +    auto* host = document_host(document);
 +    document.update_highlight_states_if_needed(read);
-+    DOM::RustFFI::rust_html_publish_image_map_areas_if_needed(&document, host, read);
++    DOM::RustFFI::rust_html_publish_image_map_areas_if_needed(&document, host, &read);
 +    // Reading the epoch brings the visual context tree up to date, which the recording freezes.
-+    (void)Layout::RustFFI::render_state_visual_context_tree_structural_epoch(host, read);
++    (void)Layout::RustFFI::render_state_visual_context_tree_structural_epoch(host, &read);
 +
 +    // NB: The paper is the canvas, so nothing fills it, and its dark colors are not the page's to force.
 +    HTML::PaintConfig paint_config { .records_whole_document = true, .omits_backgrounds = !settings.print_backgrounds };
