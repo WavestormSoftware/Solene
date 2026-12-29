@@ -23,11 +23,12 @@ use rune::{Color, Cx, El, PointerEvent, Tx, col, el, icon, row, text};
 use solene_core::{SidebarSide, TabsLayout};
 
 use crate::icons::TRIANGLE_ALERT;
+use crate::shell::Shell;
 use crate::state::State;
 use crate::theme::ThemeTokens;
 use crate::view::widgets::{radius_for, ui_font};
 
-pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
+pub(crate) fn view(s: &State, cx: &mut Cx<Shell>) -> El {
     let t = s.tokens(cx.system_dark());
     cx.caption_color(if t.dark { Color::WHITE } else { Color::BLACK });
     cx.press_on_return();
@@ -46,9 +47,11 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .fill(t.window_bg)
         .radius(radius_for(&t, t.radius_window))
         .clip_rounded(radius_for(&t, t.radius_window))
-        .on_pointer_move_local(|s: &mut State, event: PointerEvent, tx: &mut Tx| {
-            s.on_pointer_move(event, tx);
-        });
+        .on_pointer_move_local(crate::shell::on1(
+            |s: &mut State, event: PointerEvent, tx: &mut Tx| {
+                s.on_pointer_move(event, tx);
+            },
+        ));
 
     if show_chrome {
         root = root.child(toolbar::toolbar(s, &t, cx, win_w));
@@ -104,7 +107,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     root
 }
 
-fn main_content(s: &State, t: &ThemeTokens, cx: &mut Cx<State>) -> El {
+fn main_content(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
     let page_el = page::page_area(s, t, cx);
     if s.config.layout.tabs == TabsLayout::Horizontal {
         return col()
@@ -187,6 +190,7 @@ fn theme_banner(t: &ThemeTokens, error: &str) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::Shell;
     use crate::state::{SCENES, State};
     use rune::{Env, Runtime};
     use solene_engine::{
@@ -224,14 +228,20 @@ mod tests {
         State::for_test(Box::new(NullEngine))
     }
 
-    fn test_runtime(state: State) -> Runtime<State> {
-        Runtime::new(state, view, (1280.0, 800.0), Env::new(true, 1.0))
+    fn test_runtime(state: impl Into<Shell>) -> Runtime<Shell> {
+        Runtime::new(
+            state.into(),
+            crate::shell::view,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        )
     }
 
     #[test]
     fn every_scene_builds_a_rendered_tree() {
         for (name, scene) in SCENES {
-            let mut state = test_state();
+            let state = test_state();
+            let mut state = Shell::from(state);
             scene(&mut state);
             let mut rt = test_runtime(state);
             rt.frame(0.0);
@@ -290,7 +300,8 @@ mod tests {
                 .iter()
                 .find(|(scene_name, _)| scene_name == name)
                 .unwrap_or_else(|| panic!("missing scene {name}"));
-            let mut state = test_state();
+            let state = test_state();
+            let mut state = Shell::from(state);
             scene(&mut state);
             let mut rt = test_runtime(state);
             rt.frame(0.0);

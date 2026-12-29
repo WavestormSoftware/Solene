@@ -1,30 +1,6 @@
 //! Named actions, key chords and keyboard dispatch.
 
 use super::*;
-use solene_core::actions::ACTIONS;
-
-pub(crate) fn format_chord(chord: &str) -> String {
-    chord
-        .split('+')
-        .map(|part| match part.trim().to_ascii_lowercase().as_str() {
-            "ctrl" => "Ctrl".to_string(),
-            "alt" => "Alt".to_string(),
-            "shift" => "Shift".to_string(),
-            "cmd" | "mod" => "Ctrl".to_string(),
-            "enter" => "Enter".to_string(),
-            "tab" => "Tab".to_string(),
-            "escape" => "Esc".to_string(),
-            other => {
-                let mut chars = other.chars();
-                match chars.next() {
-                    Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
-                    None => String::new(),
-                }
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("+")
-}
 
 pub(crate) fn chord_of(ev: &KeyEvent) -> Option<String> {
     let mut ctrl = ev.mods.cmd || ev.mods.ctrl;
@@ -52,6 +28,8 @@ pub(crate) fn chord_of(ev: &KeyEvent) -> Option<String> {
         Key::Down => "down".to_string(),
         Key::Home => "home".to_string(),
         Key::End => "end".to_string(),
+        Key::PageUp => "pageup".to_string(),
+        Key::PageDown => "pagedown".to_string(),
         Key::Function(n) => format!("f{n}"),
         _ => return None,
     };
@@ -71,17 +49,6 @@ pub(crate) fn chord_of(ev: &KeyEvent) -> Option<String> {
 
 pub(crate) fn action_for_key(state: &State, ev: &KeyEvent) -> Option<String> {
     let chord = chord_of(ev)?;
-    let configured = state.config.keys.get(&chord).cloned().or_else(|| {
-        state
-            .config
-            .keys
-            .iter()
-            .find(|(binding, _)| canonical_chord(binding) == chord)
-            .map(|(_, action)| action.clone())
-    });
-    if let Some(action) = configured {
-        return Some(action);
-    }
     if chord == "escape"
         && (state.menu.is_some()
             || state.suggestions_open
@@ -91,22 +58,7 @@ pub(crate) fn action_for_key(state: &State, ev: &KeyEvent) -> Option<String> {
     {
         return Some("ui.dismiss".to_string());
     }
-    // Defaults come from the same action list as menus and the command palette.
-    // The three actions in the default `[keys]` table are fully controlled by
-    // the config, so removing one there disables its default chord.
-    if let Some(spec) = ACTIONS.iter().find(|spec| {
-        !matches!(spec.id, "tab.new" | "address.focus" | "sidebar.toggle")
-            && spec.default_chords.contains(&chord.as_str())
-    }) {
-        return Some(spec.id.to_string());
-    }
-    // Common zoom chords with shifted plus/equals produce different chord text
-    // depending on the keyboard layout.
-    match chord.as_str() {
-        "ctrl+shift+=" | "ctrl+shift++" => Some("zoom.in".to_string()),
-        "ctrl+shift+-" => Some("zoom.out".to_string()),
-        _ => None,
-    }
+    solene_core::keys::action_for(&state.config, &chord)
 }
 
 /// Run an action by its stable name. Returns true when the action was known

@@ -4,6 +4,7 @@ use rune::{Color, Cx, El, Orientation, Tx, el, icon, row, text};
 use solene_core::{Density, TabState};
 
 use crate::icons::{PIN, PIN_OFF, PLUS, X};
+use crate::shell::Shell;
 use crate::state::{State, host_of_url};
 use crate::theme::ThemeTokens;
 use crate::view::widgets::{
@@ -33,7 +34,7 @@ fn tab_display_title(tab: &TabState) -> String {
     }
 }
 
-pub(crate) fn tab_bar(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> El {
+pub(crate) fn tab_bar(s: &State, t: &ThemeTokens, _cx: &mut Cx<Shell>) -> El {
     let tab_h = tab_height(s.config.appearance.density);
     let pinned: Vec<&TabState> = s.browser.tabs.iter().filter(|tab| tab.pinned).collect();
     let unpinned: Vec<&TabState> = s.browser.tabs.iter().filter(|tab| !tab.pinned).collect();
@@ -82,7 +83,7 @@ pub(crate) fn tab_bar(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> El {
             .press(t.control_pressed)
             .focusable(true)
             .press_on_return()
-            .on_press(|s: &mut State, _tx: &mut Tx| s.new_tab())
+            .on_press(crate::shell::on(|s: &mut State, _tx: &mut Tx| s.new_tab()))
             .child(icon(&PLUS, 14.0).color(t.tab_text_muted).a11y_hidden()),
         t,
         new_focused,
@@ -148,16 +149,20 @@ fn horizontal_tab(s: &State, t: &ThemeTokens, tab: &TabState, tab_h: f32, pinned
         .hover(if active { fill } else { t.tab_hover_bg })
         .press(t.control_pressed)
         .press_on_return()
-        .on_press(move |s: &mut State, _tx: &mut Tx| s.select_tab(id))
-        .on_hover_change(move |s: &mut State, inside: bool, _tx: &mut Tx| {
-            if inside {
-                if s.hovered_tab != Some(id) {
-                    s.hovered_tab = Some(id);
+        .on_press(crate::shell::on(move |s: &mut State, _tx: &mut Tx| {
+            s.select_tab(id)
+        }))
+        .on_hover_change(crate::shell::on1(
+            move |s: &mut State, inside: bool, _tx: &mut Tx| {
+                if inside {
+                    if s.hovered_tab != Some(id) {
+                        s.hovered_tab = Some(id);
+                    }
+                } else if s.hovered_tab == Some(id) {
+                    s.hovered_tab = None;
                 }
-            } else if s.hovered_tab == Some(id) {
-                s.hovered_tab = None;
-            }
-        })
+            },
+        ))
         .a11y_action(
             "pin",
             if pinned { "Unpin tab" } else { "Pin tab" },

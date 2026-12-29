@@ -186,7 +186,9 @@ fn history_entry_row(s: &State, t: &ThemeTokens, index: usize, entry: &HistoryEn
         .press(t.control_pressed)
         .focusable(true)
         .press_on_return()
-        .on_press(move |s: &mut State, _tx: &mut Tx| s.navigate_active(&open_url))
+        .on_press(crate::shell::on(move |s: &mut State, _tx: &mut Tx| {
+            s.navigate_active(&open_url)
+        }))
         .child(
             ui_text(title.clone(), t, 13.5, 560.0, t.text)
                 .truncate_fade()
@@ -225,9 +227,9 @@ fn history_entry_row(s: &State, t: &ThemeTokens, index: usize, entry: &HistoryEn
         .press(t.control_pressed)
         .focusable(true)
         .press_on_return()
-        .on_press(move |s: &mut State, _tx: &mut Tx| {
+        .on_press(crate::shell::on(move |s: &mut State, _tx: &mut Tx| {
             let _ = s.remove_history_entry(&remove_url);
-        })
+        }))
         .child(ui_text("Remove", t, 11.5, 500.0, t.text_secondary).a11y_hidden());
     let remove = focus_border(remove, t, remove_focused, None);
 
@@ -266,25 +268,29 @@ pub(crate) fn history_page(s: &State, t: &ThemeTokens, _tab: &TabState) -> El {
     .fill(t.address_bg)
     .color(t.address_text)
     .placeholder(ui_label("Search history", t), t.address_placeholder)
-    .on_edit(|s: &mut State| &mut s.session.history_query_edit)
-    .on_input_change(|s: &mut State, _tx: &mut Tx| {
+    .on_edit(crate::shell::edit(|s: &mut State| {
+        &mut s.session.history_query_edit
+    }))
+    .on_input_change(crate::shell::on(|s: &mut State, _tx: &mut Tx| {
         let _ = s.history_query_changed();
-    })
-    .on_input_key(|s: &mut State, ev: &KeyEvent, _tx: &mut Tx| match ev.key {
-        Key::Escape => {
-            if s.session.history_query_edit.text.is_empty() {
-                false
-            } else {
-                s.session.history_query_edit.text.clear();
-                let _ = s.history_query_changed();
-                true
+    }))
+    .on_input_key(crate::shell::on_key(
+        |s: &mut State, ev: &KeyEvent, _tx: &mut Tx| match ev.key {
+            Key::Escape => {
+                if s.session.history_query_edit.text.is_empty() {
+                    false
+                } else {
+                    s.session.history_query_edit.text.clear();
+                    let _ = s.history_query_changed();
+                    true
+                }
             }
-        }
-        _ => false,
-    })
-    .on_submit(|s: &mut State, _tx: &mut Tx| {
+            _ => false,
+        },
+    ))
+    .on_submit(crate::shell::on(|s: &mut State, _tx: &mut Tx| {
         let _ = s.submit_history_query();
-    });
+    }));
     page = page.child(focus_border(
         search,
         t,
@@ -359,7 +365,9 @@ fn bookmark_entry_row(s: &State, t: &ThemeTokens, index: usize, bookmark: &Bookm
         .press(t.control_pressed)
         .focusable(true)
         .press_on_return()
-        .on_press(move |s: &mut State, _tx: &mut Tx| s.navigate_active(&open_url))
+        .on_press(crate::shell::on(move |s: &mut State, _tx: &mut Tx| {
+            s.navigate_active(&open_url)
+        }))
         .child(
             ui_text(title.clone(), t, 13.5, 560.0, t.text)
                 .truncate_fade()
@@ -391,9 +399,9 @@ fn bookmark_entry_row(s: &State, t: &ThemeTokens, index: usize, bookmark: &Bookm
         .press(t.control_pressed)
         .focusable(true)
         .press_on_return()
-        .on_press(move |s: &mut State, _tx: &mut Tx| {
+        .on_press(crate::shell::on(move |s: &mut State, _tx: &mut Tx| {
             let _ = s.remove_bookmark(&remove_url);
-        })
+        }))
         .child(ui_text("Remove", t, 11.5, 500.0, t.text_secondary).a11y_hidden());
     let remove = focus_border(remove, t, remove_focused, None);
 
@@ -425,17 +433,21 @@ fn bookmarks_import_panel(s: &State, t: &ThemeTokens) -> El {
     .fill(t.page_card_bg)
     .color(t.address_text)
     .placeholder(ui_label("~/bookmarks.html", t), t.address_placeholder)
-    .on_edit(|s: &mut State| &mut s.session.bookmarks_import_edit)
-    .on_input_key(|s: &mut State, ev: &KeyEvent, _tx: &mut Tx| match ev.key {
-        Key::Escape => {
-            s.cancel_bookmarks_import();
-            true
-        }
-        _ => false,
-    })
-    .on_submit(|s: &mut State, _tx: &mut Tx| {
+    .on_edit(crate::shell::edit(|s: &mut State| {
+        &mut s.session.bookmarks_import_edit
+    }))
+    .on_input_key(crate::shell::on_key(
+        |s: &mut State, ev: &KeyEvent, _tx: &mut Tx| match ev.key {
+            Key::Escape => {
+                s.cancel_bookmarks_import();
+                true
+            }
+            _ => false,
+        },
+    ))
+    .on_submit(crate::shell::on(|s: &mut State, _tx: &mut Tx| {
         let _ = s.import_bookmarks_from_path();
-    });
+    }));
     let input = focus_border(input, t, path_focused, Some(t.address_border));
 
     let cancel_focused = s.focused_key.as_deref() == Some("bookmarks-import-cancel");
@@ -562,6 +574,7 @@ pub(crate) fn bookmarks_page(s: &State, t: &ThemeTokens, _tab: &TabState) -> El 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::Shell;
     use crate::state::State;
     use rune::{Env, Runtime};
     use solene_core::ConfigStore;
@@ -666,14 +679,14 @@ mod tests {
         (state, commands, events)
     }
 
-    fn runtime(state: State) -> Runtime<State> {
+    fn runtime(state: State) -> Runtime<Shell> {
         let mut rt = Runtime::new(
-            state,
-            crate::view::view,
+            crate::shell::Shell::from(state),
+            crate::shell::view,
             (1280.0, 800.0),
             Env::new(true, 1.0),
         );
-        rt.poll = Some(crate::state::poll_state);
+        rt.poll = Some(crate::shell::poll);
         rt
     }
 

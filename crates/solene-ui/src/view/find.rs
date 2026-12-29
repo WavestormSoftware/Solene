@@ -3,11 +3,12 @@
 use rune::{Align, Color, Cx, El, Key, KeyEvent, Tx, icon, row, text_input};
 
 use crate::icons::{ARROW_LEFT, ARROW_RIGHT, SEARCH, X};
+use crate::shell::Shell;
 use crate::state::{State, TOOLBAR_HEIGHT, find_count_text};
 use crate::theme::ThemeTokens;
 use crate::view::widgets::{IconButtonSpec, action_button, input_font, ui_label, ui_text};
 
-pub(crate) fn find_bar(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>, win_w: f32) -> Option<El> {
+pub(crate) fn find_bar(s: &State, t: &ThemeTokens, _cx: &mut Cx<Shell>, win_w: f32) -> Option<El> {
     if !s.find_zoom.find_open {
         return None;
     }
@@ -33,24 +34,32 @@ pub(crate) fn find_bar(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>, win_w: f
         .fill(Color::TRANSPARENT)
         .color(t.address_text)
         .placeholder(ui_label("Find in page", t), t.address_placeholder)
-        .on_edit(|s: &mut State| &mut s.find_zoom.find_edit)
-        .on_input_change(|s: &mut State, _tx: &mut Tx| s.on_find_input_changed())
-        .on_input_key(|s: &mut State, ev: &KeyEvent, _tx: &mut Tx| match ev.key {
-            Key::Enter => {
-                if ev.mods.shift {
-                    s.find_previous();
-                } else {
-                    s.find_next();
+        .on_edit(crate::shell::edit(|s: &mut State| {
+            &mut s.find_zoom.find_edit
+        }))
+        .on_input_change(crate::shell::on(|s: &mut State, _tx: &mut Tx| {
+            s.on_find_input_changed()
+        }))
+        .on_input_key(crate::shell::on_key(
+            |s: &mut State, ev: &KeyEvent, _tx: &mut Tx| match ev.key {
+                Key::Enter => {
+                    if ev.mods.shift {
+                        s.find_previous();
+                    } else {
+                        s.find_next();
+                    }
+                    true
                 }
-                true
-            }
-            Key::Escape => {
-                s.close_find();
-                true
-            }
-            _ => false,
-        })
-        .on_submit(|s: &mut State, _tx: &mut Tx| s.find_next());
+                Key::Escape => {
+                    s.close_find();
+                    true
+                }
+                _ => false,
+            },
+        ))
+        .on_submit(crate::shell::on(|s: &mut State, _tx: &mut Tx| {
+            s.find_next()
+        }));
     let input = crate::view::widgets::focus_border(input, t, input_focused, None);
 
     let prev_focused = s.focused_key.as_deref() == Some("find-prev");
@@ -111,7 +120,9 @@ pub(crate) fn find_bar(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>, win_w: f
                 22.0,
                 Color::BLACK.alpha(if t.dark { 0.45 } else { 0.16 }),
             )
-            .on_escape(|s: &mut State, _tx: &mut Tx| s.close_find())
+            .on_escape(crate::shell::on(|s: &mut State, _tx: &mut Tx| {
+                s.close_find()
+            }))
             .child(icon(&SEARCH, 14.0).color(t.text_muted).a11y_hidden())
             .child(input)
             .child(count)
@@ -124,6 +135,7 @@ pub(crate) fn find_bar(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>, win_w: f
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::Shell;
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
 
@@ -175,10 +187,10 @@ mod tests {
         (state, commands)
     }
 
-    fn runtime(state: State) -> Runtime<State> {
+    fn runtime(state: State) -> Runtime<Shell> {
         Runtime::new(
-            state,
-            crate::view::view,
+            crate::shell::Shell::from(state),
+            crate::shell::view,
             (1280.0, 800.0),
             Env::new(true, 1.0),
         )

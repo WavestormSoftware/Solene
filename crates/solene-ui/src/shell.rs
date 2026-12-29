@@ -9,8 +9,8 @@ use std::collections::{HashMap, VecDeque};
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use rune::{Cx, El, KeyEvent, TextEdit, Tx};
-use solene_core::ViewId;
+use rune::{ClipboardContent, Cx, Drag, El, Ime, KeyEvent, TextEdit, Tx, Waker};
+use solene_core::{TabId, ViewId};
 use solene_engine::{
     BufferRecycler, Engine, EngineCapabilities, EngineCommand, EngineError, EngineEvent,
     WakeCallback,
@@ -24,9 +24,11 @@ pub(crate) const MAIN: &str = "main";
 /// back without a table.
 pub(crate) const WINDOW_SHIFT: u32 = 40;
 
-pub struct Shell {
+pub(crate) struct Shell {
     windows: Vec<(String, State)>,
     focused: usize,
+    opened: u32,
+    waker: Option<Waker>,
 }
 
 impl From<State> for Shell {
@@ -34,6 +36,8 @@ impl From<State> for Shell {
         Self {
             windows: vec![(MAIN.to_string(), state)],
             focused: 0,
+            opened: 0,
+            waker: None,
         }
     }
 }
@@ -98,7 +102,7 @@ impl Shell {
         self.focused = self.index(key);
     }
 
-    pub(crate) fn move_tab(&mut self, from: &str, to: &str, tab: solene_core::TabId) -> bool {
+    pub(crate) fn move_tab(&mut self, from: &str, to: &str, tab: TabId) -> bool {
         let find = |key: &str| self.windows.iter().position(|(name, _)| name == key);
         let (Some(from), Some(to)) = (find(from), find(to)) else {
             return false;
@@ -109,7 +113,8 @@ impl Shell {
         let Some(moved) = self.windows[from].1.detach_tab(tab) else {
             return false;
         };
-        self.windows[to].1.attach_tab(moved);
+        let hub = self.windows[to].1.hub.clone();
+        self.windows[to].1.attach_tab(moved, hub.as_deref());
         true
     }
 }
@@ -144,10 +149,158 @@ pub(crate) fn on_key<R: 'static>(
     }
 }
 
+/// [`on`] for answers from the clipboard.
+pub(crate) fn on_clipboard(
+    f: impl Fn(&mut State, &ClipboardContent, &mut Tx) + 'static,
+) -> impl Fn(&mut Shell, &ClipboardContent, &mut Tx) + 'static {
+    move |shell, content, tx| {
+        let index = shell.index(tx.window_key());
+        f(&mut shell.windows[index].1, content, tx)
+    }
+}
+
+/// [`on`] for drags.
+pub(crate) fn on_drag(
+    f: impl Fn(&mut State, &mut Drag, &mut Tx) + 'static,
+) -> impl Fn(&mut Shell, &mut Drag, &mut Tx) + 'static {
+    move |shell, drag, tx| {
+        let index = shell.index(tx.window_key());
+        f(&mut shell.windows[index].1, drag, tx)
+    }
+}
+
+/// [`on`] for handlers without a transaction. They run on input, so the
+/// focused window is the right one.
+pub(crate) fn on0<R: 'static>(
+    f: impl Fn(&mut State) -> R + 'static,
+) -> impl Fn(&mut Shell) -> R + 'static {
+    move |shell| f(shell)
+}
+
 /// The text a field edits. Typing always happens in the focused window.
 pub(crate) fn edit(
     f: impl Fn(&mut State) -> &mut TextEdit + 'static,
 ) -> impl Fn(&mut Shell) -> &mut TextEdit + 'static {
+    move |shell| f(shell)
+}
+
+// ---------------------------------------------------------------- hooks
+
+pub(crate) fn setup(shell: &mut Shell, waker: Waker) {
+    crate::state::setup_state(shell, waker.clone());
+    shell.waker = Some(waker);
+}
+
+pub(crate) fn poll(shell: &mut Shell, t: f64, tx: &mut Tx) -> bool {
+    let key = tx.window_key().map(str::to_string);
+    let index = shell.index(key.as_deref());
+    let mut changed = crate::state::poll_state(&mut shell.windows[index].1, t, tx);
+    for ask in std::mem::take(&mut shell.windows[index].1.asks) {
+        shell.answer(index, ask, tx);
+        changed = true;
+    }
+    changed
+}
+
+pub(crate) fn key(shell: &mut Shell, event: &KeyEvent, tx: &mut Tx) -> bool {
+    on_key(crate::state::on_app_key)(shell, event, tx)
+}
+
+pub(crate) fn focus(shell: &mut Shell, focused: bool, tx: &mut Tx) {
+    if focused {
+        let key = tx.window_key().map(str::to_string);
+        shell.focus(key.as_deref());
+    }
+    on1(crate::state::window_focus_hook)(shell, focused, tx);
+}
+
+pub(crate) fn visibility(shell: &mut Shell, visible: bool, tx: &mut Tx) {
+    on1(crate::state::window_visibility_hook)(shell, visible, tx);
+}
+
+pub(crate) fn ime(shell: &mut Shell, ime: &Ime, tx: &mut Tx) -> bool {
+    let index = shell.index(tx.window_key());
+    crate::state::app_ime_hook(&mut shell.windows[index].1, ime, tx)
+}
+
+pub(crate) fn clipboard(shell: &mut Shell, tx: &mut Tx) {
+    on(crate::state::app_clipboard_change_hook)(shell, tx);
+}
+
+pub(crate) fn closed(shell: &mut Shell, tx: &mut Tx) {
+    let key = tx.window_key().unwrap_or(MAIN).to_string();
+    if shell.windows.len() == 1 {
+        shell.leave();
+        tx.quit();
+        return;
+    }
+    if let Some(mut state) = shell.remove(&key) {
+        state.window_closed();
+    }
+}
+
+pub(crate) fn quit(shell: &mut Shell, _tx: &mut Tx) {
+    shell.leave();
+}
+
+/// What a window asks of the app, because it needs more than itself.
+pub(crate) enum Ask {
+    /// A new window, with a tab from this one or an address.
+    Window {
+        tab: Option<TabId>,
+        url: Option<String>,
+    },
+    MoveTab {
+        tab: TabId,
+        window: String,
+    },
+}
+
+impl Shell {
+    fn answer(&mut self, from: usize, ask: Ask, tx: &mut Tx) {
+        match ask {
+            Ask::Window { tab, url } => {
+                let Some(hub) = self.windows[from].1.hub.clone() else {
+                    return;
+                };
+                self.opened += 1;
+                let id = self.opened;
+                let mut state = self.windows[from].1.sibling(hub.port(id), id);
+                if let Some(moved) = tab.and_then(|tab| self.windows[from].1.detach_tab(tab)) {
+                    state.adopt_only_tab(moved, &hub);
+                } else if let Some(url) = url {
+                    state.navigate_active(&url);
+                }
+                if let Some(waker) = &self.waker {
+                    state.install_render_waker(waker.clone());
+                }
+                let key = format!("window-{id}");
+                self.add(key.clone(), state);
+                tx.open_shared_window(crate::app::window_spec(key));
+            }
+            Ask::MoveTab { tab, window } => {
+                let from = self.windows[from].0.clone();
+                self.move_tab(&from, &window, tab);
+            }
+        }
+    }
+
+    /// Save everything and stop the engine. Runs on every way out.
+    fn leave(&mut self) {
+        for (_, state) in &mut self.windows {
+            state.send_closing_extension_window_report();
+            state.save_session_on_exit();
+        }
+        for (_, state) in &mut self.windows {
+            let _ = state.engine.shutdown();
+        }
+    }
+}
+
+/// [`edit`] for a field that may be gone.
+pub(crate) fn edit_opt(
+    f: impl Fn(&mut State) -> Option<&mut TextEdit> + 'static,
+) -> impl Fn(&mut Shell) -> Option<&mut TextEdit> + 'static {
     move |shell| f(shell)
 }
 
@@ -220,9 +373,13 @@ impl Routes {
         let owner = event
             .request_id()
             .map(|id| (id.get() >> WINDOW_SHIFT) as u32)
-            .or_else(|| event.view_id().and_then(|view| self.views.get(&view).copied()));
+            .or_else(|| {
+                event
+                    .view_id()
+                    .and_then(|view| self.views.get(&view).copied())
+            });
         if let EngineEvent::Reply {
-            result: Ok(EngineReply::ViewCreated { view_id }),
+            reply: Ok(EngineReply::ViewCreated { view_id }),
             ..
         } = &event
             && let Some(owner) = owner
@@ -291,6 +448,10 @@ impl Engine for Port {
         routes.queues.remove(&self.window);
         let last = routes.queues.is_empty();
         drop(routes);
-        if last { self.hub.engine.shutdown() } else { Ok(()) }
+        if last {
+            self.hub.engine.shutdown()
+        } else {
+            Ok(())
+        }
     }
 }

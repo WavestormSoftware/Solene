@@ -137,6 +137,20 @@ pub fn bindings(config: &Config) -> BTreeMap<String, String> {
     map
 }
 
+/// The action a pressed chord runs. `+` and `-` come in with Shift on some
+/// layouts and without it on others.
+pub fn action_for(config: &Config, chord: &str) -> Option<String> {
+    let map = bindings(config);
+    let action = map.get(chord).or_else(|| {
+        map.get(match chord {
+            "ctrl+shift+=" | "ctrl+shift++" | "ctrl++" => "ctrl+=",
+            "ctrl+shift+-" | "ctrl+_" | "ctrl+shift+_" => "ctrl+-",
+            _ => return None,
+        })
+    })?;
+    (action != UNBOUND).then(|| action.clone())
+}
+
 /// Chords for one action: the user's own first, then defaults in their listed
 /// order. The first one is shown in menus and tooltips.
 pub fn chords_for(config: &Config, action: &str) -> Vec<String> {

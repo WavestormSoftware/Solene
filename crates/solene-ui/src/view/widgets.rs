@@ -208,7 +208,9 @@ pub(crate) fn action_button(
         .focusable(spec.enabled)
         .disabled(!spec.enabled)
         .press_on_return()
-        .on_press(move |s: &mut State, tx: &mut rune::Tx| on_press(s, tx))
+        .on_press(crate::shell::on(move |s: &mut State, tx: &mut rune::Tx| {
+            on_press(s, tx)
+        }))
         .child(icon(spec.icon, spec.icon_size).color(color).a11y_hidden());
     if let Some(description) = spec.description {
         button = button.description(description);
@@ -239,7 +241,9 @@ pub(crate) fn primary_button(
         .press(t.divider)
         .focusable(true)
         .press_on_return()
-        .on_press(move |s: &mut State, tx: &mut rune::Tx| on_press(s, tx));
+        .on_press(crate::shell::on(move |s: &mut State, tx: &mut rune::Tx| {
+            on_press(s, tx)
+        }));
     if let Some(icon_static) = leading_icon {
         button = button.child(icon(icon_static, 15.0).color(t.text).a11y_hidden());
     }

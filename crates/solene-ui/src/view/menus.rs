@@ -14,7 +14,9 @@ pub(crate) fn menu_scrim(t: &ThemeTokens) -> El {
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .hit()
         .fill(t.page_bg.alpha(0.01))
-        .on_background_press(|s: &mut State, tx: &mut Tx| s.close_menu(Some(tx)))
+        .on_background_press(crate::shell::on(|s: &mut State, tx: &mut Tx| {
+            s.close_menu(Some(tx))
+        }))
         .a11y_hidden()
 }
 
@@ -44,7 +46,9 @@ pub(crate) fn menu_panel(s: &State, t: &ThemeTokens) -> El {
             18.0,
             Color::BLACK.alpha(if t.dark { 0.45 } else { 0.14 }),
         )
-        .on_escape(|s: &mut State, tx: &mut Tx| s.close_menu(Some(tx)));
+        .on_escape(crate::shell::on(|s: &mut State, tx: &mut Tx| {
+            s.close_menu(Some(tx))
+        }));
 
     match kind {
         MenuKind::Main => main_menu(s, t, panel),
@@ -157,9 +161,9 @@ fn menu_item(
         item = item.description(detail_text.clone());
     }
     if enabled {
-        item = item.on_press(move |s: &mut State, tx: &mut Tx| {
+        item = item.on_press(crate::shell::on(move |s: &mut State, tx: &mut Tx| {
             on_press(s, tx);
-        });
+        }));
     }
     if let Some(glyph_static) = glyph {
         item = item.child(icon(glyph_static, 14.0).color(color).a11y_hidden());

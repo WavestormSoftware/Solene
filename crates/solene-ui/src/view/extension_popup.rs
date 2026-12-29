@@ -33,31 +33,45 @@ fn aux_surface_el(key: &'static str, label: &'static str, view_id: ViewId, s: &S
         .focusable(true)
         .no_focus_ring()
         .cursor(s.aux_cursor(view_id))
-        .on_focus_change(move |s: &mut State, focused: bool, _tx: &mut Tx| {
-            s.on_aux_focus_change(view_id, focused);
-        })
-        .on_pointer_move_local(move |s: &mut State, ev: PointerEvent, tx: &mut Tx| {
-            s.on_aux_pointer_move(view_id, ev, tx);
-        })
-        .on_hover_change(move |s: &mut State, inside: bool, tx: &mut Tx| {
-            s.on_aux_hover_change(view_id, inside, tx);
-        })
+        .on_focus_change(crate::shell::on1(
+            move |s: &mut State, focused: bool, _tx: &mut Tx| {
+                s.on_aux_focus_change(view_id, focused);
+            },
+        ))
+        .on_pointer_move_local(crate::shell::on1(
+            move |s: &mut State, ev: PointerEvent, tx: &mut Tx| {
+                s.on_aux_pointer_move(view_id, ev, tx);
+            },
+        ))
+        .on_hover_change(crate::shell::on1(
+            move |s: &mut State, inside: bool, tx: &mut Tx| {
+                s.on_aux_hover_change(view_id, inside, tx);
+            },
+        ))
         .pointer_buttons([
             PointerButton::Middle,
             PointerButton::Secondary,
             PointerButton::Back,
             PointerButton::Forward,
         ])
-        .on_drag(move |s: &mut State, drag: &mut Drag, tx: &mut Tx| {
-            s.on_aux_pointer_drag(view_id, drag, tx);
-        })
-        .on_wheel(move |s: &mut State, ev: WheelEvent, tx: &mut Tx| s.on_aux_wheel(view_id, ev, tx))
-        .on_key(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
-            tx.focused() == Some(key) && s.on_aux_key_down(view_id, ev, tx)
-        })
-        .on_key_up(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
-            tx.focused() == Some(key) && s.on_aux_key_up(view_id, ev, tx)
-        });
+        .on_drag(crate::shell::on_drag(
+            move |s: &mut State, drag: &mut Drag, tx: &mut Tx| {
+                s.on_aux_pointer_drag(view_id, drag, tx);
+            },
+        ))
+        .on_wheel(crate::shell::on1(
+            move |s: &mut State, ev: WheelEvent, tx: &mut Tx| s.on_aux_wheel(view_id, ev, tx),
+        ))
+        .on_key(crate::shell::on_key(
+            move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+                tx.focused() == Some(key) && s.on_aux_key_down(view_id, ev, tx)
+            },
+        ))
+        .on_key_up(crate::shell::on_key(
+            move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+                tx.focused() == Some(key) && s.on_aux_key_up(view_id, ev, tx)
+            },
+        ));
     if let Some(surface) = s.extension_aux_surface(view_id) {
         surface_el = surface_el.native_surface(surface, SurfaceFit::Stretch);
     }
@@ -87,9 +101,9 @@ pub(crate) fn popup_scrim(s: &State, t: &ThemeTokens) -> Option<El> {
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .hit()
             .fill(Color::BLACK.alpha(if t.dark { 0.16 } else { 0.08 }))
-            .on_background_press(|s: &mut State, _tx: &mut Tx| {
+            .on_background_press(crate::shell::on(|s: &mut State, _tx: &mut Tx| {
                 s.close_extension_popup();
-            })
+            }))
             .a11y_hidden(),
     )
 }
@@ -169,9 +183,9 @@ pub(crate) fn popup_panel(s: &State, t: &ThemeTokens) -> Option<El> {
                 24.0,
                 Color::BLACK.alpha(if t.dark { 0.5 } else { 0.18 }),
             )
-            .on_escape(|s: &mut State, _tx: &mut Tx| {
+            .on_escape(crate::shell::on(|s: &mut State, _tx: &mut Tx| {
                 s.close_extension_popup();
-            })
+            }))
             .child(body),
     )
 }
@@ -206,9 +220,9 @@ pub(crate) fn sidebar_panel(s: &State, t: &ThemeTokens, scale: f32) -> Option<El
         .press(t.control_pressed)
         .focusable(true)
         .press_on_return()
-        .on_press(|s: &mut State, _tx: &mut Tx| {
+        .on_press(crate::shell::on(|s: &mut State, _tx: &mut Tx| {
             s.close_extension_sidebar();
-        })
+        }))
         .child(icon(&X, 14.0).color(t.text_secondary).a11y_hidden());
     let close_button = focus_border(close_button, t, close_focused, None);
 
@@ -218,9 +232,11 @@ pub(crate) fn sidebar_panel(s: &State, t: &ThemeTokens, scale: f32) -> Option<El
         .grow(1.0)
         .min_h(0.0)
         .fill(t.page_bg)
-        .on_drawn_layout_tx(move |s: &mut State, rect: [f32; 4], _tx: &mut Tx| {
-            s.resize_extension_sidebar_panel(view_id, rect, scale);
-        });
+        .on_drawn_layout_tx(crate::shell::on1(
+            move |s: &mut State, rect: [f32; 4], _tx: &mut Tx| {
+                s.resize_extension_sidebar_panel(view_id, rect, scale);
+            },
+        ));
     if !has_frame(s, view_id) {
         body = body.child(
             col()
@@ -285,6 +301,7 @@ pub(crate) fn sidebar_panel(s: &State, t: &ThemeTokens, scale: f32) -> Option<El
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::Shell;
     use crate::state::{on_app_key, poll_state};
     use rune::{Env, Key, KeyEvent, Mods, Runtime};
     use solene_core::{LoadState, ViewId};
@@ -395,7 +412,7 @@ mod tests {
         )
     }
 
-    fn setup(popup: bool, sidebar: bool) -> (Runtime<State>, CommandLog) {
+    fn setup(popup: bool, sidebar: bool) -> (Runtime<Shell>, CommandLog) {
         let (mut state, commands) = fake_state();
         let tab = state.browser.active_tab_id().unwrap();
         if let Some(tab) = state.browser.tab_mut(tab) {
@@ -408,17 +425,17 @@ mod tests {
         state.extensions.started = false;
         let _ = take_commands(&commands);
         let mut rt = Runtime::new(
-            state,
-            crate::view::view,
+            crate::shell::Shell::from(state),
+            crate::shell::view,
             (1280.0, 800.0),
             Env::new(true, 1.0),
         );
-        rt.poll = Some(poll_state);
-        rt.on_key = Some(on_app_key);
+        rt.poll = Some(crate::shell::poll);
+        rt.on_key = Some(crate::shell::key);
         (rt, commands)
     }
 
-    fn click_at(rt: &mut Runtime<State>, x: f32, y: f32) {
+    fn click_at(rt: &mut Runtime<Shell>, x: f32, y: f32) {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.0);

@@ -1480,7 +1480,7 @@ impl State {
         let Some(view_id) = self.browser.active_tab().and_then(|tab| tab.view) else {
             return;
         };
-        tx.read_clipboard(
+        tx.read_clipboard(crate::shell::on_clipboard(
             move |s: &mut State, content: &ClipboardContent, _tx: &mut Tx| {
                 // The clipboard read is asynchronous (for example the X11
                 // owner may answer later). Abandon the paste if the tab was
@@ -1502,7 +1502,7 @@ impl State {
                     view_id,
                 });
             },
-        );
+        ));
     }
 
     /// Drop queued dialogs that belonged to a view that closed or crashed, so
@@ -1533,13 +1533,13 @@ impl State {
     /// Mirror the system clipboard into the engine so page reads, pastes and
     /// `navigator.clipboard.readText()` see changes made outside Solene.
     pub(crate) fn sync_clipboard_from_system(&mut self, tx: &mut Tx) {
-        tx.read_clipboard(
+        tx.read_clipboard(crate::shell::on_clipboard(
             move |s: &mut State, content: &ClipboardContent, _tx: &mut Tx| {
                 let text = content.text().to_string();
                 let request_id = s.next_request();
                 s.send_untracked(EngineCommand::SetClipboardText { request_id, text });
             },
-        );
+        ));
     }
 
     pub(crate) fn flush_basics_side_effects(&mut self, tx: &mut Tx) {
@@ -1903,10 +1903,10 @@ mod tests {
         events.lock().unwrap().push_back(event);
     }
 
-    fn runtime(state: State) -> Runtime<State> {
+    fn runtime(state: State) -> Runtime<crate::shell::Shell> {
         Runtime::new(
-            state,
-            crate::view::view,
+            crate::shell::Shell::from(state),
+            crate::shell::view,
             (1280.0, 800.0),
             Env::new(true, 1.0),
         )
@@ -2204,14 +2204,14 @@ mod tests {
     fn first_poll_and_clipboard_hook_mirror_system_clipboard() {
         let (state, commands, _events) = fake_state();
         let mut rt = runtime(state);
-        rt.poll = Some(crate::state::poll_state);
+        rt.poll = Some(crate::shell::poll);
         rt.frame(0.0);
         let reads = rt.take_clipboard_read_requests();
         assert_eq!(reads.len(), 1, "the first poll primes the engine clipboard");
         assert!(rt.complete_clipboard_read(reads[0].id, ClipboardContent::new("initial")));
         rt.frame(0.0);
 
-        rt.update(crate::state::app_clipboard_change_hook);
+        rt.update(crate::shell::clipboard);
         let reads = rt.take_clipboard_read_requests();
         assert_eq!(reads.len(), 1, "the OS clipboard hook reads the new text");
         assert!(rt.complete_clipboard_read(reads[0].id, ClipboardContent::new("changed")));
@@ -2415,7 +2415,7 @@ mod tests {
         (state, commands, events)
     }
 
-    fn focused_key(rt: &Runtime<State>) -> Option<String> {
+    fn focused_key(rt: &Runtime<crate::shell::Shell>) -> Option<String> {
         rt.elements()
             .into_iter()
             .find(|element| element.focused)
@@ -2464,7 +2464,7 @@ mod tests {
             assert!(take_commands(&commands).is_empty());
 
             let mut rt = runtime(state);
-            rt.poll = Some(crate::state::poll_state);
+            rt.poll = Some(crate::shell::poll);
             rt.frame(0.0);
             rt.frame(0.0);
             assert!(rt.find("prompt-card").is_some());
@@ -2543,7 +2543,7 @@ mod tests {
         assert!(prompt.allow_label.is_empty());
         assert!(prompt.extra_label.is_none());
         let mut rt = runtime(state);
-        rt.poll = Some(crate::state::poll_state);
+        rt.poll = Some(crate::shell::poll);
         rt.frame(0.0);
         rt.frame(0.0);
         assert!(rt.find("prompt-safe").is_some());
@@ -2649,7 +2649,7 @@ mod tests {
         assert!(take_commands(&commands).is_empty());
 
         let mut rt = runtime(state);
-        rt.poll = Some(crate::state::poll_state);
+        rt.poll = Some(crate::shell::poll);
         rt.frame(0.0);
         rt.frame(0.0);
         for key in [
@@ -2794,7 +2794,7 @@ mod tests {
         );
 
         let mut rt = runtime(state);
-        rt.poll = Some(crate::state::poll_state);
+        rt.poll = Some(crate::shell::poll);
         rt.frame(0.0);
         rt.frame(0.0);
         for key in [
@@ -2867,7 +2867,7 @@ mod tests {
         );
 
         let mut rt = runtime(state);
-        rt.poll = Some(crate::state::poll_state);
+        rt.poll = Some(crate::shell::poll);
         rt.frame(0.0);
         rt.key(KeyEvent {
             key: Key::Escape,
@@ -2907,7 +2907,7 @@ mod tests {
         assert!(take_commands(&commands).is_empty());
 
         let mut rt = runtime(state);
-        rt.poll = Some(crate::state::poll_state);
+        rt.poll = Some(crate::shell::poll);
         rt.frame(0.0);
         rt.frame(0.0);
         assert!(rt.find("prompt-path-input").is_some());
@@ -3081,8 +3081,8 @@ mod tests {
         );
         assert!(state.drain_engine());
         let mut rt = rune::Runtime::new(
-            state,
-            crate::view::view,
+            crate::shell::Shell::from(state),
+            crate::shell::view,
             (1280.0, 800.0),
             rune::Env::new(true, 1.0),
         );

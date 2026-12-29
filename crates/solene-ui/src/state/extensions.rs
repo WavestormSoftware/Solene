@@ -839,7 +839,7 @@ pub(crate) fn normalize_shortcut(chord: &str) -> String {
 pub(crate) fn reserved_browser_shortcuts(config: &Config) -> Vec<String> {
     let mut chords = Vec::new();
     let mut seen = BTreeSet::new();
-    for chord in effective_binding_map(config).into_keys() {
+    for chord in solene_core::keys::bindings(config).into_keys() {
         let normalized = normalize_shortcut(&chord);
         if !normalized.is_empty() && seen.insert(normalized) {
             chords.push(chord);

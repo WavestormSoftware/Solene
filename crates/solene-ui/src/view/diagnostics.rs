@@ -197,11 +197,11 @@ pub(crate) fn diagnostics_page(s: &State, t: &ThemeTokens, _tab: &TabState) -> E
                         .hover(t.control_pressed)
                         .focusable(true)
                         .press_on_return()
-                        .on_press(move |state: &mut State, tx: &mut Tx| {
+                        .on_press(crate::shell::on(move |state: &mut State, tx: &mut Tx| {
                             if state.retry_gpu_all_views() {
                                 tx.wake_after(std::time::Duration::ZERO);
                             }
-                        })
+                        }))
                         .child(ui_text("Retry GPU frames", t, 12.5, 550.0, t.text).a11y_hidden()),
                 )
                 .child(
@@ -217,11 +217,11 @@ pub(crate) fn diagnostics_page(s: &State, t: &ThemeTokens, _tab: &TabState) -> E
                         .hover(t.control_pressed)
                         .focusable(true)
                         .press_on_return()
-                        .on_press(move |state: &mut State, tx: &mut Tx| {
+                        .on_press(crate::shell::on(move |state: &mut State, tx: &mut Tx| {
                             if state.force_cpu_for_all_views() {
                                 tx.wake_after(std::time::Duration::ZERO);
                             }
-                        })
+                        }))
                         .child(ui_text("Use CPU frames", t, 12.5, 550.0, t.text).a11y_hidden()),
                 ),
         );
@@ -359,12 +359,12 @@ mod tests {
         state.gpu.frames_cpu = 3;
         state.navigate_active("solene://diagnostics");
         let mut rt = Runtime::new(
-            state,
-            crate::view::view,
+            crate::shell::Shell::from(state),
+            crate::shell::view,
             (1280.0, 800.0),
             Env::new(true, 3.0),
         );
-        rt.poll = Some(crate::state::poll_state);
+        rt.poll = Some(crate::shell::poll);
         rt.frame(0.0);
         rt.frame(0.0);
         assert!(rt.find("diagnostics-page").is_some());

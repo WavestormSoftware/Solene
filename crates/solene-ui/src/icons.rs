@@ -118,7 +118,7 @@ lucide!(TRASH_2, "trash-2");
 lucide!(TYPE, "type");
 lucide!(UNDO_2, "undo-2");
 lucide!(UPLOAD, "upload");
-lucide!(USER, "user");
+lucide!(PERSON, "user");
 lucide!(VENETIAN_MASK, "venetian-mask");
 lucide!(VIDEO, "video");
 lucide!(VOLUME_2, "volume-2");

@@ -47,6 +47,7 @@ mod scenes;
 mod session;
 mod settings;
 mod tabs;
+mod windows;
 
 #[cfg(test)]
 mod tests;
@@ -65,6 +66,7 @@ pub(crate) use scenes::*;
 pub(crate) use session::*;
 pub(crate) use settings::*;
 pub(crate) use tabs::*;
+pub(crate) use windows::*;
 
 #[cfg(test)]
 pub(crate) fn next_test_id() -> u64 {
@@ -150,6 +152,10 @@ pub(crate) struct State {
     pub config_error: Option<ConfigError>,
     pub(crate) theme_error: Option<String>,
     pub engine: Box<dyn Engine>,
+    /// Shared with the other windows; absent in tests.
+    pub(crate) hub: Option<Arc<crate::shell::Hub>>,
+    window_id: u32,
+    pub(crate) asks: Vec<crate::shell::Ask>,
     next_request_id: u64,
     pending: HashMap<RequestId, PendingRequest>,
     pending_creates: HashMap<TabId, PendingCreate>,
@@ -312,6 +318,9 @@ impl State {
             config_error,
             theme_error: None,
             engine,
+            hub: None,
+            window_id: 0,
+            asks: Vec::new(),
             next_request_id: 1,
             pending: HashMap::new(),
             pending_creates: HashMap::new(),
@@ -546,11 +555,7 @@ impl State {
     }
 
     pub(crate) fn shortcut_label(&self, action: &str) -> Option<String> {
-        self.config
-            .keys
-            .iter()
-            .find(|(_, value)| value.as_str() == action)
-            .map(|(chord, _)| format_chord(chord))
+        solene_core::keys::shortcut(&self.config, action)
     }
 
     pub(crate) fn suggestions(&self) -> Vec<Suggestion> {
@@ -565,8 +570,10 @@ impl State {
     }
 
     pub(crate) fn next_request(&mut self) -> RequestId {
-        let id = RequestId::new(self.next_request_id);
-        self.next_request_id = self.next_request_id.wrapping_add(1).max(1);
+        let window = u64::from(self.window_id) << crate::shell::WINDOW_SHIFT;
+        let id = RequestId::new(window | self.next_request_id);
+        self.next_request_id =
+            ((self.next_request_id + 1) & ((1 << crate::shell::WINDOW_SHIFT) - 1)).max(1);
         id
     }
 
@@ -701,6 +708,7 @@ impl State {
                 view_id,
                 can_go_back,
                 can_go_forward,
+                ..
             } => {
                 let Some(tab_id) = self.tab_for_view(view_id) else {
                     return false;

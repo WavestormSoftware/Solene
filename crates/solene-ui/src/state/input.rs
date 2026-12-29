@@ -833,7 +833,7 @@ impl State {
     }
 
     pub(crate) fn request_view_paste(&mut self, view_id: ViewId, tx: &mut Tx) {
-        tx.read_clipboard(
+        tx.read_clipboard(crate::shell::on_clipboard(
             move |s: &mut State, content: &rune::ClipboardContent, _tx: &mut Tx| {
                 if !s.aux_view_accepts_input(view_id) {
                     return;
@@ -850,7 +850,7 @@ impl State {
                     view_id,
                 });
             },
-        );
+        ));
     }
 
     pub(crate) fn on_app_ime(&mut self, ime: &Ime, _tx: &mut Tx) -> bool {

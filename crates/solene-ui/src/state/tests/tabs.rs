@@ -152,6 +152,8 @@ fn navigation_creates_views_and_maps_engine_events() {
             view_id: ViewId::new(7),
             can_go_back: false,
             can_go_forward: true,
+            position: 1,
+            length: 3,
         },
     );
     queue(
@@ -542,13 +544,13 @@ fn tab_key_moves_focus_off_a_failed_page_shell() {
 
     let (state, _commands, _events) = fake_state();
     let mut rt = Runtime::new(
-        state,
-        crate::view::view,
+        crate::shell::Shell::from(state),
+        crate::shell::view,
         (1280.0, 800.0),
         Env::new(true, 1.0),
     );
-    rt.poll = Some(poll_state);
-    rt.on_key = Some(on_app_key);
+    rt.poll = Some(crate::shell::poll);
+    rt.on_key = Some(crate::shell::key);
     rt.update(|s, tx| {
         let tab = s.browser.active_tab_id().unwrap();
         if let Some(tab) = s.browser.tab_mut(tab) {

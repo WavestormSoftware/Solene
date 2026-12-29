@@ -43,7 +43,9 @@ fn download_button(
         .press(press)
         .focusable(true)
         .press_on_return()
-        .on_press(move |s: &mut State, tx: &mut Tx| on_press(s, tx))
+        .on_press(crate::shell::on(move |s: &mut State, tx: &mut Tx| {
+            on_press(s, tx)
+        }))
         .child(ui_text(label, t, 12.0, 600.0, text_color).a11y_hidden());
     focus_border(button, t, focused, None)
 }
