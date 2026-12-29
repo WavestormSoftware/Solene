@@ -156,6 +156,8 @@ pub(crate) struct State {
     pub(crate) hub: Option<Arc<crate::shell::Hub>>,
     window_id: u32,
     pub(crate) asks: Vec<crate::shell::Ask>,
+    /// The select or panel that is open, by the key of what opened it.
+    pub(crate) popover: Option<String>,
     /// The desktop can show what is behind the window.
     pub(crate) see_through: bool,
     next_request_id: u64,
@@ -323,6 +325,7 @@ impl State {
             hub: None,
             window_id: 0,
             asks: Vec::new(),
+            popover: None,
             see_through: false,
             next_request_id: 1,
             pending: HashMap::new(),
@@ -570,6 +573,24 @@ impl State {
             &self.address_edit.text,
             !self.engine.capabilities().dmabuf_frames,
         )
+    }
+
+    pub(crate) fn motion(&self) -> crate::theme::Motion {
+        crate::theme::Motion::from_setting(&self.config.text("appearance.motion"))
+    }
+
+    pub(crate) fn toggle_popover(&mut self, key: &str, tx: &mut Tx) {
+        self.popover = match self.popover.take() {
+            Some(open) if open == key => None,
+            _ => Some(key.to_string()),
+        };
+        tx.motion(self.motion().standard());
+    }
+
+    pub(crate) fn close_popover(&mut self, tx: &mut Tx) {
+        if self.popover.take().is_some() {
+            tx.motion(self.motion().standard());
+        }
     }
 
     pub(crate) fn next_request(&mut self) -> RequestId {
