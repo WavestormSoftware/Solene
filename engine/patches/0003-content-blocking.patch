@@ -893,7 +893,7 @@ index d31bb243..a4453a63 100644
      if (!host.has_value())
          return connect(request, protocols, client, loader_config);
 diff --git a/Libraries/LibWebView/Application.cpp b/Libraries/LibWebView/Application.cpp
-index 3aba958a..c9562c8c 100644
+index aa190d40..454d10cb 100644
 --- a/Libraries/LibWebView/Application.cpp
 +++ b/Libraries/LibWebView/Application.cpp
 @@ -15,6 +15,7 @@
@@ -920,7 +920,7 @@ index 3aba958a..c9562c8c 100644
  #include <LibURL/ExtensionScheme.h>
  #include <LibURL/InternalURLs.h>
  #include <LibURL/Parser.h>
-@@ -148,6 +151,8 @@ namespace WebView {
+@@ -149,6 +152,8 @@ namespace WebView {
  
  static constexpr size_t maximum_content_blocker_list_size = 64 * MiB;
  static constexpr size_t maximum_combined_content_blocker_list_size = 256 * MiB;
@@ -929,7 +929,7 @@ index 3aba958a..c9562c8c 100644
  
  Application* Application::s_the = nullptr;
  
-@@ -886,13 +891,9 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
+@@ -888,13 +893,9 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
      if (m_web_content_options.file_scheme_urls_have_tuple_origins == FileSchemeUrlsHaveTupleOrigins::Yes)
          URL::set_file_scheme_urls_have_tuple_origins();
  
@@ -944,7 +944,7 @@ index 3aba958a..c9562c8c 100644
      if (captures_browser_crashes())
          CrashReportOutbox::the().start_removing_expired_reports();
  
-@@ -1681,57 +1682,200 @@ void Application::rebuild_content_blocker_list_paths()
+@@ -1683,57 +1684,200 @@ void Application::rebuild_content_blocker_list_paths()
      }
  }
  
@@ -1183,7 +1183,7 @@ index 3aba958a..c9562c8c 100644
  }
  
  HashTable<String> Application::sites_without_content_blocking() const
-@@ -1929,14 +2073,38 @@ ErrorOr<void> Application::import_local_content_blocker_list(String name, String
+@@ -1931,14 +2075,38 @@ ErrorOr<void> Application::import_local_content_blocker_list(String name, String
      return {};
  }
  
@@ -1223,7 +1223,7 @@ index 3aba958a..c9562c8c 100644
  }
  
  void Application::open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTab activate_tab, ViewImplementation const* source_view) const
-@@ -2009,8 +2177,8 @@ ErrorOr<NonnullRefPtr<WebContentClient>> Application::create_web_content_client(
+@@ -2011,8 +2179,8 @@ ErrorOr<NonnullRefPtr<WebContentClient>> Application::create_web_content_client(
      if (auto* webdriver_bidi = WebDriverBiDi::the(); webdriver_bidi && webdriver_bidi->session_state().is_active)
          webdriver_bidi->push_session_state_for_client(*client);
  
@@ -1234,7 +1234,7 @@ index 3aba958a..c9562c8c 100644
      if (auto observed_urls = ExtensionWebRequests::urls_that_extensions_observe(client->is_private()); !observed_urls.is_empty())
          client->async_set_urls_that_extensions_observe(Vector<String> { observed_urls });
  
-@@ -4690,7 +4858,7 @@ bool Application::content_blocking_enabled() const
+@@ -4716,7 +4884,7 @@ bool Application::content_blocking_enabled() const
  
  bool Application::has_content_blocking_rules() const
  {
@@ -1243,7 +1243,7 @@ index 3aba958a..c9562c8c 100644
  }
  
  void Application::apply_content_blocking_policy(WebContentPage& page)
-@@ -4707,12 +4875,7 @@ void Application::content_blocker_settings_changed(Badge<ApplicationSettingsObse
+@@ -4733,12 +4901,7 @@ void Application::content_blocker_settings_changed(Badge<ApplicationSettingsObse
  void Application::apply_content_blocker_settings()
  {
      rebuild_content_blocker_list_paths();
@@ -1257,7 +1257,7 @@ index 3aba958a..c9562c8c 100644
  
      auto enabled = content_blocking_enabled();
      auto disabled_sites = m_settings->content_blocker_disabled_sites().values();
-@@ -4722,10 +4885,9 @@ void Application::apply_content_blocker_settings()
+@@ -4748,10 +4911,9 @@ void Application::apply_content_blocker_settings()
              client.async_set_content_blocking_policy(page.id(), enabled, disabled_sites);
              return IterationDecision::Continue;
          });
@@ -1270,7 +1270,7 @@ index 3aba958a..c9562c8c 100644
          view.notify_content_blocking_changed();
          return IterationDecision::Continue;
 diff --git a/Libraries/LibWebView/Application.h b/Libraries/LibWebView/Application.h
-index 2a2d6fde..af69b894 100644
+index 4055fb14..6e2fba61 100644
 --- a/Libraries/LibWebView/Application.h
 +++ b/Libraries/LibWebView/Application.h
 @@ -88,6 +88,9 @@ struct ApplicationSettingsObserver;
@@ -1283,7 +1283,7 @@ index 2a2d6fde..af69b894 100644
  class WEBVIEW_API Application : public DevTools::DevToolsDelegate {
      AK_MAKE_NONCOPYABLE(Application);
  
-@@ -343,6 +346,17 @@ public:
+@@ -352,6 +355,17 @@ public:
      void download_content_blocker_list_if_needed(Badge<Application, SettingsUI>, StringView identifier);
      ErrorOr<void> import_local_content_blocker_list(String name, String contents);
      void remove_content_blocker_list(Badge<SettingsUI>, StringView identifier);
@@ -1301,7 +1301,7 @@ index 2a2d6fde..af69b894 100644
      Optional<UnixDateTime> content_blocker_list_last_updated_at(StringView identifier) const;
  
      static BrowsingSession& default_session() { return *the().m_default_session; }
-@@ -667,9 +681,13 @@ private:
+@@ -676,9 +690,13 @@ private:
      void relaunch_compositor_process(bool counts_as_crash);
      ErrorOr<void> launch_request_server();
      ErrorOr<void> launch_devtools_server();
@@ -1318,7 +1318,7 @@ index 2a2d6fde..af69b894 100644
      void apply_content_blocker_settings();
      void rebuild_content_blocker_list_paths();
      ByteString content_blocker_list_path(StringView identifier) const;
-@@ -832,7 +850,12 @@ private:
+@@ -841,7 +859,12 @@ private:
      RefPtr<FontService> m_font_service;
      OwnPtr<FontServiceHost> m_font_service_host;
      JsonValue m_site_compatibility_data;
@@ -1462,7 +1462,7 @@ index 1f678026..4304cee3 100644
      bool remove_content_blocker_list(StringView identifier);
      String const& custom_content_blocker_filters() const { return m_custom_content_blocker_filters; }
 diff --git a/Libraries/LibWebView/ViewImplementation.cpp b/Libraries/LibWebView/ViewImplementation.cpp
-index a05fb13f..729dcb65 100644
+index 7b1fb7cd..e7ce5b39 100644
 --- a/Libraries/LibWebView/ViewImplementation.cpp
 +++ b/Libraries/LibWebView/ViewImplementation.cpp
 @@ -169,6 +169,7 @@ ViewImplementation::~ViewImplementation()
@@ -1473,7 +1473,7 @@ index a05fb13f..729dcb65 100644
      if (m_pending_screenshot_request_id.has_value())
          Application::the().cancel_screenshot(*m_pending_screenshot_request_id);
      Application::the().media_session_coordinator().remove_view(view_id());
-@@ -3529,24 +3530,46 @@ static StringView known_blocked_resource_kind(StringView kind)
+@@ -3536,24 +3537,46 @@ static StringView known_blocked_resource_kind(StringView kind)
      return "Request"sv;
  }
  
@@ -1528,7 +1528,7 @@ index a05fb13f..729dcb65 100644
      notify_content_blocking_changed();
  }
  
-@@ -3560,6 +3583,7 @@ ContentBlockingSnapshot ViewImplementation::content_blocking_snapshot() const
+@@ -3567,6 +3590,7 @@ ContentBlockingSnapshot ViewImplementation::content_blocking_snapshot() const
  {
      ContentBlockingSnapshot snapshot;
      snapshot.blocked_resources = m_blocked_resources;
@@ -1537,10 +1537,10 @@ index a05fb13f..729dcb65 100644
      if (m_crash_state.has_value() || !traversable().active_document().host())
          return snapshot;
 diff --git a/Libraries/LibWebView/ViewImplementation.h b/Libraries/LibWebView/ViewImplementation.h
-index 817e8c89..b04d735e 100644
+index 0a8c0abd..001df362 100644
 --- a/Libraries/LibWebView/ViewImplementation.h
 +++ b/Libraries/LibWebView/ViewImplementation.h
-@@ -589,7 +589,7 @@ public:
+@@ -593,7 +593,7 @@ public:
      void list_style_sheets();
      void request_style_sheet_source(Web::CSS::StyleSheetIdentifier const&);
  
@@ -1549,7 +1549,7 @@ index 817e8c89..b04d735e 100644
      void reset_blocked_resources();
      void notify_content_blocking_changed();
      ContentBlockingSnapshot content_blocking_snapshot() const;
-@@ -1570,7 +1570,12 @@ protected:
+@@ -1574,7 +1574,12 @@ protected:
      HashMap<u64, NavigationListener> m_navigation_listeners;
      u64 m_next_navigation_listener_id { 1 };
  
