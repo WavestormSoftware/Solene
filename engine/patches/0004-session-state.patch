@@ -110,7 +110,7 @@ index 12e72cee..b06a4ea1 100644
      // https://html.spec.whatwg.org/multipage/form-elements.html#the-textarea-element:concept-fe-api-value-3
      Utf16String api_value() const;
 diff --git a/Libraries/LibWeb/HTML/HistoryExecutor.cpp b/Libraries/LibWeb/HTML/HistoryExecutor.cpp
-index d18c03e1..16ed40f6 100644
+index d18c03e1..b19b8749 100644
 --- a/Libraries/LibWeb/HTML/HistoryExecutor.cpp
 +++ b/Libraries/LibWeb/HTML/HistoryExecutor.cpp
 @@ -757,7 +757,9 @@ Optional<HistoryExecutor::DequeuedChangingNavigableContinuation> HistoryExecutor
@@ -124,8 +124,20 @@ index d18c03e1..16ed40f6 100644
              ? create_session_history_entry_persisted_state(*previous_entry)
              : Optional<SessionHistoryEntryPersistedState> {};
  
+@@ -846,6 +848,11 @@ void HistoryExecutor::unload_displayed_document_and_apply_ui_changing_navigable_
+         GC::create_function(heap(), GC::captures(GC::Ref { *dequeued->continuation->displayed_document }, dequeued->continuation, dequeued->after_potential_unloads), [](auto& displayed_document, auto& continuation, auto& after_potential_unloads) {
+             // FIXME: 1. If firePageSwapSteps is given, then run firePageSwapSteps.
+ 
++            // AD-HOC: Unloading destroys displayedDocument, and what the user entered into it with it, before its entry
++            //         stops being the active one.
++            if (auto navigable = displayed_document->navigable(); navigable && navigable->active_document() == displayed_document)
++                navigable->save_user_state_to_active_session_history_entry();
++
+             // 2. Unload document, passing along newDocument if it is not null.
+             // NB: A reused Window takes over the unload times when its new Document is created.
+             if (auto pending_document = continuation->pending_target_document) {
 diff --git a/Libraries/LibWeb/HTML/LocalNavigable.cpp b/Libraries/LibWeb/HTML/LocalNavigable.cpp
-index 601c359a..e6519bad 100644
+index 601c359a..a9536fcc 100644
 --- a/Libraries/LibWeb/HTML/LocalNavigable.cpp
 +++ b/Libraries/LibWeb/HTML/LocalNavigable.cpp
 @@ -70,6 +70,7 @@
@@ -145,15 +157,17 @@ index 601c359a..e6519bad 100644
  }
  
  GC::WeakHashSet<LocalNavigable>& all_local_navigables()
-@@ -625,6 +628,7 @@ void LocalNavigable::activate_history_entry(NonnullRefPtr<SessionHistoryEntry> e
+@@ -625,6 +628,9 @@ void LocalNavigable::activate_history_entry(NonnullRefPtr<SessionHistoryEntry> e
  
      // 1. Save persisted state to the navigable's active session history entry.
      save_persisted_state_to_active_session_history_entry();
-+    save_user_state_to_active_session_history_entry();
++    // NB: The user state of a document that was unloaded is saved before that.
++    if (auto displayed_document = active_document(); displayed_document && !displayed_document->has_been_destroyed())
++        save_user_state_to_active_session_history_entry();
  
      // 2. Let newDocument be entry's document.
      auto new_document = document;
-@@ -773,7 +777,31 @@ void LocalNavigable::save_persisted_state_to_active_session_history_entry()
+@@ -773,7 +779,31 @@ void LocalNavigable::save_persisted_state_to_active_session_history_entry()
      scroll_position_data.viewport_scroll_position = viewport_scroll_offset();
      entry->set_scroll_position_data(move(scroll_position_data));
  
@@ -186,7 +200,7 @@ index 601c359a..e6519bad 100644
  }
  
  // https://html.spec.whatwg.org/multipage/browsing-the-web.html#restore-persisted-user-state
-@@ -793,8 +821,45 @@ void LocalNavigable::restore_persisted_state_from_session_history_entry(SessionH
+@@ -793,8 +823,45 @@ void LocalNavigable::restore_persisted_state_from_session_history_entry(SessionH
          }
      }
  
