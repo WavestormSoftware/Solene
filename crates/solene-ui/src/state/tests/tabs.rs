@@ -152,6 +152,8 @@ fn navigation_creates_views_and_maps_engine_events() {
             view_id: ViewId::new(7),
             can_go_back: false,
             can_go_forward: true,
+            position: 0,
+            length: 2,
         },
     );
     queue(

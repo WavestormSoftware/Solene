@@ -98,6 +98,9 @@ pub(super) fn send_command(
             let status = unsafe { solene_bridge_go_back(handle, request_id.get(), view_id.get()) };
             check_sync(status, view_id.get(), request_id.get())
         }
+        EngineCommand::Traverse { .. } => {
+            Err(EngineError::Unsupported("history traversal".to_string()))
+        }
         EngineCommand::GoForward {
             request_id,
             view_id,

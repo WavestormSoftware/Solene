@@ -701,6 +701,7 @@ impl State {
                 view_id,
                 can_go_back,
                 can_go_forward,
+                ..
             } => {
                 let Some(tab_id) = self.tab_for_view(view_id) else {
                     return false;

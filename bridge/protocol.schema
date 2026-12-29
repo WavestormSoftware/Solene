@@ -1,0 +1,864 @@
+# The bridge protocol: every message between solene-engine (Rust) and the bridge (C++).
+#
+# `cargo xtask protocol` generates crates/solene-engine/src/protocol.rs,
+# bridge/src/protocol.h and bridge/src/protocol.cpp from this file.
+# bridge/README.md explains how to add a command or an event.
+#
+#   enum     plain choices, one byte on the wire
+#   flags    a set of booleans, one byte on the wire
+#   struct   fields in order
+#   union    choices that carry data
+#   command  Rust to engine; `request_id: request` comes first and is implied
+#   event    engine to Rust
+#
+# Types: bool u8 u32 i32 u64 i64 f32 f64 str bytes, opt<T>, list<T>,
+# result<T, E>, tuples such as (u32, u32), and the names declared above their use.
+# IDs: view request frame permission auth file_picker download_path clipboard_read.
+# `pixels` and `fds` are never part of a message: the event callback carries them.
+#
+# Attributes behind a field:
+#   @nonzero @nonempty @no_nul @absolute @max(N)
+#            the bridge rejects a command that breaks the rule (INVALID_REQUEST).
+#            Text rules also apply inside opt<> and list<>; @max limits a number
+#            or the length of a list.
+#   @about   this view answers EngineEvent::view_id() when there is no view_id field.
+#   @bridge  only the C++ side sees this field; Rust skips it.
+
+struct ViewportSize copy {
+    width: u32
+    height: u32
+    scale: f32
+}
+
+enum PixelFormat {
+    Bgra8888Premultiplied
+    Rgba8888Premultiplied
+    /// Opaque BGRX8888; the unused X byte is ignored.
+    Bgrx8888
+    /// Opaque RGBX8888; the unused X byte is ignored.
+    Rgbx8888
+}
+
+struct CpuFrame {
+    width: u32
+    height: u32
+    stride: u32
+    format: PixelFormat
+    pixels: pixels
+}
+
+struct DmaBufPlane copy {
+    object_index: u32
+    offset: u32
+    pitch: u32
+}
+
+struct DmaBufFrame {
+    /// Full allocated buffer width (matches plane pitches and DRM modifier).
+    width: u32
+    /// Full allocated buffer height (matches plane pitches and DRM modifier).
+    height: u32
+    /// Painted viewport width inside `0..=width` for clean-aperture cropping.
+    painted_width: u32
+    /// Painted viewport height inside `0..=height` for clean-aperture cropping.
+    painted_height: u32
+    drm_format: u32
+    modifier: u64
+    objects: fds
+    planes: list<DmaBufPlane>
+}
+
+union FrameData {
+    Cpu(CpuFrame)
+    DmaBuf(DmaBufFrame)
+}
+
+union EngineError {
+    NotRunning
+    Closed
+    InvalidView(view)
+    InvalidRequest(request)
+    Unsupported(str)
+    Backend(str)
+}
+
+flags KeyModifiers {
+    alt
+    ctrl
+    shift
+    super_key
+    keypad
+}
+
+enum MouseEventType {
+    Move
+    Down
+    Up
+    Leave
+    Cancel
+    Wheel
+}
+
+enum MouseButton default(None) {
+    None
+    Primary
+    Middle
+    Secondary
+    Backward
+    Forward
+}
+
+flags MouseButtons {
+    primary
+    middle
+    secondary
+    backward
+    forward
+}
+
+enum WheelPrecision {
+    Discrete
+    Precise
+}
+
+enum ScrollGesturePhase {
+    None
+    Ongoing
+    Momentum
+    Ended
+}
+
+enum PointerType {
+    Mouse
+    Pen
+    Touch
+}
+
+/// Mouse input in logical CSS pixels relative to the page viewport.
+struct MouseInput {
+    event_type: MouseEventType
+    x: f32
+    y: f32
+    button: MouseButton
+    buttons: MouseButtons
+    modifiers: KeyModifiers
+    click_count: i32
+    wheel_delta_x: f32
+    wheel_delta_y: f32
+    wheel_precision: WheelPrecision
+    scroll_phase: ScrollGesturePhase
+    pointer_type: PointerType
+}
+
+enum KeyEventType {
+    Down
+    Up
+}
+
+/// Keyboard input. `key_code`, `physical_key` and `unmodified_key` are
+/// Ladybird `Web::UIEvents::KeyCode` numeric values (0 = invalid).
+struct KeyInput {
+    event_type: KeyEventType
+    modifiers: KeyModifiers
+    key_code: u32
+    physical_key: u32
+    unmodified_key: u32
+    code_point: u32
+    repeat: bool
+    should_insert_text: bool
+}
+
+union TextInputEvent {
+    SetMarked(str)
+    Commit {
+        text: str
+        replacement_start: i32
+        replacement_length: i32
+    }
+    Unmark
+}
+
+enum CursorShape {
+    None
+    Hidden
+    Arrow
+    Crosshair
+    IBeam
+    ResizeHorizontal
+    ResizeVertical
+    ResizeDiagonalTlbr
+    ResizeDiagonalBltr
+    ResizeColumn
+    ResizeRow
+    Hand
+    Help
+    OpenHand
+    Drag
+    DragCopy
+    DragLink
+    Move
+    Wait
+    Progress
+    Disallowed
+    Eyedropper
+    ZoomIn
+    ZoomOut
+}
+
+enum InputMode {
+    None
+    Text
+    Telephone
+    Url
+    Email
+    Numeric
+    Decimal
+    Search
+}
+
+struct InputMethodState {
+    enabled: bool
+    sensitive: bool
+    cursor_position: i32
+    anchor_position: i32
+    /// Logical-pixel caret rectangle relative to the page viewport.
+    caret_rect: opt<(f32, f32, f32, f32)>
+    input_mode: InputMode
+    text_before_cursor: str @bridge
+    text_after_cursor: str @bridge
+}
+
+enum DialogKind {
+    Alert
+    Confirm
+    Prompt
+}
+
+enum ContextMenuKind {
+    Page
+    Link
+    Image
+    Media
+}
+
+struct ContextMenuRequested {
+    view_id: view
+    kind: ContextMenuKind
+    x: i32
+    y: i32
+    is_editable: bool
+    link_url: opt<str>
+    page_url: opt<str>
+    selected_text: opt<str>
+    image_can_be_copied: bool
+    image_mime_type: opt<str>
+    has_media: bool
+    extension_menus_json: opt<str>
+}
+
+enum ContextMenuAction {
+    CopyImage
+    MediaTogglePlay
+    MediaToggleMute
+    MediaToggleControls
+    MediaToggleLoop
+    MediaToggleStatistics
+    MediaTogglePictureInPicture
+    MediaToggleFullscreen
+    SelectAll
+}
+
+enum PermissionKind {
+    Camera
+    Geolocation
+    Microphone
+    Notifications
+}
+
+enum PermissionPromptKind {
+    Question
+    SystemDeniedNotice
+}
+
+enum PermissionOutcome {
+    AllowAlways
+    AllowOnce
+    Block
+    Dismissed
+    Ignored
+    Cancelled
+}
+
+struct PermissionRequest {
+    permission_id: permission
+    view_id: view
+    permission: PermissionKind
+    kind: PermissionPromptKind
+    is_file: bool
+    show_os_hint: bool
+    origin: str
+}
+
+struct AuthenticationRequest {
+    auth_id: auth
+    view_id: view
+    url: str
+    navigates_top_level: bool
+}
+
+struct FilePickerRequest {
+    picker_id: file_picker
+    view_id: view
+    allow_multiple: bool
+    accepted_types: str
+}
+
+enum DownloadStatus {
+    InProgress
+    Paused
+    Completed
+    Canceled
+    Failed
+}
+
+enum DownloadChange {
+    Added
+    Updated
+    Removed
+}
+
+enum DownloadAction {
+    Cancel
+    Pause
+    Resume
+    Retry
+    Remove
+}
+
+struct DownloadEntry {
+    id: u64
+    url: str
+    destination: str
+    status: DownloadStatus
+    is_private: bool
+    downloaded_size: u64
+    total_size: opt<u64>
+    can_resume: bool
+    can_retry: bool
+    waiting_to_retry: bool
+    error: opt<str>
+}
+
+struct HistoryEntry {
+    url: str
+    title: str
+    visit_count: i64
+    last_visited_unix: i64
+}
+
+enum AutocompleteSource {
+    History
+    Search
+}
+
+struct AutocompleteEntry {
+    url: str
+    title: str
+    subtitle: str
+    source: AutocompleteSource
+}
+
+struct CreateViewOptions {
+    url: str
+    viewport: ViewportSize
+    private: bool
+    opener: opt<view>
+}
+
+union EngineReply {
+    Empty
+    ViewCreated {
+        view_id: view
+    }
+}
+
+# Commands
+
+command CreateView {
+    options: CreateViewOptions
+}
+
+command CloseView {
+    view_id: view
+}
+
+command Navigate {
+    view_id: view
+    url: str
+}
+
+command Reload {
+    view_id: view
+}
+
+command Stop {
+    view_id: view
+}
+
+command GoBack {
+    view_id: view
+}
+
+command GoForward {
+    view_id: view
+}
+
+/// Moves through the session history: -1 is one entry back, 1 is one forward.
+command Traverse {
+    view_id: view
+    delta: i32
+}
+
+command Resize {
+    view_id: view
+    viewport: ViewportSize
+}
+
+command ReleaseFrame {
+    view_id: view
+    frame_id: frame @nonzero
+}
+
+command AnswerPopup {
+    popup_id: request
+    accept: bool
+}
+
+command MouseInput {
+    view_id: view
+    event: MouseInput
+}
+
+command KeyInput {
+    view_id: view
+    event: KeyInput
+}
+
+command TextInput {
+    view_id: view
+    event: TextInputEvent
+}
+
+command SetFocus {
+    view_id: view
+    focused: bool
+}
+
+command SetVisible {
+    view_id: view
+    visible: bool
+}
+
+command SetClipboardText {
+    text: str
+}
+
+command CopySelection {
+    view_id: view
+}
+
+command CutSelection {
+    view_id: view
+}
+
+command PasteFromClipboard {
+    view_id: view
+}
+
+command AnswerDialog {
+    dialog_id: request
+    accept: bool
+    text: opt<str>
+}
+
+command AnswerClipboardRead {
+    read_id: clipboard_read @nonzero
+    accept: bool
+}
+
+command FindInPage {
+    view_id: view
+    query: str @no_nul
+}
+
+command FindNext {
+    view_id: view
+}
+
+command FindPrevious {
+    view_id: view
+}
+
+command FindEnd {
+    view_id: view
+}
+
+command ZoomIn {
+    view_id: view
+}
+
+command ZoomOut {
+    view_id: view
+}
+
+command ZoomReset {
+    view_id: view
+}
+
+command ContextMenuAction {
+    view_id: view
+    action: ContextMenuAction
+}
+
+command ExtensionContextMenuClick {
+    view_id: view @nonzero
+    item_id: u64 @nonzero
+    modifiers: u32 @max(31)
+}
+
+command DownloadUrl {
+    view_id: view
+    url: str @no_nul
+    prompt_for_path: bool
+}
+
+command AnswerPermission {
+    permission_id: permission @nonzero
+    outcome: PermissionOutcome
+}
+
+command AnswerAuthentication {
+    auth_id: auth @nonzero
+    accept: bool
+    username: str @no_nul
+    password: str @no_nul
+}
+
+command AnswerFilePicker {
+    picker_id: file_picker @nonzero
+    paths: list<str> @absolute @no_nul @max(4096)
+}
+
+command AnswerDownloadPath {
+    path_id: download_path @nonzero
+    path: opt<str> @absolute @no_nul
+}
+
+command DownloadAction {
+    download_id: u64 @nonzero
+    action: DownloadAction
+}
+
+command SyncDownloads
+
+command HistoryList {
+    query: str @no_nul
+    offset: u32
+    limit: u32 @max(1000)
+}
+
+command HistoryRemove {
+    url: str @nonempty @no_nul
+}
+
+command ConfigureSearch {
+    engine: str @no_nul
+    suggestions: bool
+}
+
+command AutocompleteQuery {
+    query: str @no_nul
+    limit: u32 @max(100)
+}
+
+command ConfigurePresentationGpu {
+    render_node: opt<(u32, u32)>
+    modifiers: list<u64> @max(1024)
+    enable: bool
+}
+
+command SetViewCpuFrames {
+    view_id: view
+    use_cpu: bool
+}
+
+command ExtensionsList {
+    view_id: opt<view>
+}
+
+command ExtensionInstall {
+    path: str @absolute @no_nul
+}
+
+command AnswerExtensionInstall {
+    prompt_id: u64 @nonzero
+    accept: bool
+}
+
+command AnswerExtensionPermission {
+    prompt_id: u64 @nonzero
+    accept: bool
+}
+
+command ExtensionSetEnabled {
+    extension_id: str @nonempty @no_nul
+    enabled: bool
+}
+
+command ExtensionRemove {
+    extension_id: str @nonempty @no_nul
+}
+
+command ExtensionSetPrivateAllowed {
+    extension_id: str @nonempty @no_nul
+    allowed: bool
+}
+
+command ExtensionSetPinned {
+    extension_id: str @nonempty @no_nul
+    pinned: bool
+}
+
+command ExtensionSetAllowUnsigned {
+    enabled: bool
+}
+
+command ExtensionClickAction {
+    view_id: view
+    extension_id: str @nonempty @no_nul
+}
+
+command ExtensionOpenOptions {
+    view_id: view
+    extension_id: str @nonempty @no_nul
+}
+
+command ExtensionToggleSidebar {
+    view_id: view
+    extension_id: str @nonempty @no_nul
+}
+
+command ExtensionDispatchShortcut {
+    view_id: view
+    shortcut: str @nonempty @no_nul
+}
+
+command ExtensionReserveShortcuts {
+    shortcuts_json: str @no_nul
+}
+
+command ExtensionClosePopup {
+    view_id: view
+}
+
+command ExtensionWindowReport {
+    json: str @no_nul
+}
+
+command ExtensionWindowRequestDone {
+    window_request_id: u64
+    error: str @no_nul
+    window_key: u64
+    has_window_key: bool
+}
+
+# Events
+
+/// The one answer to a command.
+event Reply {
+    request_id: request
+    /// The view the command was for.
+    view_id: opt<view> @bridge
+    /// Why it failed, also for errors that have no text in Rust.
+    message: str @bridge
+    reply: result<EngineReply, EngineError>
+}
+
+event LoadStarted {
+    view_id: view
+    url: str
+}
+
+event UrlChanged {
+    view_id: view
+    url: str
+}
+
+event TitleChanged {
+    view_id: view
+    title: str
+}
+
+event LoadProgress {
+    view_id: view
+    progress: f32
+}
+
+event HistoryChanged {
+    view_id: view
+    can_go_back: bool
+    can_go_forward: bool
+    /// Index of the current entry.
+    position: u32
+    /// Number of entries.
+    length: u32
+}
+
+event LoadFinished {
+    view_id: view
+    url: str
+}
+
+event LoadFailed {
+    view_id: view
+    url: str
+    message: str
+}
+
+event FrameReady {
+    view_id: view
+    frame_id: frame
+    frame: FrameData
+}
+
+event Crashed {
+    view_id: view
+    reason: str
+}
+
+event PopupRequested {
+    popup_id: request
+    opener: opt<view> @about
+    url: str
+    activate: bool
+    is_popup: bool
+}
+
+event ViewClosed {
+    view_id: view
+}
+
+event CursorChanged {
+    view_id: view
+    cursor: CursorShape
+}
+
+event InputMethodStateChanged {
+    view_id: view
+    state: InputMethodState
+}
+
+event ClipboardChanged {
+    view_id: view
+    text: str
+}
+
+event DialogRequested {
+    dialog_id: request
+    view_id: view
+    kind: DialogKind
+    message: str
+    default_text: str
+}
+
+event ClipboardReadRequested {
+    read_id: clipboard_read
+    view_id: view
+}
+
+event FindInPageResult {
+    view_id: view
+    current_match: u32
+    total_matches: opt<u32>
+}
+
+event ZoomChanged {
+    view_id: view
+    zoom: f64
+}
+
+event ContextMenuRequested(ContextMenuRequested)
+
+event PermissionRequested(PermissionRequest)
+
+event PermissionCancelled {
+    permission_id: permission
+    view_id: view
+}
+
+event AuthenticationRequested(AuthenticationRequest)
+
+event AuthenticationCancelled {
+    auth_id: auth
+    view_id: view
+}
+
+event FilePickerRequested(FilePickerRequest)
+
+event DownloadPathRequested {
+    path_id: download_path
+    suggested_path: str
+}
+
+event DownloadChanged {
+    change: DownloadChange
+    download: DownloadEntry
+}
+
+event HistoryListResult {
+    request_id: request
+    entries: list<HistoryEntry>
+}
+
+event AutocompleteResults {
+    request_id: request
+    entries: list<AutocompleteEntry>
+}
+
+event ExtensionsChanged {
+    change: u32
+}
+
+event ExtensionsState {
+    request_id: request
+    json: str
+}
+
+event ExtensionInstallPrompt {
+    prompt_id: u64
+    json: str
+}
+
+event ExtensionPermissionPrompt {
+    prompt_id: u64
+    json: str
+}
+
+event ExtensionPermissionClosed {
+    prompt_id: u64
+}
+
+event ExtensionNotice {
+    title: str
+    text: str
+}
+
+event ExtensionWindowRequest {
+    request_id: u64
+    json: str
+}
+
+/// The engine host received a process termination signal (SIGINT/SIGTERM).
+/// The host should shut the application down through its normal quit path.
+event ShutdownRequested
+
