@@ -61,6 +61,18 @@ pub(super) fn run(state: &mut MockState, command: EngineCommand) {
             height: 1,
             png: PNG.to_vec(),
         },
+        EngineCommand::Thumbnail {
+            view_id,
+            width,
+            height,
+            ..
+        } => EngineEvent::ThumbnailReady {
+            request_id,
+            view_id,
+            width,
+            height,
+            rgba: [0x80, 0x90, 0xa0, 0xff].repeat(width as usize * height as usize),
+        },
         EngineCommand::GetPageSource { view_id, .. } => EngineEvent::PageSource {
             request_id,
             view_id,

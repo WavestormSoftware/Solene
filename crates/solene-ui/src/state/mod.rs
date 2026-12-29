@@ -946,6 +946,7 @@ impl State {
             | EngineEvent::RequestsBlocked { .. }) => self.on_page_event(other),
             // Answers that nobody waits for any more.
             EngineEvent::ScreenshotReady { .. }
+            | EngineEvent::ThumbnailReady { .. }
             | EngineEvent::PageSource { .. }
             | EngineEvent::ScriptResult { .. }
             | EngineEvent::ViewHistory { .. }

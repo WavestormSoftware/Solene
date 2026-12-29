@@ -70,6 +70,13 @@ namespace commands = protocol::commands;
 namespace events = protocol::events;
 
 // Text from the engine, made valid UTF-8 for the host.
+inline Vector<u8> to_vector(ReadonlyBytes bytes)
+{
+    Vector<u8> copy;
+    copy.append(bytes.data(), bytes.size());
+    return copy;
+}
+
 inline String to_text(StringView text)
 {
     return String::from_utf8_with_replacement_character(text, String::WithBOMHandling::No);
