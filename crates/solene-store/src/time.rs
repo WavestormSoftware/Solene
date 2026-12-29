@@ -1,7 +1,7 @@
 //! Clock, ids and local calendar days. All times are Unix milliseconds.
 
 use crate::db::lock;
-use rusqlite::{Connection, Result, params};
+use rusqlite::{Connection, Result};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -62,21 +62,29 @@ impl Calendar {
     }
 }
 
+/// The limits are found by looking for the seconds at which the date changes.
+/// Midnight itself does not work: with some clock changes it does not exist.
 fn local_day(conn: &Connection, time: i64) -> Result<LocalDay> {
-    let mut query = conn.prepare_cached(
-        "SELECT date(?1, 'unixepoch', 'localtime'),
-                unixepoch(?1, 'unixepoch', 'localtime', 'start of day', 'utc'),
-                unixepoch(?1, 'unixepoch', 'localtime', 'start of day', '+1 day', 'utc')",
-    )?;
-    query.query_row(params![time.div_euclid(1000)], |row| {
-        // A clock change at midnight can put the computed limits on the wrong
-        // side; the day must always contain the time that was asked for.
-        Ok(LocalDay {
-            date: row.get(0)?,
-            start: (row.get::<_, i64>(1)? * 1000).min(time),
-            end: (row.get::<_, i64>(2)? * 1000).max(time + 1),
-        })
-    })
+    let mut query = conn.prepare_cached("SELECT date(?1, 'unixepoch', 'localtime')")?;
+    let mut date_at = |second: i64| query.query_row([second], |row| row.get::<_, String>(0));
+    let second = time.div_euclid(1000);
+    let date = date_at(second)?;
+    // The first second in `low..=high` for which `reached` holds.
+    let mut first = |mut low: i64, mut high: i64, reached: &dyn Fn(&str) -> bool| {
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if reached(&date_at(middle)?) {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        Ok::<_, rusqlite::Error>(low * 1000)
+    };
+    const LONGEST_DAY: i64 = 30 * 3600;
+    let start = first(second - LONGEST_DAY, second, &|day| day >= &*date)?;
+    let end = first(second + 1, second + LONGEST_DAY, &|day| day > &*date)?;
+    Ok(LocalDay { date, start, end })
 }
 
 #[cfg(test)]

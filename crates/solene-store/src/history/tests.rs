@@ -198,7 +198,7 @@ fn bench_100k_pages() {
     let store = Store::open(&dir);
     let words = [
         "rust", "browser", "wiki", "news", "computer", "company", "weather", "garden", "music",
-        "travel", "how", "to", "the", "best", "of", "2026", "review", "guide", "forum", "photo",
+        "hiking", "how", "to", "the", "best", "of", "2026", "review", "guide", "forum", "photo",
     ];
     let word = |i: i64| words[(i.unsigned_abs() as usize * 7919 / 13) % words.len()];
     let visit = |i: i64| ImportedVisit {
