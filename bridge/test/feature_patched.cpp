@@ -56,6 +56,7 @@ void check_media(Host& host, Server& server)
 void check_submitted_login(Host& host, Server& server)
 {
     host.run_ok("reporting logins", commands::SetPreferences { .preferences = { .javascript = true, .default_zoom = 1.0, .report_logins = true } });
+    host.mark();
     auto view = host.open(server.url("/login"));
     host.click(view, 20, 70);
     auto field = host.expect<events::LoginFieldFocused>("the login field").value;
@@ -66,11 +67,32 @@ void check_submitted_login(Host& host, Server& server)
     auto login = host.expect<events::LoginSubmitted>("the login").value;
     check(login.view_id == view && login.origin == field.origin && login.username == "me"sv && login.password == "secret"sv, "wrong login");
 
+    auto next_page = [&] { host.expect<events::LoadFinished>("the next page", [&](auto const& event) { return to_std(event.url).starts_with(server.url("/other")); }); };
+    next_page();
+
+    // Typed by hand: the password is not the first edit in the document.
+    host.go(view, server.url("/login"));
+    auto type = [&](float y, String text) {
+        host.click(view, 20, y);
+        // The click goes through the GPU process and the text does not, so the text could come first.
+        host.expect<events::LoginFieldFocused>("the focus");
+        host.run_ok("typing", commands::TextInput { .view_id = view, .event = { protocol::TextInputEvent::Commit { .text = std::move(text) } } });
+    };
+    type(20, "you"_string);
+    host.title(view, "you:");
+    host.mark();
+    type(70, "typed"_string);
+    host.title(view, "you:typed");
+    host.click(view, 20, 120);
+    auto typed = host.expect<events::LoginSubmitted>("the typed login").value;
+    check(typed.username == "you"sv && typed.password == "typed"sv, "wrong typed login");
+    next_page();
+
     host.run_ok("no reports", commands::SetPreferences { .preferences = { .javascript = true, .default_zoom = 1.0 } });
     host.go(view, server.url("/login"));
     host.click(view, 20, 70);
     host.click(view, 20, 120);
-    host.expect<events::LoadFinished>("the next page", [&](auto const& event) { return to_std(event.url).starts_with(server.url("/other")); });
+    next_page();
     check(host.count<events::LoginFieldFocused>() == 0 && host.count<events::LoginSubmitted>() == 0, "logins were reported against the setting");
 
     auto request = host.run_ok("view history", commands::GetViewHistory { .view_id = view });

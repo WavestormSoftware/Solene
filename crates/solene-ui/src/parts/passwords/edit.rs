@@ -1,6 +1,8 @@
 //! The dialog to add or change a login by hand.
 
 use rune::{El, KeyEvent, TextEdit, Tx, col, el, row};
+use solene_core::SearchConfig;
+use solene_services::omnibox::{Intent, classify};
 use solene_services::password::{PasswordOptions, generate, strength};
 
 use super::{Login, keep};
@@ -46,7 +48,11 @@ pub(super) fn origin(typed: &str) -> Option<String> {
     let whole = if typed.contains("://") {
         typed.to_string()
     } else {
-        format!("https://{typed}")
+        // As the address bar has it: this machine and plain numbers are on http.
+        match classify(typed, &SearchConfig::default()) {
+            Intent::Navigate(url) if url.starts_with("http://") => url,
+            _ => format!("https://{typed}"),
+        }
     };
     let (scheme, rest) = whole.split_once("://")?;
     let scheme = scheme.to_ascii_lowercase();
@@ -238,6 +244,9 @@ mod tests {
             ("shop.example", "https://shop.example"),
             ("HTTPS://Shop.Example:443/login?x", "https://shop.example"),
             ("http://localhost:3000/", "http://localhost:3000"),
+            ("localhost:3000", "http://localhost:3000"),
+            ("127.0.0.1:8123", "http://127.0.0.1:8123"),
+            ("nas", "https://nas"),
         ] {
             assert_eq!(origin(typed).as_deref(), Some(wanted));
         }
