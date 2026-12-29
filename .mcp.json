@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "rune": {
+      "command": "rune",
+      "args": ["inspect", "mcp", "--socket", "${XDG_RUNTIME_DIR}/solene-dev.sock"]
+    }
+  }
+}

@@ -1,3 +1,4 @@
+mod agents;
 mod check;
 mod config;
 mod engine;
@@ -17,6 +18,7 @@ usage:
   cargo xtask engine build
   cargo xtask dev [--mock] [-- <app args>...]
   cargo xtask check
+  cargo xtask agents
 ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +28,7 @@ enum Command {
     EngineBuild,
     Dev { mock: bool, args: Vec<String> },
     Check,
+    Agents,
     Help,
 }
 
@@ -60,6 +63,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
             })
         }
         [command] if command == "check" => Ok(Command::Check),
+        [command] if command == "agents" => Ok(Command::Agents),
         [] => Err("missing command".to_string()),
         _ => Err(format!("unknown command: {}", args.join(" "))),
     }
@@ -82,6 +86,7 @@ fn execute(command: Command) -> Result<(), String> {
             Ok(())
         }
         Command::Check => run_check(&root),
+        Command::Agents => agents::write(&root),
         Command::EngineStatus => {
             let home = home_dir()?;
             let status = engine::collect_status(&root, &home)?;

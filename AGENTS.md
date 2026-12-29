@@ -33,6 +33,10 @@ How to split work:
 
 Do it yourself when the task is small, touches one file, or needs back-and-forth debugging. Explaining it would take longer than doing it.
 
+## Two agent setups, one source
+
+`.opencode/` and `opencode.json` are the source. `.claude/skills` is a symlink. `.claude/agents/` and `.mcp.json` are generated: after a change, run `cargo xtask agents`. `cargo xtask check` fails when they differ.
+
 ## Save time
 
 - Check one crate while you work: `cargo check -p <crate>`. Run `cargo xtask check` once, before a commit.

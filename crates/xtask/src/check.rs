@@ -215,6 +215,7 @@ fn check_no_unsafe_in_safe_crates(root: &Path) -> Result<(), String> {
 
 pub fn run_repo_checks(root: &Path) -> Result<(), String> {
     check_forbidden_reference_names(root)?;
+    crate::agents::check(root)?;
 
     let core_manifest = root.join("crates/solene-core/Cargo.toml");
     check_dependency_lines(&core_manifest, &["rune", "rune-kit", "solene-engine"], None)?;
