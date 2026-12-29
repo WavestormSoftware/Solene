@@ -5,6 +5,7 @@ use rune::{Color, Cx, El, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row, tex
 use solene_core::{Density, TabState};
 
 use crate::icons::{INFO, PUZZLE, SHIELD, TRIANGLE_ALERT};
+use crate::shell::Shell;
 use crate::state::{
     EXTENSION_INSTALL_PATH_KEY, ExtensionActionInfo, ExtensionInfo, ExtensionPermissionGroup, State,
 };
@@ -114,7 +115,9 @@ fn ext_button(
         .disabled(!enabled)
         .press_on_return();
     if enabled {
-        button = button.on_press(move |s: &mut State, tx: &mut Tx| on_press(s, tx));
+        button = button.on_press(crate::shell::on(move |s: &mut State, tx: &mut Tx| {
+            on_press(s, tx)
+        }));
     }
     if autofocus && enabled {
         button = button.autofocus();
@@ -281,7 +284,9 @@ fn switch_option(
         .press(t.control_pressed)
         .focusable(true)
         .press_on_return()
-        .on_press(move |s: &mut State, tx: &mut Tx| on_toggle(s, !checked, tx))
+        .on_press(crate::shell::on(move |s: &mut State, tx: &mut Tx| {
+            on_toggle(s, !checked, tx)
+        }))
         .child(
             col()
                 .grow(1.0)
@@ -559,9 +564,10 @@ fn extension_card(s: &State, t: &ThemeTokens, index: usize, extension: &Extensio
     if private_enabled {
         let id = extension.id.clone();
         let next = !private_allowed;
-        private_toggle = private_toggle.on_press(move |s: &mut State, _tx: &mut Tx| {
-            s.extension_set_private_allowed(&id, next)
-        });
+        private_toggle =
+            private_toggle.on_press(crate::shell::on(move |s: &mut State, _tx: &mut Tx| {
+                s.extension_set_private_allowed(&id, next)
+            }));
     }
     let marker = el()
         .size(16.0, 16.0)
@@ -719,25 +725,29 @@ pub(crate) fn manager_page(s: &State, t: &ThemeTokens, _tab: &TabState) -> El {
         ui_label("/home/user/Downloads/addon.xpi", t),
         t.address_placeholder,
     )
-    .on_edit(|s: &mut State| &mut s.extensions.install_path)
-    .on_input_change(|s: &mut State, _tx: &mut Tx| {
+    .on_edit(crate::shell::edit(|s: &mut State| {
+        &mut s.extensions.install_path
+    }))
+    .on_input_change(crate::shell::on(|s: &mut State, _tx: &mut Tx| {
         s.extensions.install_error = None;
-    })
-    .on_input_key(|s: &mut State, ev: &KeyEvent, _tx: &mut Tx| match ev.key {
-        Key::Escape => {
-            if s.extensions.install_path.text.is_empty() {
-                false
-            } else {
-                s.extensions.install_path.text.clear();
-                s.extensions.install_error = None;
-                true
+    }))
+    .on_input_key(crate::shell::on_key(
+        |s: &mut State, ev: &KeyEvent, _tx: &mut Tx| match ev.key {
+            Key::Escape => {
+                if s.extensions.install_path.text.is_empty() {
+                    false
+                } else {
+                    s.extensions.install_path.text.clear();
+                    s.extensions.install_error = None;
+                    true
+                }
             }
-        }
-        _ => false,
-    })
-    .on_submit(|s: &mut State, _tx: &mut Tx| {
+            _ => false,
+        },
+    ))
+    .on_submit(crate::shell::on(|s: &mut State, _tx: &mut Tx| {
         let _ = s.submit_extension_install();
-    });
+    }));
     let install_row = row()
         .key("extensions-install-row")
         .w_full()
@@ -897,9 +907,12 @@ fn install_modal(s: &State, t: &ThemeTokens) -> El {
         .key("ext-install-card")
         .role("alertdialog")
         .label(format!("Install extension: {title}"))
-        .modal_tx(false, |s: &mut State, _tx: &mut Tx| {
-            s.answer_extension_install(false);
-        })
+        .modal_tx(
+            false,
+            crate::shell::on(|s: &mut State, _tx: &mut Tx| {
+                s.answer_extension_install(false);
+            }),
+        )
         .w(500.0)
         .max_h(660.0)
         .padding(20.0)
@@ -1098,9 +1111,12 @@ fn permission_modal(s: &State, t: &ThemeTokens) -> El {
         .key("ext-perm-card")
         .role("alertdialog")
         .label(title.to_string())
-        .modal_tx(false, |s: &mut State, _tx: &mut Tx| {
-            s.answer_extension_permission(false);
-        })
+        .modal_tx(
+            false,
+            crate::shell::on(|s: &mut State, _tx: &mut Tx| {
+                s.answer_extension_permission(false);
+            }),
+        )
         .w(480.0)
         .max_h(620.0)
         .padding(20.0)
@@ -1182,7 +1198,7 @@ fn permission_modal(s: &State, t: &ThemeTokens) -> El {
 }
 
 /// Topmost extension modal (permission prompt when both exist).
-pub(crate) fn modals(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> Option<El> {
+pub(crate) fn modals(s: &State, t: &ThemeTokens, _cx: &mut Cx<Shell>) -> Option<El> {
     if s.extensions.permission_prompt.is_some() {
         return Some(modal_scrim("ext-perm-scrim", permission_modal(s, t), t));
     }
@@ -1262,6 +1278,7 @@ pub(crate) fn notice(s: &State, t: &ThemeTokens, win_w: f32) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::Shell;
     use crate::state::{on_app_key, poll_state};
     use rune::{Env, Mods, Runtime};
     use solene_core::{AppearanceMode, LoadState};
@@ -1329,15 +1346,15 @@ mod tests {
         std::mem::take(&mut *commands.lock().unwrap())
     }
 
-    fn runtime(state: State) -> Runtime<State> {
+    fn runtime(state: State) -> Runtime<Shell> {
         let mut rt = Runtime::new(
-            state,
-            crate::view::view,
+            crate::shell::Shell::from(state),
+            crate::shell::view,
             (1280.0, 800.0),
             Env::new(true, 1.0),
         );
-        rt.poll = Some(poll_state);
-        rt.on_key = Some(on_app_key);
+        rt.poll = Some(crate::shell::poll);
+        rt.on_key = Some(crate::shell::key);
         rt
     }
 
@@ -1431,7 +1448,7 @@ mod tests {
         (state, commands)
     }
 
-    fn focus_key(rt: &mut Runtime<State>) -> Option<String> {
+    fn focus_key(rt: &mut Runtime<Shell>) -> Option<String> {
         rt.elements()
             .into_iter()
             .find(|element| element.focused)
@@ -1523,13 +1540,13 @@ mod tests {
     fn manager_controls_validate_install_and_send_commands() {
         let (state, commands) = manager_state(true);
         let mut rt = Runtime::new(
-            state,
-            crate::view::view,
+            crate::shell::Shell::from(state),
+            crate::shell::view,
             (1280.0, 3600.0),
             Env::new(true, 1.0),
         );
-        rt.poll = Some(poll_state);
-        rt.on_key = Some(on_app_key);
+        rt.poll = Some(crate::shell::poll);
+        rt.on_key = Some(crate::shell::key);
         rt.frame(0.0);
         let _ = take_commands(&commands);
 

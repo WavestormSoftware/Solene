@@ -7,6 +7,7 @@ use rune::{
 use solene_core::{Density, LoadState, TabState};
 
 use crate::icons::{GLOBE, LOCK, SOLENE_LOGO};
+use crate::shell::Shell;
 use crate::state::{PageKind, State, host_of_url};
 use crate::theme::ThemeTokens;
 use crate::view::extension_popup;
@@ -22,7 +23,7 @@ fn page_padding(density: Density, spacing: f32) -> f32 {
     }) * spacing
 }
 
-pub(crate) fn page_area(s: &State, t: &ThemeTokens, cx: &mut Cx<State>) -> El {
+pub(crate) fn page_area(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
     let scale = cx.env().scale;
     let card = page_card(s, t, cx);
     let sidebar = extension_popup::sidebar_panel(s, t, scale);
@@ -40,7 +41,7 @@ pub(crate) fn page_area(s: &State, t: &ThemeTokens, cx: &mut Cx<State>) -> El {
     area
 }
 
-fn page_card(s: &State, t: &ThemeTokens, cx: &mut Cx<State>) -> El {
+fn page_card(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
     let scale = cx.env().scale;
     let (win_w, win_h) = cx.window_size();
     let mut card = if s.config.layout.page_card {
@@ -69,7 +70,7 @@ fn page_card(s: &State, t: &ThemeTokens, cx: &mut Cx<State>) -> El {
     if t.grid_lines {
         card = card.child(grid_layer(t, win_w, win_h));
     }
-    let content = page_content(s, t, scale);
+    let content = page_content(s, t, cx, scale);
     card = card.child(content);
     if s.page_kind() == PageKind::Loading {
         // Overlay the loading line so navigation start/finish does not shift the
@@ -110,7 +111,7 @@ fn grid_layer(t: &ThemeTokens, win_w: f32, win_h: f32) -> El {
     layer
 }
 
-fn page_content(s: &State, t: &ThemeTokens, scale: f32) -> El {
+fn page_content(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, scale: f32) -> El {
     let pad = page_padding(s.config.appearance.density, t.spacing);
     let mut surface_shown = false;
     let inner = if let Some(tab) = s.browser.active_tab() {
@@ -127,7 +128,10 @@ fn page_content(s: &State, t: &ThemeTokens, scale: f32) -> El {
                 .native_surface(surface, rune::SurfaceFit::Stretch)
                 .a11y_hidden()
         } else {
-            if tab.url.starts_with("solene://history") {
+            let path = tab.url.strip_prefix("solene://").unwrap_or_default();
+            if let Some(page) = crate::parts::page(s, t, cx, path) {
+                page
+            } else if tab.url.starts_with("solene://history") {
                 crate::view::history::history_page(s, t, tab)
             } else if tab.url.starts_with("solene://bookmarks") {
                 crate::view::history::bookmarks_page(s, t, tab)
@@ -166,39 +170,55 @@ fn page_content(s: &State, t: &ThemeTokens, scale: f32) -> El {
         .min_h(0.0)
         .focusable(true)
         .no_focus_ring()
-        .on_drawn_layout_tx(move |s: &mut State, rect: [f32; 4], _tx: &mut Tx| {
-            // Measure the page surface shell from frame 0 (even on New Tab before
-            // the first web frame arrives) so CreateView starts at the exact rect
-            // and display scale that Rune will stretch frames into.
-            s.update_viewport(rect, scale);
-        });
+        .on_drawn_layout_tx(crate::shell::on1(
+            move |s: &mut State, rect: [f32; 4], _tx: &mut Tx| {
+                // Measure the page surface shell from frame 0 (even on New Tab before
+                // the first web frame arrives) so CreateView starts at the exact rect
+                // and display scale that Rune will stretch frames into.
+                s.update_viewport(rect, scale);
+            },
+        ));
     shell = shell
         .cursor(s.page_cursor())
-        .on_focus_change(|s: &mut State, focused: bool, _tx: &mut Tx| {
-            s.on_page_focus_change(focused);
-        })
-        .on_pointer_move_local(|s: &mut State, ev: PointerEvent, tx: &mut Tx| {
-            s.on_page_pointer_move(ev, tx);
-        })
-        .on_hover_change(|s: &mut State, inside: bool, tx: &mut Tx| {
-            s.on_page_hover_change(inside, tx);
-        })
+        .on_focus_change(crate::shell::on1(
+            |s: &mut State, focused: bool, _tx: &mut Tx| {
+                s.on_page_focus_change(focused);
+            },
+        ))
+        .on_pointer_move_local(crate::shell::on1(
+            |s: &mut State, ev: PointerEvent, tx: &mut Tx| {
+                s.on_page_pointer_move(ev, tx);
+            },
+        ))
+        .on_hover_change(crate::shell::on1(
+            |s: &mut State, inside: bool, tx: &mut Tx| {
+                s.on_page_hover_change(inside, tx);
+            },
+        ))
         .pointer_buttons([
             PointerButton::Middle,
             PointerButton::Secondary,
             PointerButton::Back,
             PointerButton::Forward,
         ])
-        .on_drag(|s: &mut State, drag: &mut Drag, tx: &mut Tx| {
-            s.on_page_pointer_drag(drag, tx);
-        })
-        .on_wheel(|s: &mut State, ev: WheelEvent, tx: &mut Tx| s.on_page_wheel(ev, tx))
-        .on_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
-            tx.focused() == Some("page-surface") && s.on_page_key_down(ev, tx)
-        })
-        .on_key_up(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
-            tx.focused() == Some("page-surface") && s.on_page_key_up(ev, tx)
-        });
+        .on_drag(crate::shell::on_drag(
+            |s: &mut State, drag: &mut Drag, tx: &mut Tx| {
+                s.on_page_pointer_drag(drag, tx);
+            },
+        ))
+        .on_wheel(crate::shell::on1(
+            |s: &mut State, ev: WheelEvent, tx: &mut Tx| s.on_page_wheel(ev, tx),
+        ))
+        .on_key(crate::shell::on_key(
+            |s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+                tx.focused() == Some("page-surface") && s.on_page_key_down(ev, tx)
+            },
+        ))
+        .on_key_up(crate::shell::on_key(
+            |s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+                tx.focused() == Some("page-surface") && s.on_page_key_up(ev, tx)
+            },
+        ));
     if surface_shown && let Some([x, y, w, h]) = s.page_ime_cursor() {
         shell = shell.child(
             el().key("page-ime-cursor")

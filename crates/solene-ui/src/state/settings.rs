@@ -3,8 +3,8 @@
 
 use super::*;
 use solene_core::Density;
-use solene_core::actions::{ACTIONS, action_label, default_chords};
-use std::collections::BTreeMap;
+use solene_core::actions::action_label;
+use solene_core::keys;
 
 pub(crate) const BUILTIN_THEMES: &[(&str, &str)] =
     &[("neutral", "Neutral"), ("wavestorm", "Wavestorm")];
@@ -97,144 +97,6 @@ pub(crate) struct SettingsUi {
     pub(crate) shortcut_target: Option<String>,
     pub(crate) shortcut_conflict: Option<ShortcutConflict>,
     pub(crate) shortcut_error: Option<String>,
-}
-
-pub(crate) fn is_config_controlled_action(action: &str) -> bool {
-    matches!(action, "tab.new" | "address.focus" | "sidebar.toggle")
-}
-
-pub(crate) fn canonical_chord(chord: &str) -> String {
-    validate_chord(chord).unwrap_or_else(|_| chord.trim().to_ascii_lowercase())
-}
-
-/// Validate and canonicalize a shortcut chord: optional `ctrl`/`alt`/`shift`
-/// modifiers followed by a key. Returns the lowercase canonical form.
-pub(crate) fn validate_chord(input: &str) -> Result<String, String> {
-    let raw = input.trim().to_ascii_lowercase();
-    if raw.is_empty() {
-        return Err("Shortcut chord cannot be empty.".to_string());
-    }
-    let (mod_text, key) = if raw == "+" {
-        ("", "+")
-    } else if raw.ends_with("++") {
-        (&raw[..raw.len() - 2], "+")
-    } else if let Some(index) = raw.rfind('+') {
-        let key = &raw[index + 1..];
-        if key.is_empty() {
-            return Err("Shortcut chord is missing a key after `+`.".to_string());
-        }
-        (&raw[..index], key)
-    } else {
-        ("", raw.as_str())
-    };
-    let mut ctrl = false;
-    let mut alt = false;
-    let mut shift = false;
-    if !mod_text.is_empty() {
-        for part in mod_text.split('+') {
-            match part {
-                "ctrl" => {
-                    if ctrl {
-                        return Err("Shortcut chord repeats the `ctrl` modifier.".to_string());
-                    }
-                    ctrl = true;
-                }
-                "alt" => {
-                    if alt {
-                        return Err("Shortcut chord repeats the `alt` modifier.".to_string());
-                    }
-                    alt = true;
-                }
-                "shift" => {
-                    if shift {
-                        return Err("Shortcut chord repeats the `shift` modifier.".to_string());
-                    }
-                    shift = true;
-                }
-                "" => return Err("Shortcut chord has an empty modifier.".to_string()),
-                other => {
-                    return Err(format!(
-                        "Unknown modifier `{other}`; use ctrl, alt or shift."
-                    ));
-                }
-            }
-        }
-    }
-    if matches!(key, "ctrl" | "alt" | "shift") {
-        return Err("Shortcut chord is missing a key after the modifier.".to_string());
-    }
-    let key_valid = if key.chars().count() == 1 {
-        key.chars().next().is_some_and(|ch| ch.is_ascii_graphic())
-    } else if let Some(rest) = key.strip_prefix('f') {
-        !rest.starts_with('0')
-            && rest
-                .parse::<u8>()
-                .is_ok_and(|number| (1..=24).contains(&number))
-    } else {
-        matches!(
-            key,
-            "tab"
-                | "enter"
-                | "escape"
-                | "backspace"
-                | "delete"
-                | "insert"
-                | "home"
-                | "end"
-                | "pageup"
-                | "pagedown"
-                | "left"
-                | "right"
-                | "up"
-                | "down"
-                | "space"
-        )
-    };
-    if !key_valid {
-        return Err(format!(
-            "Unknown key `{key}`. Use a letter, number, F1–F24 or a named key such as Tab, Enter, Escape or Left."
-        ));
-    }
-    let mut canonical = String::new();
-    if ctrl {
-        canonical.push_str("ctrl+");
-    }
-    if alt {
-        canonical.push_str("alt+");
-    }
-    if shift {
-        canonical.push_str("shift+");
-    }
-    canonical.push_str(key);
-    Ok(canonical)
-}
-
-/// Every chord mapped to its effective action, mirroring `action_for_key`:
-/// explicit `[keys]` entries win, then default chords for actions not
-/// controlled by the `[keys]` table.
-pub(crate) fn effective_binding_map(config: &Config) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
-    for (chord, action) in &config.keys {
-        map.insert(canonical_chord(chord), action.clone());
-    }
-    for spec in ACTIONS {
-        if is_config_controlled_action(spec.id) {
-            continue;
-        }
-        for chord in spec.default_chords {
-            let canonical = canonical_chord(chord);
-            map.entry(canonical).or_insert_with(|| spec.id.to_string());
-        }
-    }
-    map
-}
-
-pub(crate) fn effective_bindings(config: &Config, action: &str) -> Vec<String> {
-    effective_binding_map(config)
-        .into_iter()
-        .filter(|(_, owner)| owner == action)
-        .map(|(chord, _)| chord)
-        .collect()
 }
 
 pub(crate) fn toolbar_available_items(config: &Config) -> Vec<&'static str> {
@@ -650,7 +512,7 @@ impl State {
         self.settings.shortcut_target = Some(action.to_string());
         self.settings.shortcut_conflict = None;
         self.settings.shortcut_error = None;
-        let chord = effective_bindings(&self.config, action)
+        let chord = keys::chords_for(&self.config, action)
             .into_iter()
             .next()
             .unwrap_or_default();
@@ -671,7 +533,9 @@ impl State {
             return false;
         };
         let raw = self.settings.shortcut_input.text.clone();
-        let chord = match validate_chord(&raw) {
+        let checked =
+            keys::parse_chord(&raw).and_then(|chord| keys::bindable(&chord).map(|()| chord));
+        let chord = match checked {
             Ok(chord) => chord,
             Err(message) => {
                 self.settings.shortcut_conflict = None;
@@ -679,7 +543,7 @@ impl State {
                 return false;
             }
         };
-        let map = effective_binding_map(&self.config);
+        let map = keys::bindings(&self.config);
         if let Some(owner) = map.get(&chord)
             && owner != &action
         {
@@ -691,7 +555,7 @@ impl State {
             });
             self.settings.shortcut_error = Some(format!(
                 "{} is already bound to {}. Choose Replace to reassign it or Cancel to keep the existing shortcut.",
-                format_chord(&chord),
+                keys::chord_label(&chord),
                 other_label
             ));
             return false;
@@ -701,29 +565,20 @@ impl State {
             self.settings.shortcut_error = None;
             self.settings.status = Some(format!(
                 "{} is already bound to {}.",
-                format_chord(&chord),
+                keys::chord_label(&chord),
                 action_label(&action)
             ));
             return false;
         }
         let mut next = self.config.clone();
-        let stale: Vec<String> = next
-            .keys
-            .keys()
-            .filter(|key| canonical_chord(key) == chord && key.as_str() != chord.as_str())
-            .cloned()
-            .collect();
-        for key in stale {
-            next.keys.remove(&key);
-        }
-        next.keys.insert(chord.clone(), action.clone());
+        keys::bind(&mut next, &chord, &action);
         let saved = self.commit_config(next);
         if saved {
             self.settings.shortcut_conflict = None;
             self.settings.shortcut_error = None;
             self.settings.status = Some(format!(
                 "{} assigned to {}.",
-                format_chord(&chord),
+                keys::chord_label(&chord),
                 action_label(&action)
             ));
         }
@@ -735,24 +590,14 @@ impl State {
             return false;
         };
         let mut next = self.config.clone();
-        let stale: Vec<String> = next
-            .keys
-            .keys()
-            .filter(|key| canonical_chord(key) == conflict.chord)
-            .cloned()
-            .collect();
-        for key in stale {
-            next.keys.remove(&key);
-        }
-        next.keys
-            .insert(conflict.chord.clone(), conflict.action.clone());
+        keys::bind(&mut next, &conflict.chord, &conflict.action);
         let saved = self.commit_config(next);
         if saved {
             self.settings.shortcut_conflict = None;
             self.settings.shortcut_error = None;
             self.settings.status = Some(format!(
                 "{} reassigned to {}.",
-                format_chord(&conflict.chord),
+                keys::chord_label(&conflict.chord),
                 action_label(&conflict.action)
             ));
         }
@@ -767,20 +612,7 @@ impl State {
 
     pub(crate) fn reset_shortcut(&mut self, action: &str) -> bool {
         let mut next = self.config.clone();
-        next.keys.retain(|_, value| value != action);
-        for chord in default_chords(action) {
-            let canonical = canonical_chord(chord);
-            let conflicting: Vec<String> = next
-                .keys
-                .keys()
-                .filter(|key| canonical_chord(key) == canonical)
-                .cloned()
-                .collect();
-            for key in conflicting {
-                next.keys.remove(&key);
-            }
-            next.keys.insert(canonical, action.to_string());
-        }
+        keys::reset_action(&mut next, action);
         let saved = if next == self.config {
             true
         } else {
@@ -882,57 +714,6 @@ mod tests {
     }
 
     #[test]
-    fn chord_validation_accepts_and_normalizes_valid_chords() {
-        assert_eq!(validate_chord("Ctrl+T").unwrap(), "ctrl+t");
-        assert_eq!(validate_chord("shift+ctrl+t").unwrap(), "ctrl+shift+t");
-        assert_eq!(validate_chord("ctrl++").unwrap(), "ctrl++");
-        assert_eq!(validate_chord("ctrl+shift++").unwrap(), "ctrl+shift++");
-        assert_eq!(validate_chord("f11").unwrap(), "f11");
-        assert_eq!(validate_chord("ctrl+,").unwrap(), "ctrl+,");
-        assert_eq!(validate_chord("alt+left").unwrap(), "alt+left");
-        assert_eq!(validate_chord("ctrl+tab").unwrap(), "ctrl+tab");
-        for bad in [
-            "",
-            "ctrl+",
-            "ctrl+shift",
-            "ctrl+shift+shift+t",
-            "hyper+t",
-            "ctrl+ab",
-            "ctrl+f25",
-            "ctrl+f0",
-            "ctrl+unknownkey",
-            "cmd+t",
-        ] {
-            assert!(
-                validate_chord(bad).is_err(),
-                "expected `{bad}` to be invalid"
-            );
-        }
-    }
-
-    #[test]
-    fn shortcuts_effective_bindings_include_config_and_defaults() {
-        let config = Config::default();
-        assert_eq!(effective_bindings(&config, "tab.new"), vec!["ctrl+t"]);
-        assert_eq!(
-            effective_bindings(&config, "tab.close"),
-            vec!["ctrl+w"],
-            "actions outside the default [keys] table use action defaults"
-        );
-        assert_eq!(
-            effective_bindings(&config, "page.reload"),
-            vec!["ctrl+r", "f5"]
-        );
-        let mut changed = config.clone();
-        changed.keys.remove("ctrl+t");
-        assert!(effective_bindings(&changed, "tab.new").is_empty());
-        changed
-            .keys
-            .insert("alt+t".to_string(), "tab.new".to_string());
-        assert_eq!(effective_bindings(&changed, "tab.new"), vec!["alt+t"]);
-    }
-
-    #[test]
     fn selecting_shortcut_action_prefills_current_chord() {
         let dir = TempDir::new("select");
         let mut state = state_with(&dir, "");
@@ -993,7 +774,11 @@ mod tests {
             state.config.keys.get("ctrl+w").map(String::as_str),
             Some("tab.new")
         );
-        assert!(effective_bindings(&state.config, "tab.close").is_empty());
+        assert_eq!(
+            keys::chords_for(&state.config, "tab.close"),
+            ["ctrl+f4"],
+            "only the chord that moved is gone"
+        );
         assert!(state.settings.shortcut_conflict.is_none());
         // Persisted and survives reload.
         let reloaded = ConfigStore::new(dir.path.join("solene.toml"));
@@ -1010,16 +795,13 @@ mod tests {
         state.settings.shortcut_input.text = "ctrl+t".to_string();
         assert!(!state.assign_shortcut());
         assert!(state.settings.shortcut_conflict.is_some());
-        assert_eq!(
-            state.config.keys.get("ctrl+t").map(String::as_str),
-            Some("tab.new")
-        );
+        assert_eq!(keys::chords_for(&state.config, "tab.new"), ["ctrl+t"]);
         assert!(state.replace_shortcut_conflict());
         assert_eq!(
             state.config.keys.get("ctrl+t").map(String::as_str),
             Some("tab.close")
         );
-        assert!(effective_bindings(&state.config, "tab.new").is_empty());
+        assert!(keys::chords_for(&state.config, "tab.new").is_empty());
     }
 
     #[test]
@@ -1034,7 +816,7 @@ mod tests {
             Some("tab.new")
         );
         assert!(state.reset_shortcut("tab.new"));
-        assert_eq!(effective_bindings(&state.config, "tab.new"), vec!["ctrl+t"]);
+        assert_eq!(keys::chords_for(&state.config, "tab.new"), vec!["ctrl+t"]);
         // Remove a default binding for tab.close, then reset it.
         state.config.keys.remove("ctrl+t");
         state
@@ -1043,10 +825,10 @@ mod tests {
             .insert("ctrl+t".to_string(), "tab.close".to_string());
         state.reset_shortcut("tab.close");
         assert_eq!(
-            effective_bindings(&state.config, "tab.close"),
-            vec!["ctrl+w"]
+            keys::chords_for(&state.config, "tab.close"),
+            ["ctrl+w", "ctrl+f4"]
         );
-        // Reset all restores the 3-entry default table.
+        // Reset all empties the table; the defaults aren't written to the file.
         state.config.keys.clear();
         state
             .config

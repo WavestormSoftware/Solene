@@ -13,7 +13,7 @@
 
 namespace solene::protocol {
 
-inline constexpr u64 HASH = 0xb8cb21b14474dfcc;
+inline constexpr u64 HASH = 0x631dd8ce0e619a38;
 
 struct ViewportSize {
     u32 width { 0 };
@@ -248,6 +248,8 @@ enum class DialogKind : u8 {
     Alert,
     Confirm,
     Prompt,
+    // Leave a page that may have unsaved changes.
+    BeforeUnload,
 };
 
 enum class ContextMenuKind : u8 {
@@ -362,6 +364,7 @@ struct DownloadEntry {
     bool can_resume { false };
     bool can_retry { false };
     bool waiting_to_retry { false };
+    u64 bytes_per_second { 0 };
     Optional<String> error {};
 };
 
@@ -389,6 +392,276 @@ struct CreateViewOptions {
     protocol::ViewportSize viewport {};
     bool private_ { false };
     Optional<u64> opener {};
+    // From `SnapshotView`: brings back the history, the scroll position and
+    // what was typed. The view opens `url` when it can't be used.
+    Optional<Vector<u8>> state {};
+};
+
+enum class ScreenshotArea : u8 {
+    Visible,
+    FullPage,
+};
+
+// Paper sizes and margins are in millimetres.
+struct PrintOptions {
+    String path {};
+    f32 paper_width { 0 };
+    f32 paper_height { 0 };
+    f32 margin_top { 0 };
+    f32 margin_right { 0 };
+    f32 margin_bottom { 0 };
+    f32 margin_left { 0 };
+    bool landscape { false };
+    f32 scale { 0 };
+    bool backgrounds { false };
+    bool headers { false };
+    // Such as `1-3, 7`; empty prints everything.
+    String pages {};
+};
+
+struct SelectItem {
+    // Unique in this list, for the answer.
+    u32 id { 0 };
+    String label {};
+    // The label of the group it is in, or empty.
+    String group {};
+    bool selected { false };
+    bool disabled { false };
+};
+
+// A page opened a `<select>`. The rectangle is in page points.
+struct SelectRequest {
+    u64 view_id { 0 };
+    f32 x { 0 };
+    f32 y { 0 };
+    f32 min_width { 0 };
+    Vector<protocol::SelectItem> items {};
+};
+
+enum class DateInputKind : u8 {
+    Date,
+    Time,
+    DateTime,
+    Month,
+    Week,
+};
+
+struct DateRequest {
+    u64 view_id { 0 };
+    protocol::DateInputKind kind {};
+    // The value as the page holds it, such as `2026-12-29`.
+    String value {};
+    String min {};
+    String max {};
+};
+
+enum class MediaCommand : u8 {
+    Play,
+    Pause,
+    Previous,
+    Next,
+};
+
+struct MediaInfo {
+    u64 view_id { 0 };
+    String title {};
+    String artist {};
+    bool playing { false };
+    bool can_previous { false };
+    bool can_next { false };
+};
+
+struct Indicators {
+    bool playing_audio { false };
+    bool muted { false };
+    bool camera { false };
+    bool microphone { false };
+    bool location { false };
+};
+
+struct HistoryStep {
+    String url {};
+    String title {};
+};
+
+struct PageNotification {
+    u64 notification_id { 0 };
+    Optional<u64> view_id {};
+    String origin {};
+    String title {};
+    String body {};
+};
+
+enum class ConnectionState : u8 {
+    // Not a network page.
+    Internal,
+    // Encrypted and the certificate was accepted by the engine.
+    Secure,
+    // Plain HTTP.
+    NotSecure,
+    // The certificate was refused, or accepted by hand.
+    BadCertificate,
+    // The engine did not say.
+    Unknown,
+};
+
+struct ConnectionInfo {
+    protocol::ConnectionState state {};
+    // Such as `TLS 1.3`, or empty.
+    String protocol {};
+    String cipher {};
+    String http_version {};
+    String subject {};
+    String issuer {};
+    i64 valid_from_unix { 0 };
+    i64 valid_until_unix { 0 };
+    // SHA-256 of the certificate as hex pairs, or empty.
+    String fingerprint {};
+    String problem {};
+    // The request went through a proxy.
+    bool proxied { false };
+};
+
+enum class PermissionSetting : u8 {
+    Ask,
+    Allow,
+    Block,
+};
+
+struct SitePermission {
+    protocol::PermissionKind permission {};
+    protocol::PermissionSetting setting {};
+};
+
+struct SiteInfo {
+    protocol::ConnectionInfo connection {};
+    Vector<protocol::SitePermission> permissions {};
+    u32 cookies { 0 };
+    u64 stored_bytes { 0 };
+};
+
+struct SiteData {
+    // Registrable domain.
+    String site {};
+    u32 cookies { 0 };
+    u64 stored_bytes { 0 };
+};
+
+struct BlockedHost {
+    String host {};
+    String kind {};
+    u32 count { 0 };
+};
+
+// `bytes` empty keeps the contents that are there.
+struct BlockList {
+    // ASCII letters, digits and `-`.
+    String id {};
+    String name {};
+    bool enabled { false };
+    Vector<u8> bytes {};
+};
+
+enum class ProxyMode : u8 {
+    // What the desktop says.
+    System,
+    None,
+    Manual,
+    // Proxy auto-config address.
+    Script,
+};
+
+struct ProxyOptions {
+    protocol::ProxyMode mode {};
+    // `http://`, `https://`, `socks5://` with host and port, or the script address.
+    String url {};
+    String username {};
+    String password {};
+    // Hosts that connect directly.
+    Vector<String> bypass {};
+};
+
+enum class DnsMode : u8 {
+    System,
+    OverTls,
+    OverHttps,
+};
+
+enum class AutoplayMode : u8 {
+    Allow,
+    BlockAudio,
+    BlockAll,
+};
+
+enum class PageScheme : u8 {
+    Auto,
+    Light,
+    Dark,
+};
+
+// Every setting that lives in the engine. Sent whole, at start and on change.
+struct Preferences {
+    Vector<String> languages {};
+    protocol::PageScheme page_scheme {};
+    bool reduced_motion { false };
+    protocol::AutoplayMode autoplay {};
+    bool block_popups { false };
+    bool global_privacy_control { false };
+    protocol::DnsMode dns_mode {};
+    String dns_server {};
+    bool autoscroll { false };
+    bool javascript { false };
+    // 1.0 is 100%.
+    f64 default_zoom { 0 };
+    bool report_logins { false };
+    bool content_blocking { false };
+};
+
+struct ClearDataOptions {
+    // Data used at or after this time; 0 clears everything.
+    i64 since_unix { 0 };
+    bool cookies_and_storage { false };
+    bool cache { false };
+    bool history { false };
+    bool downloads { false };
+};
+
+enum class LoginKind : u8 {
+    Login,
+    SignUp,
+    PasswordChange,
+};
+
+struct LoginField {
+    u64 view_id { 0 };
+    // Names the document for `FillLogin`; opaque.
+    String document {};
+    String origin {};
+    f32 x { 0 };
+    f32 y { 0 };
+    f32 width { 0 };
+    f32 height { 0 };
+    bool is_password { false };
+    bool is_new_password { false };
+    // False when the page focused it by itself.
+    bool by_user { false };
+};
+
+struct SubmittedLogin {
+    u64 view_id { 0 };
+    String origin {};
+    protocol::LoginKind kind {};
+    String username {};
+    String password {};
+};
+
+struct ProcessInfo {
+    u32 pid { 0 };
+    String kind {};
+    String title {};
+    u64 memory_bytes { 0 };
+    f32 cpu_percent { 0 };
+    Vector<u64> views {};
 };
 
 struct EngineReply {
@@ -814,6 +1087,244 @@ struct ExtensionWindowRequestDone {
     bool has_window_key { false };
 };
 
+// Reloads without the cache.
+struct HardReload {
+    static constexpr u16 TAG = 61;
+    u64 request_id { 0 };
+    u64 view_id { 0 };
+};
+
+struct SetZoom {
+    static constexpr u16 TAG = 62;
+    u64 request_id { 0 };
+    u64 view_id { 0 };
+    // 1.0 is 100%.
+    f64 zoom { 0 };
+};
+
+struct SetMuted {
+    static constexpr u16 TAG = 63;
+    u64 request_id { 0 };
+    u64 view_id { 0 };
+    bool muted { false };
+};
+
+// 0.0 to 1.0, besides mute.
+struct SetVolume {
+    static constexpr u16 TAG = 64;
+    u64 request_id { 0 };
+    u64 view_id { 0 };
+    f64 volume { 0 };
+};
+
+struct MediaCommand {
+    static constexpr u16 TAG = 65;
+    u64 request_id { 0 };
+    u64 view_id { 0 };
+    protocol::MediaCommand action {};
+};
+
+// Leaves page fullscreen after the user pressed Escape or F11.
+struct ExitFullscreen {
+    static constexpr u16 TAG = 66;
+    u64 request_id { 0 };
+    u64 view_id { 0 };
+};
+
+// Answers `ScreenshotReady`.
+struct Screenshot {
+    static constexpr u16 TAG = 67;
+    u64 request_id { 0 };
+    u64 view_id { 0 };
+    protocol::ScreenshotArea area {};
+    // Page points relative to the document: x, y, width, height. Wins over `area`.
+    Optional<Array<f32, 4>> rect {};
+};
+
+// Replies when the file is written.
+struct PrintToPdf {
+    static constexpr u16 TAG = 68;
+    u64 request_id { 0 };
+    u64 view_id { 0 };
+    protocol::PrintOptions options {};
+};
+
+// Answers `PageSource`.
+struct GetPageSource {
+    static constexpr u16 TAG = 69;
+    u64 request_id { 0 };
+    u64 view_id { 0 };
+};
+
+// Runs a script beside the page, out of its reach. Answers `ScriptResult`.
+struct RunScript {
+    static constexpr u16 TAG = 70;
+    u64 request_id { 0 };
+    u64 view_id { 0 };
+    String source {};
+};
+
+// Answers `ViewHistory`.
+struct GetViewHistory {
+    static constexpr u16 TAG = 71;
+    u64 request_id { 0 };
+    u64 view_id { 0 };
+};
+
+// Answers `ViewSnapshot`.
+struct SnapshotView {
+    static constexpr u16 TAG = 72;
+    u64 request_id { 0 };
+    u64 view_id { 0 };
+};
+
+// Closes a `<select>` with an item, or with nothing.
+struct AnswerSelect {
+    static constexpr u16 TAG = 73;
+    u64 request_id { 0 };
+    u64 view_id { 0 };
+    Optional<u32> id {};
+};
+
+// `0xRRGGBB`. `done` false previews the colour while the picker stays open.
+struct AnswerColor {
+    static constexpr u16 TAG = 74;
+    u64 request_id { 0 };
+    u64 view_id { 0 };
+    Optional<u32> color {};
+    bool done { false };
+};
+
+struct AnswerDate {
+    static constexpr u16 TAG = 75;
+    u64 request_id { 0 };
+    u64 view_id { 0 };
+    Optional<String> value {};
+};
+
+struct ClickNotification {
+    static constexpr u16 TAG = 76;
+    u64 request_id { 0 };
+    u64 notification_id { 0 };
+};
+
+struct CloseNotification {
+    static constexpr u16 TAG = 77;
+    u64 request_id { 0 };
+    u64 notification_id { 0 };
+};
+
+struct SetPreferences {
+    static constexpr u16 TAG = 78;
+    u64 request_id { 0 };
+    protocol::Preferences preferences {};
+};
+
+struct SetProxy {
+    static constexpr u16 TAG = 79;
+    u64 request_id { 0 };
+    protocol::ProxyOptions proxy {};
+};
+
+// Answers `SiteInfoResult`.
+struct GetSiteInfo {
+    static constexpr u16 TAG = 80;
+    u64 request_id { 0 };
+    u64 view_id { 0 };
+};
+
+struct SetSitePermission {
+    static constexpr u16 TAG = 81;
+    u64 request_id { 0 };
+    String origin {};
+    protocol::PermissionKind permission {};
+    protocol::PermissionSetting setting {};
+};
+
+// Answers `SiteDataResult`.
+struct ListSiteData {
+    static constexpr u16 TAG = 82;
+    u64 request_id { 0 };
+};
+
+// Forgets cookies and stored data of one registrable domain.
+struct ClearSite {
+    static constexpr u16 TAG = 83;
+    u64 request_id { 0 };
+    String site {};
+};
+
+struct ClearData {
+    static constexpr u16 TAG = 84;
+    u64 request_id { 0 };
+    protocol::ClearDataOptions options {};
+};
+
+// Adds a filter list, replaces its contents, or switches it.
+struct SetBlockList {
+    static constexpr u16 TAG = 85;
+    u64 request_id { 0 };
+    protocol::BlockList list {};
+};
+
+struct RemoveBlockList {
+    static constexpr u16 TAG = 86;
+    u64 request_id { 0 };
+    String id {};
+};
+
+// The user's own filter rules, one on each line.
+struct SetBlockRules {
+    static constexpr u16 TAG = 87;
+    u64 request_id { 0 };
+    String rules {};
+};
+
+struct SetBlockingForSite {
+    static constexpr u16 TAG = 88;
+    u64 request_id { 0 };
+    String site {};
+    bool enabled { false };
+};
+
+// Loads something for Solene itself, such as a filter list. No cookies are
+// sent. Answers `Fetched`.
+struct Fetch {
+    static constexpr u16 TAG = 89;
+    u64 request_id { 0 };
+    String url {};
+    u32 max_bytes { 0 };
+};
+
+struct FillLogin {
+    static constexpr u16 TAG = 90;
+    u64 request_id { 0 };
+    u64 view_id { 0 };
+    String document {};
+    String origin {};
+    String username {};
+    String password {};
+};
+
+// Answers `Processes`.
+struct GetProcesses {
+    static constexpr u16 TAG = 91;
+    u64 request_id { 0 };
+};
+
+struct EndProcess {
+    static constexpr u16 TAG = 92;
+    u64 request_id { 0 };
+    u32 pid { 0 };
+};
+
+// Starts or stops the server for remote developer tools. Answers `DevTools`.
+struct SetDevTools {
+    static constexpr u16 TAG = 93;
+    u64 request_id { 0 };
+    bool enabled { false };
+};
+
 }
 
 using Command = Variant<
@@ -877,7 +1388,40 @@ using Command = Variant<
     commands::ExtensionReserveShortcuts,
     commands::ExtensionClosePopup,
     commands::ExtensionWindowReport,
-    commands::ExtensionWindowRequestDone>;
+    commands::ExtensionWindowRequestDone,
+    commands::HardReload,
+    commands::SetZoom,
+    commands::SetMuted,
+    commands::SetVolume,
+    commands::MediaCommand,
+    commands::ExitFullscreen,
+    commands::Screenshot,
+    commands::PrintToPdf,
+    commands::GetPageSource,
+    commands::RunScript,
+    commands::GetViewHistory,
+    commands::SnapshotView,
+    commands::AnswerSelect,
+    commands::AnswerColor,
+    commands::AnswerDate,
+    commands::ClickNotification,
+    commands::CloseNotification,
+    commands::SetPreferences,
+    commands::SetProxy,
+    commands::GetSiteInfo,
+    commands::SetSitePermission,
+    commands::ListSiteData,
+    commands::ClearSite,
+    commands::ClearData,
+    commands::SetBlockList,
+    commands::RemoveBlockList,
+    commands::SetBlockRules,
+    commands::SetBlockingForSite,
+    commands::Fetch,
+    commands::FillLogin,
+    commands::GetProcesses,
+    commands::EndProcess,
+    commands::SetDevTools>;
 
 namespace events {
 
@@ -1109,10 +1653,200 @@ struct ExtensionWindowRequest {
     String json {};
 };
 
+struct FaviconChanged {
+    static constexpr u16 TAG = 36;
+    u64 view_id { 0 };
+    // PNG; empty when the page has none.
+    Vector<u8> png {};
+};
+
+struct IndicatorsChanged {
+    static constexpr u16 TAG = 37;
+    u64 view_id { 0 };
+    protocol::Indicators indicators {};
+};
+
+struct MediaChanged {
+    static constexpr u16 TAG = 38;
+    protocol::MediaInfo value {};
+};
+
+// The pointer is over a link, or left it.
+struct LinkHovered {
+    static constexpr u16 TAG = 39;
+    u64 view_id { 0 };
+    Optional<String> url {};
+};
+
+struct TooltipChanged {
+    static constexpr u16 TAG = 40;
+    u64 view_id { 0 };
+    Optional<String> text {};
+};
+
+// `0xRRGGBB`.
+struct ThemeColorChanged {
+    static constexpr u16 TAG = 41;
+    u64 view_id { 0 };
+    Optional<u32> color {};
+};
+
+struct FullscreenChanged {
+    static constexpr u16 TAG = 42;
+    u64 view_id { 0 };
+    bool fullscreen { false };
+};
+
+struct SelectRequested {
+    static constexpr u16 TAG = 43;
+    protocol::SelectRequest value {};
+};
+
+struct ColorRequested {
+    static constexpr u16 TAG = 44;
+    u64 view_id { 0 };
+    u32 color { 0 };
+};
+
+struct DateRequested {
+    static constexpr u16 TAG = 45;
+    protocol::DateRequest value {};
+};
+
+// The page closed its own select, colour or date picker.
+struct PickerClosed {
+    static constexpr u16 TAG = 46;
+    u64 view_id { 0 };
+};
+
+struct NotificationShown {
+    static constexpr u16 TAG = 47;
+    protocol::PageNotification value {};
+};
+
+struct NotificationClosed {
+    static constexpr u16 TAG = 48;
+    u64 notification_id { 0 };
+};
+
+// A page wants to open an address that belongs to another app.
+struct ExternalLinkRequested {
+    static constexpr u16 TAG = 49;
+    u64 view_id { 0 };
+    String url {};
+};
+
+struct LoginFieldFocused {
+    static constexpr u16 TAG = 50;
+    protocol::LoginField value {};
+};
+
+struct LoginFieldBlurred {
+    static constexpr u16 TAG = 51;
+    u64 view_id { 0 };
+};
+
+// Sent after a form with a password; it does not mean the login worked.
+struct LoginSubmitted {
+    static constexpr u16 TAG = 52;
+    protocol::SubmittedLogin value {};
+};
+
+// Blocked on this page since it started loading.
+struct PageBlockedChanged {
+    static constexpr u16 TAG = 53;
+    u64 view_id { 0 };
+    u64 total { 0 };
+    Vector<protocol::BlockedHost> hosts {};
+};
+
+// Blocked in the whole browser since the last event.
+struct RequestsBlocked {
+    static constexpr u16 TAG = 54;
+    u64 count { 0 };
+    bool private_ { false };
+};
+
+struct ScreenshotReady {
+    static constexpr u16 TAG = 55;
+    u64 request_id { 0 };
+    u64 view_id { 0 };
+    u32 width { 0 };
+    u32 height { 0 };
+    Vector<u8> png {};
+};
+
+struct PageSource {
+    static constexpr u16 TAG = 56;
+    u64 request_id { 0 };
+    u64 view_id { 0 };
+    String url {};
+    String source {};
+};
+
+struct ScriptResult {
+    static constexpr u16 TAG = 57;
+    u64 request_id { 0 };
+    u64 view_id { 0 };
+    // The value as JSON.
+    Optional<String> json {};
+    String error {};
+};
+
+struct ViewHistory {
+    static constexpr u16 TAG = 58;
+    u64 request_id { 0 };
+    u64 view_id { 0 };
+    Vector<protocol::HistoryStep> entries {};
+    u32 position { 0 };
+};
+
+struct ViewSnapshot {
+    static constexpr u16 TAG = 59;
+    u64 request_id { 0 };
+    u64 view_id { 0 };
+    // Empty when the page can't be brought back.
+    Vector<u8> state {};
+};
+
+struct SiteInfoResult {
+    static constexpr u16 TAG = 60;
+    u64 request_id { 0 };
+    u64 view_id { 0 };
+    protocol::SiteInfo info {};
+};
+
+struct SiteDataResult {
+    static constexpr u16 TAG = 61;
+    u64 request_id { 0 };
+    Vector<protocol::SiteData> sites {};
+};
+
+struct Fetched {
+    static constexpr u16 TAG = 62;
+    u64 request_id { 0 };
+    u32 status { 0 };
+    Vector<u8> bytes {};
+    String error {};
+};
+
+struct Processes {
+    static constexpr u16 TAG = 63;
+    u64 request_id { 0 };
+    Vector<protocol::ProcessInfo> processes {};
+};
+
+struct DevTools {
+    static constexpr u16 TAG = 64;
+    u64 request_id { 0 };
+    bool enabled { false };
+    u32 port { 0 };
+};
+
 // The engine host received a process termination signal (SIGINT/SIGTERM).
 // The host should shut the application down through its normal quit path.
 struct ShutdownRequested {
-    static constexpr u16 TAG = 36;
+    static constexpr u16 TAG = 65;
 };
 
 }
@@ -1154,6 +1888,35 @@ using Event = Variant<
     events::ExtensionPermissionClosed,
     events::ExtensionNotice,
     events::ExtensionWindowRequest,
+    events::FaviconChanged,
+    events::IndicatorsChanged,
+    events::MediaChanged,
+    events::LinkHovered,
+    events::TooltipChanged,
+    events::ThemeColorChanged,
+    events::FullscreenChanged,
+    events::SelectRequested,
+    events::ColorRequested,
+    events::DateRequested,
+    events::PickerClosed,
+    events::NotificationShown,
+    events::NotificationClosed,
+    events::ExternalLinkRequested,
+    events::LoginFieldFocused,
+    events::LoginFieldBlurred,
+    events::LoginSubmitted,
+    events::PageBlockedChanged,
+    events::RequestsBlocked,
+    events::ScreenshotReady,
+    events::PageSource,
+    events::ScriptResult,
+    events::ViewHistory,
+    events::ViewSnapshot,
+    events::SiteInfoResult,
+    events::SiteDataResult,
+    events::Fetched,
+    events::Processes,
+    events::DevTools,
     events::ShutdownRequested>;
 
 // Reads one whole message. Unknown tags, invalid UTF-8, bytes left over and broken field
@@ -1228,7 +1991,40 @@ void encode(Vector<u8>&, Message const&);
     M(ExtensionReserveShortcuts) \
     M(ExtensionClosePopup) \
     M(ExtensionWindowReport) \
-    M(ExtensionWindowRequestDone)
+    M(ExtensionWindowRequestDone) \
+    M(HardReload) \
+    M(SetZoom) \
+    M(SetMuted) \
+    M(SetVolume) \
+    M(MediaCommand) \
+    M(ExitFullscreen) \
+    M(Screenshot) \
+    M(PrintToPdf) \
+    M(GetPageSource) \
+    M(RunScript) \
+    M(GetViewHistory) \
+    M(SnapshotView) \
+    M(AnswerSelect) \
+    M(AnswerColor) \
+    M(AnswerDate) \
+    M(ClickNotification) \
+    M(CloseNotification) \
+    M(SetPreferences) \
+    M(SetProxy) \
+    M(GetSiteInfo) \
+    M(SetSitePermission) \
+    M(ListSiteData) \
+    M(ClearSite) \
+    M(ClearData) \
+    M(SetBlockList) \
+    M(RemoveBlockList) \
+    M(SetBlockRules) \
+    M(SetBlockingForSite) \
+    M(Fetch) \
+    M(FillLogin) \
+    M(GetProcesses) \
+    M(EndProcess) \
+    M(SetDevTools)
 
 #define SOLENE_FOR_EACH_EVENT(M) \
     M(Reply) \
@@ -1267,4 +2063,33 @@ void encode(Vector<u8>&, Message const&);
     M(ExtensionPermissionClosed) \
     M(ExtensionNotice) \
     M(ExtensionWindowRequest) \
+    M(FaviconChanged) \
+    M(IndicatorsChanged) \
+    M(MediaChanged) \
+    M(LinkHovered) \
+    M(TooltipChanged) \
+    M(ThemeColorChanged) \
+    M(FullscreenChanged) \
+    M(SelectRequested) \
+    M(ColorRequested) \
+    M(DateRequested) \
+    M(PickerClosed) \
+    M(NotificationShown) \
+    M(NotificationClosed) \
+    M(ExternalLinkRequested) \
+    M(LoginFieldFocused) \
+    M(LoginFieldBlurred) \
+    M(LoginSubmitted) \
+    M(PageBlockedChanged) \
+    M(RequestsBlocked) \
+    M(ScreenshotReady) \
+    M(PageSource) \
+    M(ScriptResult) \
+    M(ViewHistory) \
+    M(ViewSnapshot) \
+    M(SiteInfoResult) \
+    M(SiteDataResult) \
+    M(Fetched) \
+    M(Processes) \
+    M(DevTools) \
     M(ShutdownRequested)

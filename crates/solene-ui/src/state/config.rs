@@ -19,7 +19,43 @@ pub(crate) fn desired_color_scheme(config: &Config) -> ColorScheme {
 }
 
 impl State {
+    /// Follow the transparency setting. The view keeps its solid colours until
+    /// the window really is see-through.
+    pub(super) fn sync_transparency(&mut self, tx: &mut Tx) {
+        let wanted = self.theme_tokens(true).shell_alpha < 1.0;
+        if wanted != self.asked_see_through {
+            self.asked_see_through = wanted;
+            tx.set_window_transparent(wanted);
+            tx.set_window_backdrop(if wanted {
+                rune::WindowBackdrop::Blur
+            } else {
+                rune::WindowBackdrop::None
+            });
+        }
+        self.see_through = wanted;
+    }
+
+    /// The theme with the window settings applied.
     pub(crate) fn tokens(&self, system_dark: bool) -> ThemeTokens {
+        let mut tokens = self.theme_tokens(system_dark);
+        tokens.motion = crate::theme::Motion::from_setting(&self.config.text("appearance.motion"));
+        // A theme file decides for itself.
+        if tokens.shell_alpha >= 1.0 {
+            let amount = self.config.int("appearance.transparency_amount") as f32;
+            tokens.shell_alpha = match self.config.text("appearance.transparency").as_str() {
+                "subtle" => crate::theme::shell_alpha(amount * 0.5),
+                "strong" => crate::theme::shell_alpha(40.0 + amount * 0.6),
+                _ => 1.0,
+            };
+        }
+        if !self.see_through {
+            tokens.solid();
+        }
+        tokens.secure_labels();
+        tokens
+    }
+
+    fn theme_tokens(&self, system_dark: bool) -> ThemeTokens {
         let mode = self.config.appearance.mode;
         let accent = self.config.appearance.accent.as_str();
         let theme_name = self.config.appearance.theme.as_str();

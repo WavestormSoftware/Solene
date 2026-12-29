@@ -1,0 +1,2421 @@
+diff --git a/Libraries/LibWeb/CMakeLists.txt b/Libraries/LibWeb/CMakeLists.txt
+index e536ba4c..e3e879dc 100644
+--- a/Libraries/LibWeb/CMakeLists.txt
++++ b/Libraries/LibWeb/CMakeLists.txt
+@@ -281,6 +281,7 @@ set(SOURCES
+     HTML/Numbers.cpp
+     HTML/OffscreenCanvas.cpp
+     HTML/PageTransitionEvent.cpp
++    HTML/PersistedUserState.cpp
+     HTML/Parser/HTMLEncodingDetection.cpp
+     HTML/Parser/HTMLParser.cpp
+     HTML/Parser/IncrementalDocumentParser.cpp
+diff --git a/Libraries/LibWeb/DOM/Document.cpp b/Libraries/LibWeb/DOM/Document.cpp
+index 1751cc08..13d9daa0 100644
+--- a/Libraries/LibWeb/DOM/Document.cpp
++++ b/Libraries/LibWeb/DOM/Document.cpp
+@@ -4535,13 +4535,20 @@ void Document::update_rendering_for_readiness()
+         set_rendering_pending(*this, RenderingPendingReason::NeedsRenderingUpdate, 1);
+         page().client().request_frame_for(*this);
+     }
++
++    if (readiness() == HTML::DocumentReadyState::Interactive) {
++        if (auto navigable = this->navigable())
++            navigable->continue_restoring_user_state(*this, HTML::LocalNavigable::DocumentIsLoaded::No);
++    }
+ }
+ 
+ void Document::report_finished_loading()
+ {
+     auto navigable = this->navigable();
+-    if (navigable)
++    if (navigable) {
+         navigable->restore_pending_persisted_state_for_completed_document(*this);
++        navigable->continue_restoring_user_state(*this, HTML::LocalNavigable::DocumentIsLoaded::Yes);
++    }
+     if (navigable && navigable->is_traversable()) {
+         if (!is_decoded_svg()) {
+             HTML::HTMLLinkElement::load_fallback_favicon_if_needed(*this);
+@@ -7216,6 +7223,7 @@ void Document::update_for_history_step_application(NonnullRefPtr<HTML::SessionHi
+                 navigable->restore_persisted_state_from_session_history_entry(*entry, scrolling_blocked_in_new_document);
+                 if (!scrolling_blocked_in_new_document)
+                     navigable->schedule_persisted_state_restoration_retry(*entry);
++                navigable->restore_user_state_from_session_history_entry(*entry);
+             }
+ 
+             // 3. Initialize the navigation API entries for a new document given navigation, entriesForNavigationAPI, and entry.
+diff --git a/Libraries/LibWeb/HTML/FormAssociatedElement.h b/Libraries/LibWeb/HTML/FormAssociatedElement.h
+index b67ddf7e..3e7d4b5b 100644
+--- a/Libraries/LibWeb/HTML/FormAssociatedElement.h
++++ b/Libraries/LibWeb/HTML/FormAssociatedElement.h
+@@ -100,6 +100,9 @@ public:
+     // https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#dom-textarea/input-setselectionrange
+     WebIDL::ExceptionOr<void> set_selection_range(Optional<WebIDL::UnsignedLong> start, Optional<WebIDL::UnsignedLong> end, Optional<Utf16String> const& direction);
+ 
++    // https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#concept-fe-dirty
++    bool has_dirty_value() const { return has_text_control_flag(DOM::RustFFI::TEXT_CONTROL_DIRTY_VALUE); }
++
+     // https://w3c.github.io/selection-api/#dfn-has-scheduled-selectionchange-event
+     bool has_scheduled_selectionchange_event() const { return has_text_control_flag(DOM::RustFFI::TEXT_CONTROL_HAS_SCHEDULED_SELECTIONCHANGE_EVENT); }
+     void set_scheduled_selectionchange_event(bool value) { set_text_control_flag(DOM::RustFFI::TEXT_CONTROL_HAS_SCHEDULED_SELECTIONCHANGE_EVENT, value); }
+diff --git a/Libraries/LibWeb/HTML/HTMLInputElement.cpp b/Libraries/LibWeb/HTML/HTMLInputElement.cpp
+index edcead16..4edff730 100644
+--- a/Libraries/LibWeb/HTML/HTMLInputElement.cpp
++++ b/Libraries/LibWeb/HTML/HTMLInputElement.cpp
+@@ -869,6 +869,8 @@ bool HTMLInputElement::input_type_changed(TypeAttributeState new_state)
+         else
+             web_rust_image_client_unregister(this, &state->image_provider_core.registered_image_data);
+     }
++    if (old_state == TypeAttributeState::Password)
++        ensure_type_specific_state().has_been_password = true;
+     // NB: Which box the element gets depends on its state.
+     set_needs_layout_tree_update(true, DOM::SetNeedsLayoutTreeUpdateReason::HTMLInputElementTypeAttribute);
+     // NB: Whether the element is a devolvable widget depends on its state too.
+diff --git a/Libraries/LibWeb/HTML/HTMLInputElement.h b/Libraries/LibWeb/HTML/HTMLInputElement.h
+index 2bf36cd9..6b3c1ef0 100644
+--- a/Libraries/LibWeb/HTML/HTMLInputElement.h
++++ b/Libraries/LibWeb/HTML/HTMLInputElement.h
+@@ -97,6 +97,12 @@ public:
+     bool shows_placeholder() const;
+ 
+     bool checked() const { return has_text_control_flag(DOM::RustFFI::INPUT_CHECKED); }
++    // https://html.spec.whatwg.org/multipage/input.html#concept-input-checked-dirty-flag
++    bool has_dirty_checkedness() const { return has_text_control_flag(DOM::RustFFI::INPUT_DIRTY_CHECKEDNESS); }
++    void restore_checkedness(bool checked) { DOM::RustFFI::rust_html_input_set_checked(this, checked); }
++
++    // Whether this is, or ever was, a password input.
++    bool has_been_password() const { return type_state() == TypeAttributeState::Password || (m_type_specific_state && m_type_specific_state->has_been_password); }
+ 
+     bool indeterminate() const;
+ 
+@@ -255,6 +261,8 @@ private:
+         GC::Ptr<FileAPI::FileList> selected_files;
+ 
+         u32 next_suggestion_id { 0 };
++
++        bool has_been_password { false };
+     };
+     TypeSpecificState& ensure_type_specific_state();
+     OwnPtr<TypeSpecificState> m_type_specific_state;
+diff --git a/Libraries/LibWeb/HTML/HTMLTextAreaElement.h b/Libraries/LibWeb/HTML/HTMLTextAreaElement.h
+index 12e72cee..b06a4ea1 100644
+--- a/Libraries/LibWeb/HTML/HTMLTextAreaElement.h
++++ b/Libraries/LibWeb/HTML/HTMLTextAreaElement.h
+@@ -43,6 +43,7 @@ public:
+ 
+     // NB: libweb_rust keeps the raw value and the API value, see Rust/src/html/text_area.rs.
+     Utf16String value() const { return api_value(); }
++    void restore_value(Utf16String value) { DOM::RustFFI::rust_html_text_area_set_value(this, move(value).into_raw()); }
+ 
+     // https://html.spec.whatwg.org/multipage/form-elements.html#the-textarea-element:concept-fe-api-value-3
+     Utf16String api_value() const;
+diff --git a/Libraries/LibWeb/HTML/HistoryExecutor.cpp b/Libraries/LibWeb/HTML/HistoryExecutor.cpp
+index d18c03e1..16ed40f6 100644
+--- a/Libraries/LibWeb/HTML/HistoryExecutor.cpp
++++ b/Libraries/LibWeb/HTML/HistoryExecutor.cpp
+@@ -757,7 +757,9 @@ Optional<HistoryExecutor::DequeuedChangingNavigableContinuation> HistoryExecutor
+ 
+             activated_navigable_state = navigable->hosted_state();
+         }
+-        auto previous_entry_persisted_state = !update_only && previous_entry
++        // AD-HOC: The stand-in for a document of another process has the entry of that document, whose state the other
++        //         process saved as it unloaded the document.
++        auto previous_entry_persisted_state = !update_only && previous_entry && !previous_entry_document_is_initial_about_blank
+             ? create_session_history_entry_persisted_state(*previous_entry)
+             : Optional<SessionHistoryEntryPersistedState> {};
+ 
+diff --git a/Libraries/LibWeb/HTML/LocalNavigable.cpp b/Libraries/LibWeb/HTML/LocalNavigable.cpp
+index c5e1004a..d2ee8b69 100644
+--- a/Libraries/LibWeb/HTML/LocalNavigable.cpp
++++ b/Libraries/LibWeb/HTML/LocalNavigable.cpp
+@@ -70,6 +70,7 @@
+ #include <LibWeb/HTML/NavigationParams.h>
+ #include <LibWeb/HTML/NavigationParamsDescriptor.h>
+ #include <LibWeb/HTML/Parser/HTMLParser.h>
++#include <LibWeb/HTML/PersistedUserState.h>
+ #include <LibWeb/HTML/PolicyContainerFromFetchResponse.h>
+ #include <LibWeb/HTML/RemoteNavigable.h>
+ #include <LibWeb/HTML/Scripting/Agent.h>
+@@ -160,6 +161,8 @@ void apply_history_entry_updates(SessionHistoryEntry& entry, HistoryEntryUpdates
+         state.set_request_referrer(*updates.request_referrer);
+     if (updates.clear_navigable_target_name)
+         state.set_navigable_target_name({});
++    if (updates.user_state.has_value())
++        entry.set_user_state(updates.user_state);
+ }
+ 
+ GC::WeakHashSet<LocalNavigable>& all_local_navigables()
+@@ -625,6 +628,7 @@ void LocalNavigable::activate_history_entry(NonnullRefPtr<SessionHistoryEntry> e
+ 
+     // 1. Save persisted state to the navigable's active session history entry.
+     save_persisted_state_to_active_session_history_entry();
++    save_user_state_to_active_session_history_entry();
+ 
+     // 2. Let newDocument be entry's document.
+     auto new_document = document;
+@@ -773,7 +777,31 @@ void LocalNavigable::save_persisted_state_to_active_session_history_entry()
+     scroll_position_data.viewport_scroll_position = viewport_scroll_offset();
+     entry->set_scroll_position_data(move(scroll_position_data));
+ 
+-    // FIXME: 2. Optionally, update entry's persisted user state.
++    // 2. Optionally, update entry's persisted user state.
++    // NB: See save_user_state_to_active_session_history_entry().
++}
++
++void LocalNavigable::save_user_state_to_active_session_history_entry()
++{
++    auto entry = active_session_history_entry();
++    auto document = active_document();
++    if (!entry || !document || document->is_initial_about_blank())
++        return;
++
++    auto include_scroll_containers = entry->scroll_restoration_mode() == ScrollRestorationMode::Auto ? IncludeScrollContainers::Yes : IncludeScrollContainers::No;
++    auto user_state = save_persisted_user_state(*document, include_scroll_containers);
++
++    // NB: The user may leave before everything saved the last time is restored. The later of two states of a form
++    //     control counts.
++    if (m_pending_user_state_restoration.has_value() && m_pending_user_state_restoration->document == document) {
++        auto merged_user_state = m_pending_user_state_restoration->user_state;
++        merged_user_state.form_controls.extend(user_state.form_controls);
++        if (!user_state.scroll_containers.is_empty())
++            merged_user_state.scroll_containers = user_state.scroll_containers;
++        if (merged_user_state.is_valid())
++            user_state = move(merged_user_state);
++    }
++    entry->set_user_state(move(user_state));
+ }
+ 
+ // https://html.spec.whatwg.org/multipage/browsing-the-web.html#restore-persisted-user-state
+@@ -793,8 +821,45 @@ void LocalNavigable::restore_persisted_state_from_session_history_entry(SessionH
+         }
+     }
+ 
+-    // FIXME: 2. Optionally, update other aspects of entry's document and its rendering, for instance values of form
+-    //        fields, that the user agent had previously recorded in entry's persisted user state.
++    // 2. Optionally, update other aspects of entry's document and its rendering, for instance values of form
++    //    fields, that the user agent had previously recorded in entry's persisted user state.
++    // NB: See restore_user_state_from_session_history_entry().
++}
++
++void LocalNavigable::restore_user_state_from_session_history_entry(SessionHistoryEntry& entry)
++{
++    m_pending_user_state_restoration.clear();
++
++    auto document = active_document();
++    auto user_state = entry.take_user_state();
++    if (!document || !user_state.has_value())
++        return;
++    m_pending_user_state_restoration = PendingUserStateRestoration {
++        .document = document,
++        .user_state = user_state.release_value(),
++    };
++    if (document->readiness() != DocumentReadyState::Loading)
++        continue_restoring_user_state(*document, document->readiness() == DocumentReadyState::Complete ? DocumentIsLoaded::Yes : DocumentIsLoaded::No);
++}
++
++// Form controls are restored once the document is parsed, before its deferred scripts run, and those that scripts add
++// once it is loaded. Scroll containers may only be large enough to scroll by then.
++void LocalNavigable::continue_restoring_user_state(GC::Ref<DOM::Document> document, DocumentIsLoaded document_is_loaded)
++{
++    if (!m_pending_user_state_restoration.has_value() || m_pending_user_state_restoration->document != document)
++        return;
++
++    // NB: Restoring can run scripts, which can navigate.
++    auto user_state = move(m_pending_user_state_restoration->user_state);
++    m_pending_user_state_restoration.clear();
++
++    restore_persisted_form_controls(document, user_state);
++    if (document_is_loaded == DocumentIsLoaded::Yes) {
++        restore_persisted_scroll_containers(document, user_state);
++        return;
++    }
++    if (!user_state.is_empty() && !m_pending_user_state_restoration.has_value() && active_document() == document)
++        m_pending_user_state_restoration = PendingUserStateRestoration { .document = document, .user_state = move(user_state) };
+ }
+ 
+ void LocalNavigable::schedule_persisted_state_restoration_retry(SessionHistoryEntry const& entry)
+diff --git a/Libraries/LibWeb/HTML/LocalNavigable.h b/Libraries/LibWeb/HTML/LocalNavigable.h
+index 373bd150..37e8f97c 100644
+--- a/Libraries/LibWeb/HTML/LocalNavigable.h
++++ b/Libraries/LibWeb/HTML/LocalNavigable.h
+@@ -56,6 +56,7 @@
+ #include <LibWebCommon/HTML/PostedMessageDescriptor.h>
+ #include <LibWebCommon/HTML/ReplicatedNavigableState.h>
+ #include <LibWebCommon/HTML/SandboxingFlagSet.h>
++#include <LibWebCommon/HTML/SessionHistoryEntryUserState.h>
+ #include <LibWebCommon/HTML/UserAgentInitiated.h>
+ #include <LibWebCommon/HTML/VisibilityState.h>
+ #include <LibWebCommon/HTML/WindowType.h>
+@@ -190,6 +191,15 @@ public:
+     void restore_pending_persisted_state_for_completed_document(GC::Ref<DOM::Document>);
+     void restore_scroll_position_data(SessionHistoryEntry const&);
+ 
++    // NB: This goes through the whole document, so it is only for when the user leaves the document.
++    void save_user_state_to_active_session_history_entry();
++    void restore_user_state_from_session_history_entry(SessionHistoryEntry&);
++    enum class DocumentIsLoaded : bool {
++        No,
++        Yes,
++    };
++    void continue_restoring_user_state(GC::Ref<DOM::Document>, DocumentIsLoaded);
++
+     virtual Utf16String const& target_name() const override;
+ 
+     [[nodiscard]] bool is_focused() const;
+@@ -557,6 +567,13 @@ private:
+     };
+     Optional<PendingPersistedStateRestoration> m_pending_persisted_state_restoration;
+ 
++    // The user state that the document doesn't have the elements for yet.
++    struct PendingUserStateRestoration {
++        GC::Weak<DOM::Document> document;
++        SessionHistoryEntryUserState user_state;
++    };
++    Optional<PendingUserStateRestoration> m_pending_user_state_restoration;
++
+     Web::EventHandler m_event_handler;
+ 
+     Vector<NavigationParkedForPopulation> m_navigations_parked_for_population;
+diff --git a/Libraries/LibWeb/HTML/PersistedUserState.cpp b/Libraries/LibWeb/HTML/PersistedUserState.cpp
+new file mode 100644
+index 00000000..3090b646
+--- /dev/null
++++ b/Libraries/LibWeb/HTML/PersistedUserState.cpp
+@@ -0,0 +1,342 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <AK/CharacterTypes.h>
++#include <AK/HashMap.h>
++#include <AK/TypeCasts.h>
++#include <LibGC/RootVector.h>
++#include <LibWeb/DOM/Document.h>
++#include <LibWeb/DOM/Element.h>
++#include <LibWeb/DOM/RustFFI.h>
++#include <LibWeb/DOM/ShadowRoot.h>
++#include <LibWeb/HTML/AttributeNames.h>
++#include <LibWeb/HTML/HTMLFormElement.h>
++#include <LibWeb/HTML/HTMLInputElement.h>
++#include <LibWeb/HTML/HTMLOptionElement.h>
++#include <LibWeb/HTML/HTMLSelectElement.h>
++#include <LibWeb/HTML/HTMLTextAreaElement.h>
++#include <LibWeb/HTML/PersistedUserState.h>
++#include <LibWeb/Layout/Node.h>
++#include <LibWeb/Layout/RenderDocument.h>
++#include <LibWeb/Painting/Scrolling.h>
++#include <LibWeb/TraversalDecision.h>
++
++namespace Web::HTML {
++
++using FormControlKind = SessionHistoryFormControlState::Kind;
++
++// Calls back for each element that the page made, in shadow-including tree order.
++template<typename Callback>
++static void for_each_element(DOM::Node& root, Callback callback)
++{
++    (void)root.for_each_shadow_including_descendant([&](DOM::Node& node) -> TraversalDecision {
++        if (auto* shadow_root = as_if<DOM::ShadowRoot>(node); shadow_root && shadow_root->is_user_agent_internal())
++            return TraversalDecision::SkipChildrenAndContinue;
++        if (auto* element = as_if<DOM::Element>(node))
++            callback(*element);
++        return TraversalDecision::Continue;
++    });
++}
++
++static GC::RootVector<GC::Ref<HTMLOptionElement>> options_of(HTMLSelectElement& select)
++{
++    GC::RootVector<GC::Ref<HTMLOptionElement>> options;
++    for_each_element(select, [&](DOM::Element& element) {
++        if (auto* option = as_if<HTMLOptionElement>(element))
++            options.append(*option);
++    });
++    return options;
++}
++
++static bool has_dirty_option(GC::RootVector<GC::Ref<HTMLOptionElement>> const& options)
++{
++    for (auto const& option : options) {
++        if (option->class_state() & DOM::RustFFI::OPTION_DIRTINESS)
++            return true;
++    }
++    return false;
++}
++
++static Optional<FormControlKind> kind_of_form_control(DOM::Element const& element)
++{
++    if (is<HTMLTextAreaElement>(element))
++        return FormControlKind::Value;
++    if (is<HTMLSelectElement>(element))
++        return FormControlKind::SelectedOptions;
++    auto const* input = as_if<HTMLInputElement>(element);
++    if (!input)
++        return {};
++
++    switch (input->type_state()) {
++    case HTMLInputElement::TypeAttributeState::Text:
++    case HTMLInputElement::TypeAttributeState::Search:
++    case HTMLInputElement::TypeAttributeState::Telephone:
++    case HTMLInputElement::TypeAttributeState::URL:
++    case HTMLInputElement::TypeAttributeState::Email:
++    case HTMLInputElement::TypeAttributeState::Date:
++    case HTMLInputElement::TypeAttributeState::Month:
++    case HTMLInputElement::TypeAttributeState::Week:
++    case HTMLInputElement::TypeAttributeState::Time:
++    case HTMLInputElement::TypeAttributeState::LocalDateAndTime:
++    case HTMLInputElement::TypeAttributeState::Number:
++    case HTMLInputElement::TypeAttributeState::Range:
++    case HTMLInputElement::TypeAttributeState::Color:
++        return FormControlKind::Value;
++    case HTMLInputElement::TypeAttributeState::Checkbox:
++    case HTMLInputElement::TypeAttributeState::RadioButton:
++        return FormControlKind::Checkedness;
++    case HTMLInputElement::TypeAttributeState::Hidden:
++    case HTMLInputElement::TypeAttributeState::Password:
++    case HTMLInputElement::TypeAttributeState::FileUpload:
++    case HTMLInputElement::TypeAttributeState::SubmitButton:
++    case HTMLInputElement::TypeAttributeState::ImageButton:
++    case HTMLInputElement::TypeAttributeState::ResetButton:
++    case HTMLInputElement::TypeAttributeState::Button:
++        return {};
++    }
++    VERIFY_NOT_REACHED();
++}
++
++// https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#autofilling-form-controls:-the-autocomplete-attribute
++static bool autocomplete_marks_as_sensitive(DOM::Element const& element)
++{
++    auto autocomplete = element.get_attribute_value(AttributeNames::autocomplete).to_ascii_lowercase().to_utf8();
++    for (auto token : autocomplete.bytes_as_string_view().split_view_if([](char c) { return is_ascii_space(c); })) {
++        if (token.is_one_of("off"sv, "current-password"sv, "new-password"sv, "one-time-code"sv) || token.starts_with("cc-"sv))
++            return true;
++    }
++    return false;
++}
++
++static bool is_sensitive(HTMLElement& control)
++{
++    // NB: A page may show a password by changing the type of its input.
++    if (auto const* input = as_if<HTMLInputElement>(control); input && input->has_been_password())
++        return true;
++    if (control.has_attribute(AttributeNames::autocomplete))
++        return autocomplete_marks_as_sensitive(control);
++    auto const* form = control.form();
++    return form && autocomplete_marks_as_sensitive(*form);
++}
++
++// Calls back for each form control whose state can be kept, with the key it has in this document.
++template<typename OnFormControl>
++static void for_each_form_control(DOM::Document& document, OnFormControl on_form_control)
++{
++    // NB: Controls that are otherwise alike are told apart by their order.
++    HashMap<Utf16String, u32> ordinals;
++
++    for_each_element(document, [&](DOM::Element& element) {
++        auto kind = kind_of_form_control(element);
++        if (!kind.has_value())
++            return;
++
++        auto name = element.get_attribute_value(AttributeNames::name);
++        if (name.is_empty())
++            name = element.get_attribute_value(AttributeNames::id);
++
++        Utf16String key;
++        switch (*kind) {
++        case FormControlKind::Value:
++            key = Utf16String::formatted("{}/{}", element.local_name(), name);
++            break;
++        case FormControlKind::Checkedness:
++            key = Utf16String::formatted("{}/{}/{}", as<HTMLInputElement>(element).type(), name, element.get_attribute_value(AttributeNames::value));
++            break;
++        case FormControlKind::SelectedOptions:
++            // NB: The options are known by their index, which says nothing in a list of another length.
++            key = Utf16String::formatted("{}/{}/{}", element.local_name(), name, options_of(as<HTMLSelectElement>(element)).size());
++            break;
++        }
++
++        auto ordinal = ordinals.ensure(key, [] { return 0u; })++;
++        key = Utf16String::formatted("{}/{}", key, ordinal);
++        if (key.length_in_code_units() <= SessionHistoryEntryUserState::MAX_KEY_CODE_UNITS)
++            on_form_control(static_cast<HTMLElement&>(element), *kind, move(key));
++    });
++}
++
++// Calls back for each element, with the key it has in this document as a scroll container.
++template<typename Filter, typename OnScrollContainer>
++static void for_each_scroll_container(DOM::Document& document, Filter filter, OnScrollContainer on_scroll_container)
++{
++    size_t element_index = 0;
++    for_each_element(document, [&](DOM::Element& element) {
++        ++element_index;
++        if (!filter(element))
++            return;
++        auto id = element.get_attribute_value(AttributeNames::id);
++        auto key = id.is_empty()
++            ? Utf16String::formatted("{}@{}", element.local_name(), element_index)
++            : Utf16String::formatted("{}#{}", element.local_name(), id);
++        if (key.length_in_code_units() <= SessionHistoryEntryUserState::MAX_KEY_CODE_UNITS)
++            on_scroll_container(element, move(key));
++    });
++}
++
++static bool save_form_control(HTMLElement& element, SessionHistoryFormControlState& state)
++{
++    switch (state.kind) {
++    case FormControlKind::Value: {
++        if (auto const* text_area = as_if<HTMLTextAreaElement>(element)) {
++            if (!text_area->has_dirty_value())
++                return false;
++            state.value = text_area->value();
++            return true;
++        }
++        auto const& input = as<HTMLInputElement>(element);
++        if (!input.has_dirty_value())
++            return false;
++        state.value = input.value();
++        return state.value != input.default_value();
++    }
++    case FormControlKind::Checkedness:
++        state.checked = as<HTMLInputElement>(element).checked();
++        return state.checked != element.has_attribute(AttributeNames::checked);
++    case FormControlKind::SelectedOptions: {
++        auto options = options_of(as<HTMLSelectElement>(element));
++        if (!has_dirty_option(options))
++            return false;
++        for (size_t i = 0; i < options.size(); ++i) {
++            if (option_selectedness(options[i]))
++                state.selected_options.append(static_cast<u32>(i));
++        }
++        return state.selected_options.size() <= SessionHistoryEntryUserState::MAX_SELECTED_OPTIONS;
++    }
++    }
++    VERIFY_NOT_REACHED();
++}
++
++SessionHistoryEntryUserState save_persisted_user_state(DOM::Document& document, IncludeScrollContainers include_scroll_containers)
++{
++    SessionHistoryEntryUserState user_state;
++    size_t total_code_units = 0;
++    auto fits = [&](size_t code_units) {
++        if (code_units > SessionHistoryEntryUserState::MAX_TOTAL_CODE_UNITS - total_code_units)
++            return false;
++        total_code_units += code_units;
++        return true;
++    };
++
++    for_each_form_control(document, [&](HTMLElement& element, FormControlKind kind, Utf16String key) {
++        if (user_state.form_controls.size() >= SessionHistoryEntryUserState::MAX_FORM_CONTROLS || is_sensitive(element))
++            return;
++        SessionHistoryFormControlState state { .kind = kind, .key = move(key) };
++        if (!save_form_control(element, state) || state.value.length_in_code_units() > SessionHistoryEntryUserState::MAX_VALUE_CODE_UNITS)
++            return;
++        if (fits(state.key.length_in_code_units() + state.value.length_in_code_units()))
++            user_state.form_controls.append(move(state));
++    });
++
++    if (include_scroll_containers == IncludeScrollContainers::Yes) {
++        for_each_scroll_container(
++            document, [](DOM::Element const& element) { return !element.scroll_offset({}).is_zero(); },
++            [&](DOM::Element& element, Utf16String key) {
++                if (user_state.scroll_containers.size() < SessionHistoryEntryUserState::MAX_SCROLL_CONTAINERS && fits(key.length_in_code_units()))
++                    user_state.scroll_containers.append({ .key = move(key), .offset = element.scroll_offset({}) });
++            });
++    }
++    return user_state;
++}
++
++static void restore_form_control(HTMLElement& element, SessionHistoryFormControlState const& state)
++{
++    switch (state.kind) {
++    case FormControlKind::Value:
++        if (auto* text_area = as_if<HTMLTextAreaElement>(element)) {
++            if (!text_area->has_dirty_value())
++                text_area->restore_value(state.value);
++        } else if (auto& input = as<HTMLInputElement>(element); !input.has_dirty_value()) {
++            (void)input.set_value(state.value);
++        }
++        return;
++    case FormControlKind::Checkedness:
++        if (auto& input = as<HTMLInputElement>(element); !input.has_dirty_checkedness())
++            input.restore_checkedness(state.checked);
++        return;
++    case FormControlKind::SelectedOptions: {
++        auto options = options_of(as<HTMLSelectElement>(element));
++        if (has_dirty_option(options))
++            return;
++        if (!element.has_attribute(AttributeNames::multiple)) {
++            // NB: Selecting an option deselects the others.
++            if (!state.selected_options.is_empty() && state.selected_options.first() < options.size())
++                option_set_selected(options[state.selected_options.first()], true);
++            return;
++        }
++        for (size_t i = 0; i < options.size(); ++i) {
++            auto selected = state.selected_options.contains_slow(static_cast<u32>(i));
++            if (option_selectedness(options[i]) != selected)
++                option_set_selected(options[i], selected);
++        }
++        return;
++    }
++    }
++    VERIFY_NOT_REACHED();
++}
++
++void restore_persisted_form_controls(DOM::Document& document, SessionHistoryEntryUserState& user_state)
++{
++    if (user_state.form_controls.is_empty())
++        return;
++
++    HashMap<Utf16String, SessionHistoryFormControlState> states;
++    for (auto& state : user_state.form_controls) {
++        auto key = state.key;
++        states.set(move(key), move(state));
++    }
++
++    // NB: Restoring a control can change the document, so find all of them first.
++    GC::RootVector<GC::Ref<HTMLElement>> elements;
++    Vector<SessionHistoryFormControlState> states_of_elements;
++    for_each_form_control(document, [&](HTMLElement& element, FormControlKind kind, Utf16String key) {
++        auto state = states.take(key);
++        if (!state.has_value() || state->kind != kind || is_sensitive(element))
++            return;
++        elements.append(element);
++        states_of_elements.append(state.release_value());
++    });
++
++    // NB: A script may still add the other controls.
++    user_state.form_controls.clear();
++    for (auto& [key, state] : states)
++        user_state.form_controls.append(move(state));
++
++    for (size_t i = 0; i < elements.size(); ++i)
++        restore_form_control(elements[i], states_of_elements[i]);
++}
++
++void restore_persisted_scroll_containers(DOM::Document& document, SessionHistoryEntryUserState const& user_state)
++{
++    if (user_state.scroll_containers.is_empty())
++        return;
++
++    HashMap<Utf16String, CSSPixelPoint> offsets;
++    for (auto const& container : user_state.scroll_containers)
++        offsets.set(container.key, container.offset);
++
++    GC::RootVector<GC::Ref<DOM::Element>> elements;
++    Vector<CSSPixelPoint> offsets_of_elements;
++    for_each_scroll_container(
++        document, [](DOM::Element const&) { return true; },
++        [&](DOM::Element& element, Utf16String key) {
++            // NB: One that has been scrolled already stays where it is.
++            if (auto offset = offsets.get(key); offset.has_value() && element.scroll_offset({}).is_zero()) {
++                elements.append(element);
++                offsets_of_elements.append(*offset);
++            }
++        });
++
++    for (size_t i = 0; i < elements.size(); ++i) {
++        auto& element = *elements[i];
++        document.update_layout_if_needed_for_node(element, DOM::UpdateLayoutReason::NavigableViewportScroll);
++        Layout::ForcedReadScope read { document };
++        if (auto* layout_node = element.layout_node(read))
++            Painting::set_scroll_offset(*layout_node, offsets_of_elements[i], Painting::CompositorScrollRequest::ProgrammaticJump);
++    }
++}
++
++}
+diff --git a/Libraries/LibWeb/HTML/PersistedUserState.h b/Libraries/LibWeb/HTML/PersistedUserState.h
+new file mode 100644
+index 00000000..fc59e4aa
+--- /dev/null
++++ b/Libraries/LibWeb/HTML/PersistedUserState.h
+@@ -0,0 +1,29 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <LibWeb/Forward.h>
++#include <LibWebCommon/HTML/SessionHistoryEntryUserState.h>
++
++namespace Web::HTML {
++
++enum class IncludeScrollContainers : u8 {
++    No,
++    Yes,
++};
++
++// What the user entered into the form controls of the document, and where its scroll containers are. This leaves out
++// passwords, files, and controls that autocomplete marks as sensitive.
++SessionHistoryEntryUserState save_persisted_user_state(DOM::Document&, IncludeScrollContainers);
++
++// Restores the state of the form controls that the document has by now, and drops it from the state. Controls that a
++// script or the user has set already stay as they are. This fires no input or change events.
++void restore_persisted_form_controls(DOM::Document&, SessionHistoryEntryUserState&);
++
++void restore_persisted_scroll_containers(DOM::Document&, SessionHistoryEntryUserState const&);
++
++}
+diff --git a/Libraries/LibWeb/HTML/SessionHistoryEntry.cpp b/Libraries/LibWeb/HTML/SessionHistoryEntry.cpp
+index fc467849..39ec01a9 100644
+--- a/Libraries/LibWeb/HTML/SessionHistoryEntry.cpp
++++ b/Libraries/LibWeb/HTML/SessionHistoryEntry.cpp
+@@ -124,7 +124,7 @@ SessionHistoryEntryDescriptor create_session_history_entry_descriptor(SessionHis
+     };
+ }
+ 
+-Optional<SessionHistoryEntryPersistedState> create_session_history_entry_persisted_state(SessionHistoryEntry const& entry)
++Optional<SessionHistoryEntryPersistedState> create_session_history_entry_persisted_state(SessionHistoryEntry& entry)
+ {
+     auto document_state = entry.document_state();
+     if (!document_state)
+@@ -133,6 +133,7 @@ Optional<SessionHistoryEntryPersistedState> create_session_history_entry_persist
+     return SessionHistoryEntryPersistedState {
+         .entry_identity = session_history_entry_identity(entry),
+         .scroll_position_data = entry.scroll_position_data(),
++        .user_state = entry.take_user_state(),
+     };
+ }
+ 
+diff --git a/Libraries/LibWeb/HTML/SessionHistoryEntry.h b/Libraries/LibWeb/HTML/SessionHistoryEntry.h
+index 5399cfd0..b8115fc6 100644
+--- a/Libraries/LibWeb/HTML/SessionHistoryEntry.h
++++ b/Libraries/LibWeb/HTML/SessionHistoryEntry.h
+@@ -76,6 +76,15 @@ public:
+ 
+     [[nodiscard]] SessionHistoryEntryScrollPositionData const& scroll_position_data() const { return m_scroll_position_data; }
+     void set_scroll_position_data(SessionHistoryEntryScrollPositionData scroll_position_data) { m_scroll_position_data = move(scroll_position_data); }
++
++    void set_user_state(Optional<SessionHistoryEntryUserState> user_state) { m_user_state = move(user_state); }
++    [[nodiscard]] Optional<SessionHistoryEntryUserState> take_user_state()
++    {
++        auto user_state = move(m_user_state);
++        m_user_state.clear();
++        return user_state;
++    }
++
+     [[nodiscard]] NonnullRefPtr<DirectiveState> const& directive_state() const { return m_directive_state; }
+     void set_directive_state(NonnullRefPtr<DirectiveState> state) { m_directive_state = move(state); }
+ 
+@@ -117,15 +126,16 @@ private:
+     NonnullRefPtr<DirectiveState> m_directive_state;
+ 
+     // https://html.spec.whatwg.org/multipage/browsing-the-web.html#she-other
+-    // FIXME: persisted user state, which is implementation-defined, initially null
+-    // NOTE: This is where we could remember the state of form controls, for example.
++    // persisted user state, which is implementation-defined, initially null
++    // NB: This is only set on the way to the UI process, which keeps it, and on the way back to a new document.
++    Optional<SessionHistoryEntryUserState> m_user_state;
+ };
+ 
+ WEB_API SessionHistoryEntryDescriptor create_session_history_entry_descriptor(SessionHistoryEntry const&);
+ 
+ WEB_API SessionHistoryDocumentStateDescriptor create_session_history_document_state_descriptor(DocumentState const&);
+ WEB_API PendingSessionHistoryEntryDescriptor create_pending_session_history_entry_descriptor(SessionHistoryEntry const&);
+-WEB_API Optional<SessionHistoryEntryPersistedState> create_session_history_entry_persisted_state(SessionHistoryEntry const&);
++WEB_API Optional<SessionHistoryEntryPersistedState> create_session_history_entry_persisted_state(SessionHistoryEntry&);
+ WEB_API SessionHistoryEntryIdentity session_history_entry_identity(SessionHistoryEntry const&);
+ 
+ // Document states already reconstructed from the UI process's descriptors, so entries that share a document state
+diff --git a/Libraries/LibWeb/Rust/src/html/input_state.rs b/Libraries/LibWeb/Rust/src/html/input_state.rs
+index 1dc2b585..e8bfa697 100644
+--- a/Libraries/LibWeb/Rust/src/html/input_state.rs
++++ b/Libraries/LibWeb/Rust/src/html/input_state.rs
+@@ -869,3 +869,16 @@ pub unsafe extern "C" fn rust_html_input_set_value(input: &NodeCell, value: usiz
+     let value = unsafe { ak::Utf16String::from_raw_owned(value) };
+     set_value(&mut main_thread, input, value).is_ok()
+ }
++
++/// Sets the checkedness of `input`, an input element, to `checked`, as the setter of the checked IDL attribute does,
++/// for C++.
++///
++/// # Safety
++///
++/// The element must be live, and the call must be made on the main thread.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn rust_html_input_set_checked(input: &NodeCell, checked: bool) {
++    // SAFETY: Guaranteed by the caller.
++    let (mut main_thread, input) = unsafe { main_thread_and_node(input) };
++    radio_button_group::set_checkedness(&mut main_thread, input, checked);
++}
+diff --git a/Libraries/LibWeb/Rust/src/html/text_area.rs b/Libraries/LibWeb/Rust/src/html/text_area.rs
+index 0386ff32..549b6ce0 100644
+--- a/Libraries/LibWeb/Rust/src/html/text_area.rs
++++ b/Libraries/LibWeb/Rust/src/html/text_area.rs
+@@ -815,3 +815,18 @@ pub unsafe extern "C" fn rust_html_text_area_commit_user_edit(text_area: &NodeCe
+     let (mut main_thread, text_area) = unsafe { main_thread_and_node(text_area) };
+     commit_user_edit(&mut main_thread, text_area);
+ }
++
++/// Sets the value of `text_area`, a textarea element, to the string whose raw reference `value` passes in, as the
++/// setter of the value IDL attribute does, for C++.
++///
++/// # Safety
++///
++/// The element must be live, `value` must be a raw reference to a string, and the call must be made on the main thread.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn rust_html_text_area_set_value(text_area: &NodeCell, value: usize) {
++    // SAFETY: Guaranteed by the caller.
++    let (mut main_thread, text_area) = unsafe { main_thread_and_node(text_area) };
++    // SAFETY: The caller passes one reference to the string.
++    let value = unsafe { ak::Utf16String::from_raw_owned(value) };
++    set_value(&mut main_thread, text_area, value);
++}
+diff --git a/Libraries/LibWebCommon/CMakeLists.txt b/Libraries/LibWebCommon/CMakeLists.txt
+index 1c72dfea..83f693d4 100644
+--- a/Libraries/LibWebCommon/CMakeLists.txt
++++ b/Libraries/LibWebCommon/CMakeLists.txt
+@@ -56,6 +56,7 @@ set(SOURCES
+     HTML/SerializedPolicyContainer.cpp
+     HTML/SessionHistoryEntryDescriptor.cpp
+     HTML/SessionHistoryEntryIdentity.cpp
++    HTML/SessionHistoryEntryUserState.cpp
+     HTML/URLRewriting.cpp
+     HTML/WebViewHints.cpp
+     HTML/WorkerAgentTypes.cpp
+diff --git a/Libraries/LibWebCommon/HTML/SessionHistoryEntryDescriptor.cpp b/Libraries/LibWebCommon/HTML/SessionHistoryEntryDescriptor.cpp
+index e88bb545..17416658 100644
+--- a/Libraries/LibWebCommon/HTML/SessionHistoryEntryDescriptor.cpp
++++ b/Libraries/LibWebCommon/HTML/SessionHistoryEntryDescriptor.cpp
+@@ -194,6 +194,7 @@ ErrorOr<void> IPC::encode(Encoder& encoder, Web::HTML::SessionHistoryEntryPersis
+ {
+     TRY(encoder.encode(persisted_state.entry_identity));
+     TRY(encoder.encode(persisted_state.scroll_position_data));
++    TRY(encoder.encode(persisted_state.user_state));
+     return {};
+ }
+ 
+@@ -203,6 +204,7 @@ ErrorOr<Web::HTML::SessionHistoryEntryPersistedState> IPC::decode(Decoder& decod
+     return Web::HTML::SessionHistoryEntryPersistedState {
+         .entry_identity = TRY(decoder.decode<Web::HTML::SessionHistoryEntryIdentity>()),
+         .scroll_position_data = TRY(decoder.decode<Web::HTML::SessionHistoryEntryScrollPositionData>()),
++        .user_state = TRY(decoder.decode<Optional<Web::HTML::SessionHistoryEntryUserState>>()),
+     };
+ }
+ 
+@@ -278,6 +280,7 @@ ErrorOr<void> IPC::encode(Encoder& encoder, Web::HTML::HistoryEntryUpdates const
+     TRY(encoder.encode(updates.history_policy_container));
+     TRY(encoder.encode(updates.request_referrer));
+     TRY(encoder.encode(updates.clear_navigable_target_name));
++    TRY(encoder.encode(updates.user_state));
+     return {};
+ }
+ 
+@@ -297,5 +300,6 @@ ErrorOr<Web::HTML::HistoryEntryUpdates> IPC::decode(Decoder& decoder)
+         .history_policy_container = TRY(decoder.decode<Optional<Web::HTML::SerializedPolicyContainer>>()),
+         .request_referrer = TRY(decoder.decode<Optional<Web::Fetch::Infrastructure::RequestReferrerType>>()),
+         .clear_navigable_target_name = TRY(decoder.decode<bool>()),
++        .user_state = TRY(decoder.decode<Optional<Web::HTML::SessionHistoryEntryUserState>>()),
+     };
+ }
+diff --git a/Libraries/LibWebCommon/HTML/SessionHistoryEntryDescriptor.h b/Libraries/LibWebCommon/HTML/SessionHistoryEntryDescriptor.h
+index de533b54..69c7bf30 100644
+--- a/Libraries/LibWebCommon/HTML/SessionHistoryEntryDescriptor.h
++++ b/Libraries/LibWebCommon/HTML/SessionHistoryEntryDescriptor.h
+@@ -21,6 +21,7 @@
+ #include <LibWebCommon/HTML/SerializationRecords.h>
+ #include <LibWebCommon/HTML/SerializedPolicyContainer.h>
+ #include <LibWebCommon/HTML/SessionHistoryEntryIdentity.h>
++#include <LibWebCommon/HTML/SessionHistoryEntryUserState.h>
+ #include <LibWebCommon/HTML/UserAgentInitiated.h>
+ #include <LibWebCommon/PixelUnits.h>
+ #include <LibWebCommon/ReferrerPolicy/ReferrerPolicy.h>
+@@ -78,6 +79,8 @@ struct SessionHistoryEntryPersistedState {
+     // identity instead of relying on its Navigation API key, which replaceState() can share with another entry.
+     SessionHistoryEntryIdentity entry_identity;
+     SessionHistoryEntryScrollPositionData scroll_position_data;
++    // Empty if the user state was not saved this time, which leaves what was saved before as it is.
++    Optional<SessionHistoryEntryUserState> user_state {};
+ };
+ 
+ // https://html.spec.whatwg.org/multipage/browsing-the-web.html#session-history-entry
+@@ -93,6 +96,10 @@ struct SessionHistoryEntryDescriptor {
+     SessionHistoryEntryScrollPositionData scroll_position_data;
+     CrossProcessId directive_state_id;
+     Optional<String> directive_state_value;
++    // AD-HOC: Only the UI process uses the title and the user state, so they are not encoded. A process is given the user
++    //         state with the HistoryEntryUpdates for the document it is restored to.
++    Utf16String title {};
++    Optional<SessionHistoryEntryUserState> user_state {};
+ };
+ 
+ struct PendingSessionHistoryEntryDescriptor {
+@@ -122,6 +129,8 @@ struct HistoryEntryUpdates {
+     Optional<SerializedPolicyContainer> history_policy_container;
+     Optional<Fetch::Infrastructure::RequestReferrerType> request_referrer;
+     bool clear_navigable_target_name { false };
++    // The user state to restore to the target entry's newly loaded document.
++    Optional<SessionHistoryEntryUserState> user_state {};
+ };
+ 
+ // https://html.spec.whatwg.org/multipage/browsing-the-web.html#nested-history
+diff --git a/Libraries/LibWebCommon/HTML/SessionHistoryEntryUserState.cpp b/Libraries/LibWebCommon/HTML/SessionHistoryEntryUserState.cpp
+new file mode 100644
+index 00000000..2fe2ba00
+--- /dev/null
++++ b/Libraries/LibWebCommon/HTML/SessionHistoryEntryUserState.cpp
+@@ -0,0 +1,96 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <LibIPC/Decoder.h>
++#include <LibIPC/Encoder.h>
++#include <LibWebCommon/HTML/SessionHistoryEntryUserState.h>
++
++namespace Web::HTML {
++
++bool SessionHistoryEntryUserState::is_valid() const
++{
++    if (document_url.bytes().size() > MAX_URL_BYTES
++        || form_controls.size() > MAX_FORM_CONTROLS
++        || scroll_containers.size() > MAX_SCROLL_CONTAINERS)
++        return false;
++
++    size_t total_code_units = 0;
++    for (auto const& control : form_controls) {
++        if (to_underlying(control.kind) > to_underlying(SessionHistoryFormControlState::Kind::SelectedOptions)
++            || control.key.length_in_code_units() > MAX_KEY_CODE_UNITS
++            || control.value.length_in_code_units() > MAX_VALUE_CODE_UNITS
++            || control.selected_options.size() > MAX_SELECTED_OPTIONS)
++            return false;
++        total_code_units += control.key.length_in_code_units() + control.value.length_in_code_units();
++    }
++    for (auto const& container : scroll_containers) {
++        if (container.key.length_in_code_units() > MAX_KEY_CODE_UNITS)
++            return false;
++        total_code_units += container.key.length_in_code_units();
++    }
++    return total_code_units <= MAX_TOTAL_CODE_UNITS;
++}
++
++}
++
++template<>
++ErrorOr<void> IPC::encode(Encoder& encoder, Web::HTML::SessionHistoryFormControlState const& state)
++{
++    TRY(encoder.encode(state.kind));
++    TRY(encoder.encode(state.key));
++    TRY(encoder.encode(state.value));
++    TRY(encoder.encode(state.checked));
++    TRY(encoder.encode(state.selected_options));
++    return {};
++}
++
++template<>
++ErrorOr<Web::HTML::SessionHistoryFormControlState> IPC::decode(Decoder& decoder)
++{
++    return Web::HTML::SessionHistoryFormControlState {
++        .kind = TRY(decoder.decode<Web::HTML::SessionHistoryFormControlState::Kind>()),
++        .key = TRY(decoder.decode<Utf16String>()),
++        .value = TRY(decoder.decode<Utf16String>()),
++        .checked = TRY(decoder.decode<bool>()),
++        .selected_options = TRY(decoder.decode<Vector<u32>>()),
++    };
++}
++
++template<>
++ErrorOr<void> IPC::encode(Encoder& encoder, Web::HTML::SessionHistoryScrollContainerState const& state)
++{
++    TRY(encoder.encode(state.key));
++    TRY(encoder.encode(state.offset));
++    return {};
++}
++
++template<>
++ErrorOr<Web::HTML::SessionHistoryScrollContainerState> IPC::decode(Decoder& decoder)
++{
++    return Web::HTML::SessionHistoryScrollContainerState {
++        .key = TRY(decoder.decode<Utf16String>()),
++        .offset = TRY(decoder.decode<Web::CSSPixelPoint>()),
++    };
++}
++
++template<>
++ErrorOr<void> IPC::encode(Encoder& encoder, Web::HTML::SessionHistoryEntryUserState const& state)
++{
++    TRY(encoder.encode(state.document_url));
++    TRY(encoder.encode(state.form_controls));
++    TRY(encoder.encode(state.scroll_containers));
++    return {};
++}
++
++template<>
++ErrorOr<Web::HTML::SessionHistoryEntryUserState> IPC::decode(Decoder& decoder)
++{
++    return Web::HTML::SessionHistoryEntryUserState {
++        .document_url = TRY(decoder.decode<String>()),
++        .form_controls = TRY(decoder.decode<Vector<Web::HTML::SessionHistoryFormControlState>>()),
++        .scroll_containers = TRY(decoder.decode<Vector<Web::HTML::SessionHistoryScrollContainerState>>()),
++    };
++}
+diff --git a/Libraries/LibWebCommon/HTML/SessionHistoryEntryUserState.h b/Libraries/LibWebCommon/HTML/SessionHistoryEntryUserState.h
+new file mode 100644
+index 00000000..78e47436
+--- /dev/null
++++ b/Libraries/LibWebCommon/HTML/SessionHistoryEntryUserState.h
+@@ -0,0 +1,92 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <AK/String.h>
++#include <AK/Types.h>
++#include <AK/Utf16String.h>
++#include <AK/Vector.h>
++#include <LibIPC/Forward.h>
++#include <LibWebCommon/Export.h>
++#include <LibWebCommon/PixelUnits.h>
++
++namespace Web::HTML {
++
++// What the user entered into one form control. The key names the control among those of its document, so that a document
++// that another load of the same URL creates can find it again.
++struct SessionHistoryFormControlState {
++    // NB: These values are persisted; never reorder or reuse them.
++    enum class Kind : u8 {
++        Value = 0,
++        Checkedness = 1,
++        SelectedOptions = 2,
++    };
++
++    Kind kind { Kind::Value };
++    Utf16String key {};
++    // Kind::Value only.
++    Utf16String value {};
++    // Kind::Checkedness only.
++    bool checked { false };
++    // Kind::SelectedOptions only, in ascending order.
++    Vector<u32> selected_options {};
++};
++
++struct SessionHistoryScrollContainerState {
++    Utf16String key {};
++    CSSPixelPoint offset {};
++};
++
++// https://html.spec.whatwg.org/multipage/browsing-the-web.html#she-other
++// The persisted user state of a session history entry: what the user entered into the form controls of its document, and
++// where they scrolled its scroll containers other than the viewport.
++struct WEBCOMMON_API SessionHistoryEntryUserState {
++    static constexpr size_t MAX_URL_BYTES = 8 * KiB;
++    static constexpr size_t MAX_FORM_CONTROLS = 1024;
++    static constexpr size_t MAX_SCROLL_CONTAINERS = 128;
++    static constexpr size_t MAX_SELECTED_OPTIONS = 1024;
++    static constexpr size_t MAX_KEY_CODE_UNITS = 512;
++    static constexpr size_t MAX_VALUE_CODE_UNITS = 64 * KiB;
++    // For all keys and values together.
++    static constexpr size_t MAX_TOTAL_CODE_UNITS = 256 * KiB;
++
++    // The URL of the document this was saved from, without its fragment. It is only restored to a document of that URL.
++    // NB: The UI process sets this from the session history entry, and does the check.
++    String document_url {};
++    Vector<SessionHistoryFormControlState> form_controls {};
++    Vector<SessionHistoryScrollContainerState> scroll_containers {};
++
++    bool is_empty() const { return form_controls.is_empty() && scroll_containers.is_empty(); }
++
++    // Whether this is within the limits above. WebContent processes and stored session histories are not trusted to
++    // keep to them.
++    [[nodiscard]] bool is_valid() const;
++};
++
++}
++
++namespace IPC {
++
++template<>
++WEBCOMMON_API ErrorOr<void> encode(Encoder&, Web::HTML::SessionHistoryFormControlState const&);
++
++template<>
++WEBCOMMON_API ErrorOr<Web::HTML::SessionHistoryFormControlState> decode(Decoder&);
++
++template<>
++WEBCOMMON_API ErrorOr<void> encode(Encoder&, Web::HTML::SessionHistoryScrollContainerState const&);
++
++template<>
++WEBCOMMON_API ErrorOr<Web::HTML::SessionHistoryScrollContainerState> decode(Decoder&);
++
++template<>
++WEBCOMMON_API ErrorOr<void> encode(Encoder&, Web::HTML::SessionHistoryEntryUserState const&);
++
++template<>
++WEBCOMMON_API ErrorOr<Web::HTML::SessionHistoryEntryUserState> decode(Decoder&);
++
++}
+diff --git a/Libraries/LibWebView/ApplyHistoryStep.cpp b/Libraries/LibWebView/ApplyHistoryStep.cpp
+index 874ded12..e6f90121 100644
+--- a/Libraries/LibWebView/ApplyHistoryStep.cpp
++++ b/Libraries/LibWebView/ApplyHistoryStep.cpp
+@@ -210,6 +210,13 @@ void ApplyHistoryStep::after_document_populated(ChangingNavigable& changing_navi
+             && target_document.origin() != old_origin) {
+             changing_navigable_continuation.history_entry_updates.clear_navigable_target_name = true;
+         }
++
++        // AD-HOC: The process gets what the user entered into the entry's previous document only for a document of the
++        //         same URL. A reload starts afresh.
++        auto const& user_state = changing_navigable_continuation.target_entry->user_state;
++        if (user_state.has_value() && !changing_navigable_continuation.target_entry_reload_pending
++            && target_document.creation_url().serialize(URL::ExcludeFragment::Yes) == user_state->document_url)
++            changing_navigable_continuation.history_entry_updates.user_state = user_state;
+     }
+ 
+     // 4. Enqueue changingNavigableContinuation on changingNavigableContinuations.
+diff --git a/Libraries/LibWebView/CMakeLists.txt b/Libraries/LibWebView/CMakeLists.txt
+index 05a21790..cb744ff3 100644
+--- a/Libraries/LibWebView/CMakeLists.txt
++++ b/Libraries/LibWebView/CMakeLists.txt
+@@ -118,6 +118,7 @@ set(SOURCES
+     ServiceWorkerStoredFiles.cpp
+     ServiceWorkerStoredValues.cpp
+     SessionHistory.cpp
++    SessionHistorySerialization.cpp
+     SessionHistoryTraversalQueue.cpp
+     Settings.cpp
+     SiteCompatibility.cpp
+diff --git a/Libraries/LibWebView/CanonicalSessionHistoryEntry.cpp b/Libraries/LibWebView/CanonicalSessionHistoryEntry.cpp
+index a7fda632..64ac05dd 100644
+--- a/Libraries/LibWebView/CanonicalSessionHistoryEntry.cpp
++++ b/Libraries/LibWebView/CanonicalSessionHistoryEntry.cpp
+@@ -112,6 +112,8 @@ static void set_entry_fields_from_descriptor(CanonicalSessionHistoryEntry& entry
+     entry.scroll_position_data = descriptor.scroll_position_data;
+     entry.directive_state_id = descriptor.directive_state_id;
+     entry.directive_state_value = descriptor.directive_state_value;
++    entry.title = descriptor.title;
++    entry.user_state = descriptor.user_state;
+ }
+ 
+ static NonnullRefPtr<CanonicalSessionHistoryEntry> create_entry_from_descriptor(Web::HTML::SessionHistoryEntryDescriptor const& descriptor, CanonicalSessionHistoryEntry::DocumentStates& document_states, CanonicalSessionHistoryEntry::UpdateDocumentState update_document_state)
+@@ -188,6 +190,8 @@ Web::HTML::SessionHistoryEntryDescriptor CanonicalSessionHistoryEntry::descripto
+         .scroll_position_data = scroll_position_data,
+         .directive_state_id = directive_state_id,
+         .directive_state_value = directive_state_value,
++        .title = title,
++        .user_state = user_state,
+     };
+ }
+ 
+diff --git a/Libraries/LibWebView/CanonicalSessionHistoryEntry.h b/Libraries/LibWebView/CanonicalSessionHistoryEntry.h
+index 0902c96a..499f3f40 100644
+--- a/Libraries/LibWebView/CanonicalSessionHistoryEntry.h
++++ b/Libraries/LibWebView/CanonicalSessionHistoryEntry.h
+@@ -118,6 +118,9 @@ public:
+     Web::HTML::SessionHistoryEntryScrollPositionData scroll_position_data;
+     Web::HTML::CrossProcessId directive_state_id;
+     Optional<String> directive_state_value;
++    // AD-HOC: The title of the document the entry last showed, for lists of the session history.
++    Utf16String title;
++    Optional<Web::HTML::SessionHistoryEntryUserState> user_state;
+ 
+ private:
+     explicit CanonicalSessionHistoryEntry(NonnullRefPtr<CanonicalDocumentState>);
+diff --git a/Libraries/LibWebView/CanonicalTraversable.cpp b/Libraries/LibWebView/CanonicalTraversable.cpp
+index f4dbf702..8801031e 100644
+--- a/Libraries/LibWebView/CanonicalTraversable.cpp
++++ b/Libraries/LibWebView/CanonicalTraversable.cpp
+@@ -1034,6 +1034,15 @@ bool CanonicalTraversable::update_session_history_entry_persisted_state(Canonica
+     if (!entry)
+         return false;
+     entry->scroll_position_data = persisted_state.scroll_position_data;
++    if (persisted_state.user_state.has_value()) {
++        auto user_state = *persisted_state.user_state;
++        user_state.document_url = entry->url.serialize(URL::ExcludeFragment::Yes);
++        // NB: The process hosting the document is not trusted to keep the user state small.
++        if (!user_state.is_empty() && user_state.is_valid())
++            entry->user_state = move(user_state);
++        else
++            entry->user_state.clear();
++    }
+     session_history_changed();
+     return true;
+ }
+@@ -2108,6 +2117,7 @@ NonnullRefPtr<CanonicalSessionHistoryEntry> CanonicalTraversable::session_histor
+     entry->navigation_api_id = same_document_entry.navigation_api_id;
+     entry->scroll_restoration_mode = same_document_entry.scroll_restoration_mode;
+     entry->scroll_position_data = same_document_entry.scroll_position_data;
++    entry->title = navigable.active_session_history_entry()->title;
+     return entry;
+ }
+ 
+diff --git a/Libraries/LibWebView/SessionHistory.h b/Libraries/LibWebView/SessionHistory.h
+index 1365c9ff..b8150e6e 100644
+--- a/Libraries/LibWebView/SessionHistory.h
++++ b/Libraries/LibWebView/SessionHistory.h
+@@ -21,6 +21,7 @@
+ namespace WebView {
+ 
+ inline constexpr size_t MAX_NESTED_HISTORY_DEPTH = 16;
++inline constexpr size_t MAX_SESSION_HISTORY_ENTRY_TITLE_LENGTH = 1024;
+ 
+ // NB: The UI process holds the traversable's session history, so that it survives WebContent process swaps and crash
+ //     recovery. Entries cross to WebContent and to session storage as descriptors.
+diff --git a/Libraries/LibWebView/SessionHistorySerialization.cpp b/Libraries/LibWebView/SessionHistorySerialization.cpp
+new file mode 100644
+index 00000000..3b5ac701
+--- /dev/null
++++ b/Libraries/LibWebView/SessionHistorySerialization.cpp
+@@ -0,0 +1,743 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <AK/HashTable.h>
++#include <AK/NumericLimits.h>
++#include <AK/StringBuilder.h>
++#include <LibURL/Origin.h>
++#include <LibURL/Parser.h>
++#include <LibWebCommon/ContentSecurityPolicy/SerializedPolicy.h>
++#include <LibWebCommon/HTML/SerializedPolicyContainer.h>
++#include <LibWebView/SessionHistorySerialization.h>
++
++namespace WebView {
++
++// The format is little-endian. A string or byte field is a u32 byte count and the bytes, a list is a u32 count and the
++// items, and an optional field is a presence byte and the field. Bump the version for any change to the layout.
++static constexpr u32 SNAPSHOT_MAGIC = 0x4853424c; // "LBSH"
++static constexpr u32 SNAPSHOT_VERSION = 1;
++
++static constexpr size_t MAX_FIELD_BYTES = 8 * MiB;
++static constexpr size_t MAX_SNAPSHOT_BYTES = 64 * MiB;
++static constexpr size_t MAX_ENTRIES = 8192;
++static constexpr size_t MAX_LIST_ITEMS = 65536;
++
++using EntryDescriptor = Web::HTML::SessionHistoryEntryDescriptor;
++using DocumentStateDescriptor = Web::HTML::SessionHistoryDocumentStateDescriptor;
++using FormControlState = Web::HTML::SessionHistoryFormControlState;
++using Referrer = Web::Fetch::Infrastructure::RequestReferrer;
++
++// The first entry that names a document state holds it, and later ones refer to it by its ID.
++enum class DocumentStateKind : u8 {
++    Definition = 0,
++    Reference = 1,
++};
++
++enum class OriginKind : u8 {
++    OpaqueStandard = 0,
++    OpaqueFile = 1,
++    OpaqueSandboxedFile = 2,
++    Tuple = 3,
++};
++
++enum class ReferrerKind : u8 {
++    Client = 0,
++    NoReferrer = 1,
++    URL = 2,
++};
++
++enum class ResourceKind : u8 {
++    Empty = 0,
++    Srcdoc = 1,
++};
++
++// The stored value of an enumerator is its index in one of these tables. Only ever append to them.
++static constexpr Array REFERRER_POLICIES {
++    Web::ReferrerPolicy::ReferrerPolicy::EmptyString,
++    Web::ReferrerPolicy::ReferrerPolicy::NoReferrer,
++    Web::ReferrerPolicy::ReferrerPolicy::NoReferrerWhenDowngrade,
++    Web::ReferrerPolicy::ReferrerPolicy::SameOrigin,
++    Web::ReferrerPolicy::ReferrerPolicy::Origin,
++    Web::ReferrerPolicy::ReferrerPolicy::StrictOrigin,
++    Web::ReferrerPolicy::ReferrerPolicy::OriginWhenCrossOrigin,
++    Web::ReferrerPolicy::ReferrerPolicy::StrictOriginWhenCrossOrigin,
++    Web::ReferrerPolicy::ReferrerPolicy::UnsafeURL,
++};
++
++static constexpr Array EMBEDDER_POLICY_VALUES {
++    Web::HTML::EmbedderPolicyValue::UnsafeNone,
++    Web::HTML::EmbedderPolicyValue::RequireCorp,
++    Web::HTML::EmbedderPolicyValue::Credentialless,
++};
++
++static constexpr Array CSP_DISPOSITIONS {
++    Web::Bindings::SecurityPolicyViolationEventDisposition::Enforce,
++    Web::Bindings::SecurityPolicyViolationEventDisposition::Report,
++};
++
++static constexpr Array CSP_SOURCES {
++    Web::ContentSecurityPolicy::PolicySource::Header,
++    Web::ContentSecurityPolicy::PolicySource::Meta,
++};
++
++static constexpr Array INSECURE_REQUESTS_POLICIES {
++    Web::UpgradeInsecureRequests::InsecureRequestsPolicy::DoNotUpgrade,
++    Web::UpgradeInsecureRequests::InsecureRequestsPolicy::Upgrade,
++};
++
++static constexpr Array SCROLL_RESTORATION_MODES {
++    Web::HTML::ScrollRestorationMode::Auto,
++    Web::HTML::ScrollRestorationMode::Manual,
++};
++
++namespace {
++
++class SnapshotWriter {
++public:
++    ByteBuffer take_buffer() { return move(m_buffer); }
++
++    ErrorOr<void> write_raw(ReadonlyBytes bytes)
++    {
++        if (bytes.size() > MAX_SNAPSHOT_BYTES - m_buffer.size())
++            return Error::from_string_literal("Session history snapshot is too large to store");
++        return m_buffer.try_append(bytes);
++    }
++
++    template<Unsigned T>
++    ErrorOr<void> write_integer(T value)
++    {
++        Array<u8, sizeof(T)> bytes;
++        for (size_t i = 0; i < sizeof(T); ++i)
++            bytes[i] = static_cast<u8>(static_cast<u64>(value) >> (i * 8));
++        return write_raw(bytes.span());
++    }
++
++    ErrorOr<void> write_i32(i32 value) { return write_integer(bit_cast<u32>(value)); }
++    ErrorOr<void> write_bool(bool value) { return write_integer<u8>(value ? 1 : 0); }
++
++    template<Enum T>
++    ErrorOr<void> write_kind(T kind) { return write_integer<u8>(to_underlying(kind)); }
++
++    template<typename T, size_t Size>
++    ErrorOr<void> write_enumerator(T value, Array<T, Size> const& table)
++    {
++        for (size_t i = 0; i < Size; ++i) {
++            if (table[i] == value)
++                return write_integer(static_cast<u8>(i));
++        }
++        return Error::from_string_literal("Session history snapshot has a value that cannot be stored");
++    }
++
++    ErrorOr<void> write_bytes(ReadonlyBytes bytes)
++    {
++        if (bytes.size() > MAX_FIELD_BYTES)
++            return Error::from_string_literal("Session history snapshot has a field that is too large to store");
++        TRY(write_integer(static_cast<u32>(bytes.size())));
++        return write_raw(bytes);
++    }
++
++    ErrorOr<void> write_string(String const& string) { return write_bytes(string.bytes()); }
++    ErrorOr<void> write_utf16_string(Utf16View const& string)
++    {
++        auto utf8 = TRY(string.to_utf8());
++        return write_bytes(utf8.bytes());
++    }
++
++    ErrorOr<void> write_count(size_t count, size_t limit = MAX_LIST_ITEMS)
++    {
++        if (count > limit)
++            return Error::from_string_literal("Session history snapshot has a list that is too long to store");
++        return write_integer(static_cast<u32>(count));
++    }
++
++    ErrorOr<void> write_id(Web::HTML::CrossProcessId const& id)
++    {
++        TRY(write_integer(id.namespace_id));
++        return write_integer(id.local_id);
++    }
++
++    template<typename T, typename Callback>
++    ErrorOr<void> write_optional(Optional<T> const& value, Callback write_value)
++    {
++        TRY(write_bool(value.has_value()));
++        if (value.has_value())
++            TRY(write_value(*value));
++        return {};
++    }
++
++    ErrorOr<void> write_point(Web::CSSPixelPoint point)
++    {
++        TRY(write_i32(point.x().raw_value()));
++        return write_i32(point.y().raw_value());
++    }
++
++    ErrorOr<void> write_origin_tuple(URL::Origin::Tuple const&);
++    ErrorOr<void> write_origin(URL::Origin const&);
++    ErrorOr<void> write_policy_container(Web::HTML::SerializedPolicyContainer const&);
++    ErrorOr<void> write_document_state(DocumentStateDescriptor const&);
++    ErrorOr<void> write_user_state(Web::HTML::SessionHistoryEntryUserState const&);
++    ErrorOr<void> write_entry(EntryDescriptor const&);
++    ErrorOr<void> write_entries(Vector<EntryDescriptor> const&);
++
++private:
++    ByteBuffer m_buffer;
++    HashTable<Web::HTML::CrossProcessId> m_written_document_states;
++};
++
++class SnapshotReader {
++public:
++    explicit SnapshotReader(ReadonlyBytes bytes)
++        : m_bytes(bytes)
++    {
++    }
++
++    bool is_at_end() const { return m_bytes.is_empty(); }
++
++    ErrorOr<ReadonlyBytes> read_raw(size_t size)
++    {
++        if (size > m_bytes.size())
++            return Error::from_string_literal("Stored session history ends early");
++        auto bytes = m_bytes.slice(0, size);
++        m_bytes = m_bytes.slice(size);
++        return bytes;
++    }
++
++    template<Unsigned T>
++    ErrorOr<T> read_integer()
++    {
++        auto bytes = TRY(read_raw(sizeof(T)));
++        u64 value = 0;
++        for (size_t i = 0; i < sizeof(T); ++i)
++            value |= static_cast<u64>(bytes[i]) << (i * 8);
++        return static_cast<T>(value);
++    }
++
++    ErrorOr<i32> read_i32() { return bit_cast<i32>(TRY(read_integer<u32>())); }
++
++    ErrorOr<bool> read_bool()
++    {
++        auto value = TRY(read_integer<u8>());
++        if (value > 1)
++            return Error::from_string_literal("Stored session history has an invalid flag");
++        return value == 1;
++    }
++
++    template<Enum T>
++    ErrorOr<T> read_kind(T last_kind)
++    {
++        auto value = TRY(read_integer<u8>());
++        if (value > to_underlying(last_kind))
++            return Error::from_string_literal("Stored session history has an unknown kind");
++        return static_cast<T>(value);
++    }
++
++    template<typename T, size_t Size>
++    ErrorOr<T> read_enumerator(Array<T, Size> const& table)
++    {
++        auto index = TRY(read_integer<u8>());
++        if (index >= Size)
++            return Error::from_string_literal("Stored session history has an unknown value");
++        return table[index];
++    }
++
++    ErrorOr<ReadonlyBytes> read_bytes()
++    {
++        auto size = TRY(read_integer<u32>());
++        if (size > MAX_FIELD_BYTES)
++            return Error::from_string_literal("Stored session history has a field that is too large");
++        return read_raw(size);
++    }
++
++    ErrorOr<String> read_string() { return String::from_utf8(StringView { TRY(read_bytes()) }); }
++    ErrorOr<Utf16String> read_utf16_string() { return Utf16String::try_from_utf8(StringView { TRY(read_bytes()) }); }
++
++    ErrorOr<ByteBuffer> read_byte_buffer() { return ByteBuffer::copy(TRY(read_bytes())); }
++
++    ErrorOr<URL::URL> read_url()
++    {
++        auto string = TRY(read_string());
++        auto url = URL::Parser::basic_parse(string);
++        if (!url.has_value())
++            return Error::from_string_literal("Stored session history has an invalid URL");
++        return url.release_value();
++    }
++
++    ErrorOr<size_t> read_count(size_t limit = MAX_LIST_ITEMS)
++    {
++        size_t count = TRY(read_integer<u32>());
++        // NB: Every item takes at least a byte.
++        if (count > limit || count > m_bytes.size())
++            return Error::from_string_literal("Stored session history has a list that is too long");
++        return count;
++    }
++
++    ErrorOr<Web::HTML::CrossProcessId> read_id()
++    {
++        auto namespace_id = TRY(read_integer<u64>());
++        auto local_id = TRY(read_integer<u64>());
++        return Web::HTML::CrossProcessId { namespace_id, local_id };
++    }
++
++    template<typename Callback>
++    auto read_optional(Callback read_value) -> ErrorOr<Optional<RemoveCVReference<decltype(read_value().release_value())>>>
++    {
++        using T = RemoveCVReference<decltype(read_value().release_value())>;
++        if (!TRY(read_bool()))
++            return Optional<T> {};
++        return Optional<T> { TRY(read_value()) };
++    }
++
++    ErrorOr<Web::CSSPixelPoint> read_point()
++    {
++        auto x = Web::CSSPixels::from_raw(TRY(read_i32()));
++        auto y = Web::CSSPixels::from_raw(TRY(read_i32()));
++        return Web::CSSPixelPoint { x, y };
++    }
++
++    ErrorOr<URL::Host> read_host();
++    ErrorOr<URL::Origin::Tuple> read_origin_tuple();
++    ErrorOr<URL::Origin> read_origin();
++    ErrorOr<Web::HTML::SerializedPolicyContainer> read_policy_container();
++    ErrorOr<DocumentStateDescriptor> read_document_state(size_t nesting_depth);
++    ErrorOr<Web::HTML::SessionHistoryEntryUserState> read_user_state();
++    ErrorOr<EntryDescriptor> read_entry(size_t nesting_depth);
++    ErrorOr<Vector<EntryDescriptor>> read_entries(size_t nesting_depth);
++
++private:
++    ReadonlyBytes m_bytes;
++    size_t m_entry_count { 0 };
++    HashTable<Web::HTML::CrossProcessId> m_read_document_states;
++};
++
++ErrorOr<void> SnapshotWriter::write_origin_tuple(URL::Origin::Tuple const& tuple)
++{
++    TRY(write_string(tuple.scheme.value_or(String {})));
++    TRY(write_string(tuple.host.serialize()));
++    TRY(write_optional(tuple.port, [&](u16 port) { return write_integer(port); }));
++    TRY(write_optional(tuple.domain, [&](URL::Host const& domain) { return write_string(domain.serialize()); }));
++    return {};
++}
++
++ErrorOr<URL::Host> SnapshotReader::read_host()
++{
++    auto string = TRY(read_string());
++    // NB: The host parser takes no empty input.
++    if (string.is_empty())
++        return URL::Host { String {} };
++    auto host = URL::Parser::parse_host(string);
++    if (!host.has_value())
++        return Error::from_string_literal("Stored session history has an invalid host");
++    return host.release_value();
++}
++
++ErrorOr<URL::Origin::Tuple> SnapshotReader::read_origin_tuple()
++{
++    auto scheme = TRY(read_string());
++    auto host = TRY(read_string());
++    auto port = TRY(read_optional([&] { return read_integer<u16>(); }));
++    auto domain = TRY(read_optional([&] { return read_host(); }));
++
++    // Only accept a tuple origin that a URL has, by parsing the URL of its scheme, host and port.
++    StringBuilder url_string;
++    url_string.appendff("{}://{}", scheme, host);
++    if (port.has_value())
++        url_string.appendff(":{}", *port);
++    url_string.append('/');
++    auto url = URL::Parser::basic_parse(url_string.string_view());
++    if (!url.has_value())
++        return Error::from_string_literal("Stored session history has an invalid origin");
++    auto origin = url->origin();
++    if (origin.is_opaque() || origin.scheme() != scheme || origin.host().serialize() != host || origin.port() != port)
++        return Error::from_string_literal("Stored session history has an invalid origin");
++    // NB: A domain equals the host or is a suffix of it.
++    if (domain.has_value() && (host.is_empty() || domain->serialize().is_empty()))
++        return Error::from_string_literal("Stored session history has an origin with an invalid domain");
++
++    auto tuple = origin.tuple();
++    tuple.domain = move(domain);
++    return tuple;
++}
++
++ErrorOr<void> SnapshotWriter::write_origin(URL::Origin const& origin)
++{
++    if (!origin.is_opaque()) {
++        TRY(write_kind(OriginKind::Tuple));
++        return write_origin_tuple(origin.tuple());
++    }
++
++    auto const& opaque_data = origin.opaque_data();
++    auto kind = [&] {
++        switch (opaque_data.type) {
++        case URL::Origin::OpaqueData::Type::Standard:
++            return OriginKind::OpaqueStandard;
++        case URL::Origin::OpaqueData::Type::File:
++            return OriginKind::OpaqueFile;
++        case URL::Origin::OpaqueData::Type::SandboxedFile:
++            return OriginKind::OpaqueSandboxedFile;
++        }
++        VERIFY_NOT_REACHED();
++    }();
++    TRY(write_kind(kind));
++    TRY(write_raw(opaque_data.nonce.span()));
++    return write_optional(opaque_data.precursor, [&](auto const& precursor) { return write_origin_tuple(precursor); });
++}
++
++ErrorOr<URL::Origin> SnapshotReader::read_origin()
++{
++    auto kind = TRY(read_kind(OriginKind::Tuple));
++    if (kind == OriginKind::Tuple)
++        return URL::Origin { TRY(read_origin_tuple()) };
++
++    auto type = URL::Origin::OpaqueData::Type::Standard;
++    if (kind == OriginKind::OpaqueFile)
++        type = URL::Origin::OpaqueData::Type::File;
++    else if (kind == OriginKind::OpaqueSandboxedFile)
++        type = URL::Origin::OpaqueData::Type::SandboxedFile;
++
++    URL::Origin::OpaqueData::Nonce nonce;
++    TRY(read_raw(sizeof(nonce))).copy_to(nonce.span());
++    auto precursor = TRY(read_optional([&] { return read_origin_tuple(); }));
++    return URL::Origin { URL::Origin::OpaqueData { .nonce = nonce, .type = type, .precursor = move(precursor) } };
++}
++
++ErrorOr<void> SnapshotWriter::write_policy_container(Web::HTML::SerializedPolicyContainer const& container)
++{
++    TRY(write_count(container.csp_list.size()));
++    for (auto const& policy : container.csp_list) {
++        TRY(write_count(policy.directives.size()));
++        for (auto const& directive : policy.directives) {
++            TRY(write_utf16_string(directive.name));
++            TRY(write_count(directive.value.size()));
++            for (auto const& value : directive.value)
++                TRY(write_utf16_string(value));
++        }
++        TRY(write_enumerator(policy.disposition, CSP_DISPOSITIONS));
++        TRY(write_enumerator(policy.source, CSP_SOURCES));
++        TRY(write_origin(policy.self_origin));
++        TRY(write_string(policy.pre_parsed_policy_string));
++    }
++
++    TRY(write_enumerator(container.embedder_policy.value, EMBEDDER_POLICY_VALUES));
++    TRY(write_enumerator(container.embedder_policy.report_only_value, EMBEDDER_POLICY_VALUES));
++    TRY(write_utf16_string(container.embedder_policy.reporting_endpoint));
++    TRY(write_utf16_string(container.embedder_policy.report_only_reporting_endpoint));
++    TRY(write_enumerator(container.referrer_policy, REFERRER_POLICIES));
++    TRY(write_bool(container.force_load_at_top));
++    TRY(write_enumerator(container.insecure_requests_policy, INSECURE_REQUESTS_POLICIES));
++
++    auto const& tuples = container.upgrade_insecure_navigations_set.tuples();
++    TRY(write_count(tuples.size()));
++    for (auto const& tuple : tuples) {
++        TRY(write_string(tuple.host.serialize()));
++        TRY(write_optional(tuple.port, [&](u16 port) { return write_integer(port); }));
++    }
++    return {};
++}
++
++ErrorOr<Web::HTML::SerializedPolicyContainer> SnapshotReader::read_policy_container()
++{
++    Web::HTML::SerializedPolicyContainer container;
++
++    auto policy_count = TRY(read_count());
++    for (size_t i = 0; i < policy_count; ++i) {
++        Vector<Web::ContentSecurityPolicy::Directives::SerializedDirective> directives;
++        auto directive_count = TRY(read_count());
++        for (size_t j = 0; j < directive_count; ++j) {
++            Utf16FlyString name = TRY(read_utf16_string());
++            Vector<Utf16String> values;
++            auto value_count = TRY(read_count());
++            for (size_t k = 0; k < value_count; ++k)
++                TRY(values.try_append(TRY(read_utf16_string())));
++            TRY(directives.try_append({ .name = move(name), .value = move(values) }));
++        }
++        auto disposition = TRY(read_enumerator(CSP_DISPOSITIONS));
++        auto source = TRY(read_enumerator(CSP_SOURCES));
++        auto self_origin = TRY(read_origin());
++        auto pre_parsed_policy_string = TRY(read_string());
++        TRY(container.csp_list.try_append({
++            .directives = move(directives),
++            .disposition = disposition,
++            .source = source,
++            .self_origin = move(self_origin),
++            .pre_parsed_policy_string = move(pre_parsed_policy_string),
++        }));
++    }
++
++    container.embedder_policy.value = TRY(read_enumerator(EMBEDDER_POLICY_VALUES));
++    container.embedder_policy.report_only_value = TRY(read_enumerator(EMBEDDER_POLICY_VALUES));
++    container.embedder_policy.reporting_endpoint = TRY(read_utf16_string());
++    container.embedder_policy.report_only_reporting_endpoint = TRY(read_utf16_string());
++    container.referrer_policy = TRY(read_enumerator(REFERRER_POLICIES));
++    container.force_load_at_top = TRY(read_bool());
++    container.insecure_requests_policy = TRY(read_enumerator(INSECURE_REQUESTS_POLICIES));
++
++    auto tuple_count = TRY(read_count());
++    for (size_t i = 0; i < tuple_count; ++i) {
++        auto host = TRY(read_host());
++        auto port = TRY(read_optional([&] { return read_integer<u16>(); }));
++        container.upgrade_insecure_navigations_set.insert({ .host = move(host), .port = port });
++    }
++    return container;
++}
++
++ErrorOr<void> SnapshotWriter::write_document_state(DocumentStateDescriptor const& state)
++{
++    // NB: Entries whose document state is the same, such as those pushState() makes, would otherwise each repeat all
++    //     histories nested in it.
++    if (m_written_document_states.set(state.id) != HashSetResult::InsertedNewEntry) {
++        TRY(write_kind(DocumentStateKind::Reference));
++        return write_id(state.id);
++    }
++
++    TRY(write_kind(DocumentStateKind::Definition));
++    TRY(write_id(state.id));
++
++    auto const* policy_container = state.history_policy_container.get_pointer<Web::HTML::SerializedPolicyContainer>();
++    TRY(write_bool(policy_container != nullptr));
++    if (policy_container)
++        TRY(write_policy_container(*policy_container));
++
++    TRY(state.request_referrer.visit(
++        [&](Referrer referrer) {
++            return write_kind(referrer == Referrer::NoReferrer ? ReferrerKind::NoReferrer : ReferrerKind::Client);
++        },
++        [&](URL::URL const& url) -> ErrorOr<void> {
++            TRY(write_kind(ReferrerKind::URL));
++            return write_string(url.serialize());
++        }));
++    TRY(write_enumerator(state.request_referrer_policy, REFERRER_POLICIES));
++    TRY(write_optional(state.initiator_origin, [&](auto const& origin) { return write_origin(origin); }));
++    TRY(write_optional(state.origin, [&](auto const& origin) { return write_origin(origin); }));
++    TRY(write_optional(state.about_base_url, [&](auto const& url) { return write_string(url.serialize()); }));
++
++    // NB: A POST body can hold credentials, and sending it again needs the user's consent.
++    if (auto const* srcdoc = state.resource.get_pointer<Utf16String>()) {
++        TRY(write_kind(ResourceKind::Srcdoc));
++        TRY(write_utf16_string(*srcdoc));
++    } else {
++        TRY(write_kind(ResourceKind::Empty));
++    }
++
++    TRY(write_bool(state.reload_pending));
++    TRY(write_bool(state.ever_populated));
++    TRY(write_bool(state.user_agent_initiated == Web::HTML::UserAgentInitiated::Yes));
++    TRY(write_utf16_string(state.navigable_target_name));
++
++    TRY(write_count(state.nested_histories.size()));
++    for (auto const& nested_history : state.nested_histories) {
++        TRY(write_id(nested_history.id));
++        TRY(write_entries(nested_history.entries));
++    }
++    return {};
++}
++
++ErrorOr<DocumentStateDescriptor> SnapshotReader::read_document_state(size_t nesting_depth)
++{
++    DocumentStateDescriptor state;
++
++    auto kind = TRY(read_kind(DocumentStateKind::Reference));
++    state.id = TRY(read_id());
++    if (kind == DocumentStateKind::Reference) {
++        // NB: Entries that name one document state share the one the first of them describes, so this only needs the ID.
++        if (!m_read_document_states.contains(state.id))
++            return Error::from_string_literal("Stored session history refers to an unknown document state");
++        return state;
++    }
++    if (m_read_document_states.set(state.id) != HashSetResult::InsertedNewEntry)
++        return Error::from_string_literal("Stored session history describes a document state twice");
++
++    if (TRY(read_bool()))
++        state.history_policy_container = TRY(read_policy_container());
++
++    switch (TRY(read_kind(ReferrerKind::URL))) {
++    case ReferrerKind::Client:
++        state.request_referrer = Referrer::Client;
++        break;
++    case ReferrerKind::NoReferrer:
++        state.request_referrer = Referrer::NoReferrer;
++        break;
++    case ReferrerKind::URL:
++        state.request_referrer = TRY(read_url());
++        break;
++    }
++    state.request_referrer_policy = TRY(read_enumerator(REFERRER_POLICIES));
++    state.initiator_origin = TRY(read_optional([&] { return read_origin(); }));
++    state.origin = TRY(read_optional([&] { return read_origin(); }));
++    state.about_base_url = TRY(read_optional([&] { return read_url(); }));
++
++    if (TRY(read_kind(ResourceKind::Srcdoc)) == ResourceKind::Srcdoc)
++        state.resource = TRY(read_utf16_string());
++
++    state.reload_pending = TRY(read_bool());
++    state.ever_populated = TRY(read_bool());
++    state.user_agent_initiated = TRY(read_bool()) ? Web::HTML::UserAgentInitiated::Yes : Web::HTML::UserAgentInitiated::No;
++    state.navigable_target_name = TRY(read_utf16_string());
++
++    auto nested_history_count = TRY(read_count());
++    // NB: Also bounds the recursion of this function.
++    if (nested_history_count > 0 && nesting_depth >= MAX_NESTED_HISTORY_DEPTH)
++        return Error::from_string_literal("Stored session history is nested too deeply");
++    for (size_t i = 0; i < nested_history_count; ++i) {
++        Web::HTML::SessionHistoryNestedHistoryDescriptor nested_history;
++        nested_history.id = TRY(read_id());
++        nested_history.entries = TRY(read_entries(nesting_depth + 1));
++        TRY(state.nested_histories.try_append(move(nested_history)));
++    }
++    return state;
++}
++
++ErrorOr<void> SnapshotWriter::write_user_state(Web::HTML::SessionHistoryEntryUserState const& state)
++{
++    TRY(write_string(state.document_url));
++    TRY(write_count(state.form_controls.size()));
++    for (auto const& control : state.form_controls) {
++        TRY(write_kind(control.kind));
++        TRY(write_utf16_string(control.key));
++        TRY(write_utf16_string(control.value));
++        TRY(write_bool(control.checked));
++        TRY(write_count(control.selected_options.size()));
++        for (auto index : control.selected_options)
++            TRY(write_integer(index));
++    }
++    TRY(write_count(state.scroll_containers.size()));
++    for (auto const& container : state.scroll_containers) {
++        TRY(write_utf16_string(container.key));
++        TRY(write_point(container.offset));
++    }
++    return {};
++}
++
++ErrorOr<Web::HTML::SessionHistoryEntryUserState> SnapshotReader::read_user_state()
++{
++    Web::HTML::SessionHistoryEntryUserState state;
++    state.document_url = TRY(read_string());
++    auto control_count = TRY(read_count());
++    for (size_t i = 0; i < control_count; ++i) {
++        FormControlState control;
++        control.kind = TRY(read_kind(FormControlState::Kind::SelectedOptions));
++        control.key = TRY(read_utf16_string());
++        control.value = TRY(read_utf16_string());
++        control.checked = TRY(read_bool());
++        auto option_count = TRY(read_count());
++        for (size_t j = 0; j < option_count; ++j)
++            TRY(control.selected_options.try_append(TRY(read_integer<u32>())));
++        TRY(state.form_controls.try_append(move(control)));
++    }
++    auto container_count = TRY(read_count());
++    for (size_t i = 0; i < container_count; ++i) {
++        Web::HTML::SessionHistoryScrollContainerState container;
++        container.key = TRY(read_utf16_string());
++        container.offset = TRY(read_point());
++        TRY(state.scroll_containers.try_append(move(container)));
++    }
++    if (!state.is_valid())
++        return Error::from_string_literal("Stored session history has invalid user state");
++    return state;
++}
++
++ErrorOr<void> SnapshotWriter::write_entry(EntryDescriptor const& entry)
++{
++    TRY(write_i32(entry.step));
++    TRY(write_string(entry.url.serialize()));
++    TRY(write_utf16_string(entry.title));
++    TRY(write_document_state(entry.document_state));
++    TRY(write_bytes(entry.classic_history_api_state.data.bytes()));
++    TRY(write_bytes(entry.navigation_api_state.data.bytes()));
++    TRY(write_utf16_string(entry.navigation_api_key));
++    TRY(write_utf16_string(entry.navigation_api_id));
++    TRY(write_enumerator(entry.scroll_restoration_mode, SCROLL_RESTORATION_MODES));
++    TRY(write_optional(entry.scroll_position_data.viewport_scroll_position, [&](auto const& position) { return write_point(position); }));
++    TRY(write_id(entry.directive_state_id));
++    TRY(write_optional(entry.directive_state_value, [&](auto const& value) { return write_string(value); }));
++    TRY(write_optional(entry.user_state, [&](auto const& state) { return write_user_state(state); }));
++    return {};
++}
++
++ErrorOr<EntryDescriptor> SnapshotReader::read_entry(size_t nesting_depth)
++{
++    if (++m_entry_count > MAX_ENTRIES)
++        return Error::from_string_literal("Stored session history has too many entries");
++
++    EntryDescriptor entry;
++    entry.step = TRY(read_i32());
++    entry.url = TRY(read_url());
++    entry.title = TRY(read_utf16_string());
++    entry.document_state = TRY(read_document_state(nesting_depth));
++    entry.classic_history_api_state = Web::HTML::StorageSerializationRecord { TRY(read_byte_buffer()) };
++    entry.navigation_api_state = Web::HTML::StorageSerializationRecord { TRY(read_byte_buffer()) };
++    entry.navigation_api_key = TRY(read_utf16_string());
++    entry.navigation_api_id = TRY(read_utf16_string());
++    entry.scroll_restoration_mode = TRY(read_enumerator(SCROLL_RESTORATION_MODES));
++    entry.scroll_position_data.viewport_scroll_position = TRY(read_optional([&] { return read_point(); }));
++    entry.directive_state_id = TRY(read_id());
++    entry.directive_state_value = TRY(read_optional([&] { return read_string(); }));
++    entry.user_state = TRY(read_optional([&] { return read_user_state(); }));
++    return entry;
++}
++
++ErrorOr<void> SnapshotWriter::write_entries(Vector<EntryDescriptor> const& entries)
++{
++    TRY(write_count(entries.size(), MAX_ENTRIES));
++    for (auto const& entry : entries)
++        TRY(write_entry(entry));
++    return {};
++}
++
++ErrorOr<Vector<EntryDescriptor>> SnapshotReader::read_entries(size_t nesting_depth)
++{
++    Vector<EntryDescriptor> entries;
++    auto entry_count = TRY(read_count(MAX_ENTRIES));
++    for (size_t i = 0; i < entry_count; ++i)
++        TRY(entries.try_append(TRY(read_entry(nesting_depth))));
++    return entries;
++}
++
++}
++
++ErrorOr<ByteBuffer> encode_session_history_snapshot(SessionHistorySnapshot const& snapshot)
++{
++    SnapshotWriter writer;
++    TRY(writer.write_integer(SNAPSHOT_MAGIC));
++    TRY(writer.write_integer(SNAPSHOT_VERSION));
++    TRY(writer.write_entries(snapshot.entries));
++    TRY(writer.write_count(snapshot.used_steps.size()));
++    for (auto step : snapshot.used_steps)
++        TRY(writer.write_i32(step));
++    TRY(writer.write_count(snapshot.current_used_step_index));
++    TRY(writer.write_count(snapshot.document_states_holding_local_file_content.size()));
++    for (auto const& id : snapshot.document_states_holding_local_file_content)
++        TRY(writer.write_id(id));
++    return writer.take_buffer();
++}
++
++ErrorOr<SessionHistorySnapshot> decode_session_history_snapshot(ReadonlyBytes bytes)
++{
++    if (bytes.size() > MAX_SNAPSHOT_BYTES)
++        return Error::from_string_literal("Stored session history is too large");
++
++    SnapshotReader reader { bytes };
++    if (TRY(reader.read_integer<u32>()) != SNAPSHOT_MAGIC)
++        return Error::from_string_literal("Not a stored session history");
++    if (TRY(reader.read_integer<u32>()) != SNAPSHOT_VERSION)
++        return Error::from_string_literal("Stored session history has an unknown version");
++
++    SessionHistorySnapshot snapshot;
++    snapshot.entries = TRY(reader.read_entries(0));
++    auto used_step_count = TRY(reader.read_count());
++    for (size_t i = 0; i < used_step_count; ++i)
++        TRY(snapshot.used_steps.try_append(TRY(reader.read_i32())));
++    snapshot.current_used_step_index = TRY(reader.read_integer<u32>());
++    auto held_document_state_count = TRY(reader.read_count());
++    for (size_t i = 0; i < held_document_state_count; ++i)
++        TRY(snapshot.document_states_holding_local_file_content.try_append(TRY(reader.read_id())));
++    if (!reader.is_at_end())
++        return Error::from_string_literal("Stored session history has trailing data");
++
++    TRY(validate_snapshot_is_restorable(snapshot.entries, snapshot.used_steps, snapshot.current_used_step_index));
++    return snapshot;
++}
++
++}
+diff --git a/Libraries/LibWebView/SessionHistorySerialization.h b/Libraries/LibWebView/SessionHistorySerialization.h
+new file mode 100644
+index 00000000..64f9940f
+--- /dev/null
++++ b/Libraries/LibWebView/SessionHistorySerialization.h
+@@ -0,0 +1,25 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <AK/ByteBuffer.h>
++#include <AK/Error.h>
++#include <AK/Span.h>
++#include <LibWebView/Export.h>
++#include <LibWebView/SessionHistory.h>
++
++namespace WebView {
++
++// Encodes a session history snapshot for storage, in a versioned format that does not depend on the version of the
++// engine. POST bodies are left out: an entry that had one is loaded with GET once it is restored.
++WEBVIEW_API ErrorOr<ByteBuffer> encode_session_history_snapshot(SessionHistorySnapshot const&);
++
++// Decodes what encode_session_history_snapshot() made. The bytes need not be trusted: a snapshot this returns is within
++// the limits of the format and passes validate_snapshot_is_restorable().
++WEBVIEW_API ErrorOr<SessionHistorySnapshot> decode_session_history_snapshot(ReadonlyBytes);
++
++}
+diff --git a/Libraries/LibWebView/ViewImplementation.cpp b/Libraries/LibWebView/ViewImplementation.cpp
+index e7ce5b39..5888bc3e 100644
+--- a/Libraries/LibWebView/ViewImplementation.cpp
++++ b/Libraries/LibWebView/ViewImplementation.cpp
+@@ -938,7 +938,31 @@ void ViewImplementation::request_discard(DiscardReason reason)
+     m_discard_requested = true;
+     m_discard_reason = reason;
+ 
+-    m_pages_saving_session_history_entry_states.clear();
++    if (exchange(m_discard_waits_for_saving, true))
++        return;
++    save_session_history_entry_states([this] {
++        m_discard_waits_for_saving = false;
++        finish_discard_request();
++    });
++}
++
++void ViewImplementation::capture_session_history_snapshot(Function<void(SessionHistorySnapshot)> on_complete)
++{
++    if (!m_top_level_traversable) {
++        on_complete({});
++        return;
++    }
++    save_session_history_entry_states([this, on_complete = move(on_complete)] {
++        on_complete(session_history_snapshot());
++    });
++}
++
++void ViewImplementation::save_session_history_entry_states(Function<void()> on_saved)
++{
++    m_on_session_history_entry_states_saved.append(move(on_saved));
++    if (!m_pages_saving_session_history_entry_states.is_empty())
++        return;
++
+     traversable().for_each_hosting_page([&](WebContentPage& page) {
+         auto is_saving = any_of(m_pages_saving_session_history_entry_states, [&](auto const& saving_page) { return saving_page.ptr() == &page; });
+         if (!page.is_open() || is_saving)
+@@ -947,13 +971,13 @@ void ViewImplementation::request_discard(DiscardReason reason)
+         page.async_save_session_history_entry_states();
+     });
+     if (m_pages_saving_session_history_entry_states.is_empty()) {
+-        finish_discard_request();
++        finish_saving_session_history_entry_states();
+         return;
+     }
+ 
+     if (!m_save_session_history_entry_states_timer) {
+         m_save_session_history_entry_states_timer = Core::Timer::create_single_shot(time_to_save_session_history_entry_states, [this] {
+-            finish_discard_request();
++            finish_saving_session_history_entry_states();
+         });
+     }
+     m_save_session_history_entry_states_timer->restart();
+@@ -964,7 +988,23 @@ void ViewImplementation::did_save_session_history_entry_states(Badge<WebContentP
+     if (!m_pages_saving_session_history_entry_states.remove_first_matching([&](auto const& saving_page) { return saving_page.ptr() == &page; }))
+         return;
+     if (m_pages_saving_session_history_entry_states.is_empty())
+-        finish_discard_request();
++        finish_saving_session_history_entry_states();
++}
++
++void ViewImplementation::finish_saving_session_history_entry_states()
++{
++    if (m_save_session_history_entry_states_timer)
++        m_save_session_history_entry_states_timer->stop();
++    m_pages_saving_session_history_entry_states.clear();
++
++    // NB: What waits for this may close the view.
++    auto weak_this = make_weak_ptr();
++    auto callbacks = move(m_on_session_history_entry_states_saved);
++    for (auto& callback : callbacks) {
++        if (!weak_this)
++            return;
++        callback();
++    }
+ }
+ 
+ // NB: The UI keeps the tab for something that only it knows of, which may take a while to end. The tab is asked about
+@@ -983,10 +1023,6 @@ void ViewImplementation::did_decline_discard()
+ 
+ void ViewImplementation::finish_discard_request()
+ {
+-    if (m_save_session_history_entry_states_timer)
+-        m_save_session_history_entry_states_timer->stop();
+-    m_pages_saving_session_history_entry_states.clear();
+-
+     // NB: The user may have come back to the tab in the meantime.
+     if (m_discard_requested && traversable().system_visibility_state() == Web::HTML::VisibilityState::Hidden)
+         did_request_discard();
+@@ -1413,7 +1449,8 @@ Vector<ViewImplementation::SessionHistoryTraversalItem> ViewImplementation::sess
+     Vector<SessionHistoryTraversalItem> items;
+     auto append_item = [&](size_t target_step_index) {
+         auto target_step = used_steps[target_step_index];
+-        items.append({ target_step, session_history.top_level_entry_for_step(target_step)->url });
++        auto const& entry = *session_history.top_level_entry_for_step(target_step);
++        items.append({ target_step, entry.url, entry.title });
+     };
+ 
+     if (direction < 0) {
+diff --git a/Libraries/LibWebView/ViewImplementation.h b/Libraries/LibWebView/ViewImplementation.h
+index 001df362..da8a4642 100644
+--- a/Libraries/LibWebView/ViewImplementation.h
++++ b/Libraries/LibWebView/ViewImplementation.h
+@@ -368,6 +368,8 @@ public:
+     struct SessionHistoryTraversalItem {
+         i32 step { 0 };
+         URL::URL url;
++        // The title of the page the step last showed, or empty if it had none.
++        Utf16String title {};
+     };
+     static Web::UIEvents::KeyModifier history_traversal_key_modifier();
+     void traverse_the_history_by_delta(int delta, Function<void()> on_ready = nullptr);
+@@ -376,6 +378,10 @@ public:
+ 
+     [[nodiscard]] SessionHistorySnapshot session_history_snapshot() const;
+     [[nodiscard]] ErrorOr<void> restore_session_history_from_snapshot(SessionHistorySnapshot);
++    // The session history as session_history_snapshot() returns it, once the pages of the tab have told where the user is
++    // in their documents and what they entered there. This waits a second at most, and never calls back if the view is
++    // destroyed first.
++    void capture_session_history_snapshot(Function<void(SessionHistorySnapshot)> on_complete);
+ 
+     // The UI keeps the session history of a discarded tab. The Hub keeps what else the tab should have once it is
+     // loaded again, until the UI restores or forgets it. The UI asks the Hub to keep it as it discards the tab.
+@@ -1001,6 +1007,8 @@ protected:
+     void set_favicon(Optional<Gfx::Bitmap const&>, Optional<URL::URL const&> icon_url = {}, Web::HTML::FaviconChangeCause = Web::HTML::FaviconChangeCause::Page);
+     bool shows_background_activity() const;
+     void finish_discard_request();
++    void save_session_history_entry_states(Function<void()> on_saved);
++    void finish_saving_session_history_entry_states();
+     void stop_counting_as_owned_view();
+     void start_being_hidden();
+     void for_each_process_that_discarding_ends(Function<void(WebContentClient&)> const&) const;
+@@ -1616,10 +1624,12 @@ protected:
+     // The UI was asked to discard the view, so it isn't asked again until the user has seen it.
+     bool m_discard_requested { false };
+     DiscardReason m_discard_reason { DiscardReason::Inactivity };
++    bool m_discard_waits_for_saving { false };
+     Optional<u64> m_discarded_tab_state_id;
+     // NB: These are kept alive, so that no other page can take the place of one that closes before it answers.
+     Vector<NonnullRefPtr<WebContentPage>> m_pages_saving_session_history_entry_states;
+     RefPtr<Core::Timer> m_save_session_history_entry_states_timer;
++    Vector<Function<void()>> m_on_session_history_entry_states_saved;
+ };
+ 
+ }
+diff --git a/Libraries/LibWebView/WebContentPage.cpp b/Libraries/LibWebView/WebContentPage.cpp
+index 177c3bbd..bb189196 100644
+--- a/Libraries/LibWebView/WebContentPage.cpp
++++ b/Libraries/LibWebView/WebContentPage.cpp
+@@ -5058,6 +5058,9 @@ void WebContentPage::did_change_title(Utf16String title)
+                 title_utf8);
+ 
+             view().did_change_visited_page_title(view().url(), title_utf8);
++
++            if (auto const& entry = traversable().active_session_history_entry())
++                entry->title = Utf16String::from_utf16(title.substring_view(0, min(title.length_in_code_units(), MAX_SESSION_HISTORY_ENTRY_TITLE_LENGTH)));
+         }
+ 
+         if (title.is_empty())
+diff --git a/Services/Hub/HubServer.ipc b/Services/Hub/HubServer.ipc
+index c36dc425..2e59a8d2 100644
+--- a/Services/Hub/HubServer.ipc
++++ b/Services/Hub/HubServer.ipc
+@@ -96,6 +96,7 @@ struct WebView::ViewImplementation::ScreenRects {
+ struct WebView::ViewImplementation::SessionHistoryTraversalItem {
+     i32 step;
+     URL::URL url;
++    Utf16String title;
+ }
+ 
+ [ExistingCpp]
+diff --git a/Services/WebContent/ConnectionFromClient.cpp b/Services/WebContent/ConnectionFromClient.cpp
+index f364f020..d69e37a0 100644
+--- a/Services/WebContent/ConnectionFromClient.cpp
++++ b/Services/WebContent/ConnectionFromClient.cpp
+@@ -926,6 +926,11 @@ void ConnectionFromClient::run_descendant_unload_task(Web::PageId page_id, Web::
+     }
+     VERIFY(&navigable->page() == &page->page());
+ 
++    // NB: Another process activates the navigable's next document, or that of an ancestor, so this one saves the state of
++    //     the document the user leaves.
++    if (child_navigable_destruction == Web::HTML::ChildNavigableDestruction::No)
++        save_session_history_entry_state(page_id, *navigable);
++
+     navigable->run_ui_descendant_unload_task(child_navigable_destruction, stop_hosting_after_unload, GC::create_function(navigable->heap(), GC::captures(make_weak_ptr<ConnectionFromClient>(), page_id, unload_id, navigable_id), [](auto& connection, auto& page_id, auto& unload_id, auto& navigable_id) {
+         if (!connection)
+             return;
+@@ -2734,6 +2739,17 @@ void ConnectionFromClient::set_has_devtools_client(Web::PageId page_id, bool has
+         page->set_has_devtools_client(has_devtools_client);
+ }
+ 
++void ConnectionFromClient::save_session_history_entry_state(Web::PageId page_id, Web::HTML::LocalNavigable& navigable)
++{
++    navigable.save_persisted_state_to_active_session_history_entry();
++    navigable.save_user_state_to_active_session_history_entry();
++    auto entry = navigable.active_session_history_entry();
++    if (!entry)
++        return;
++    if (auto persisted_state = Web::HTML::create_session_history_entry_persisted_state(*entry); persisted_state.has_value())
++        async_did_save_session_history_entry_state(page_id, navigable.id(), persisted_state.release_value());
++}
++
+ // The Hub holds the session history, but only learns where the user is in a document once they leave it. Each navigable
+ // of the page saves what it would save then, and the Hub hears when all of them have.
+ void ConnectionFromClient::save_session_history_entry_states(Web::PageId page_id)
+@@ -2741,14 +2757,8 @@ void ConnectionFromClient::save_session_history_entry_states(Web::PageId page_id
+     auto page = this->page(page_id);
+     if (!page.has_value())
+         return;
+-    for (auto const& navigable : page->page().hosted_navigables()) {
+-        navigable->save_persisted_state_to_active_session_history_entry();
+-        auto entry = navigable->active_session_history_entry();
+-        if (!entry)
+-            continue;
+-        if (auto persisted_state = Web::HTML::create_session_history_entry_persisted_state(*entry); persisted_state.has_value())
+-            async_did_save_session_history_entry_state(page_id, navigable->id(), persisted_state.release_value());
+-    }
++    for (auto const& navigable : page->page().hosted_navigables())
++        save_session_history_entry_state(page_id, *navigable);
+     async_did_save_session_history_entry_states(page_id);
+ }
+ 
+diff --git a/Services/WebContent/ConnectionFromClient.h b/Services/WebContent/ConnectionFromClient.h
+index 7cc9cb96..dbd5e839 100644
+--- a/Services/WebContent/ConnectionFromClient.h
++++ b/Services/WebContent/ConnectionFromClient.h
+@@ -100,6 +100,7 @@ private:
+ 
+     Optional<PageClient&> page(Web::PageId index, SourceLocation = SourceLocation::current());
+     Optional<PageClient const&> page(Web::PageId index, SourceLocation = SourceLocation::current()) const;
++    void save_session_history_entry_state(Web::PageId, Web::HTML::LocalNavigable&);
+ 
+     virtual void set_font_service(IPC::TransportHandle, IPC::File catalog, u64 catalog_size, u64 generation) override;
+     virtual void release_memory() override;
+diff --git a/Tests/LibWeb/Text/expected/navigation/form-state-restored-on-back.txt b/Tests/LibWeb/Text/expected/navigation/form-state-restored-on-back.txt
+new file mode 100644
+index 00000000..f4341520
+--- /dev/null
++++ b/Tests/LibWeb/Text/expected/navigation/form-state-restored-on-back.txt
+@@ -0,0 +1,12 @@
++text: typed
++same: ,second
++password: ""
++shown password: ""
++opted out: ""
++card: ""
++area: "line 1\nline 2"
++check: true
++radio: b
++single: 3
++multiple: 2,3
++events: 0
+diff --git a/Tests/LibWeb/Text/input/navigation/form-state-restored-on-back.html b/Tests/LibWeb/Text/input/navigation/form-state-restored-on-back.html
+new file mode 100644
+index 00000000..620b413c
+--- /dev/null
++++ b/Tests/LibWeb/Text/input/navigation/form-state-restored-on-back.html
+@@ -0,0 +1,87 @@
++<!DOCTYPE html>
++<script src="../include.js"></script>
++<script>
++    // Traversing back to a page restores what was entered into its form controls, without firing events, except for
++    // passwords and controls that opt out of autocomplete.
++    asyncTest(async done => {
++        const server = httpTestServer();
++
++        const awayUrl = await server.createEcho("GET", "/form-state-away", {
++            status: 200,
++            headers: { "Content-Type": "text/html" },
++            body: `<!DOCTYPE html>away<script>addEventListener("pageshow", () => setTimeout(() => history.back(), 0), { once: true });<\/script>`,
++        });
++
++        const formUrl = await server.createEcho("GET", "/form-state", {
++            status: 200,
++            headers: { "Content-Type": "text/html" },
++            body: `<!DOCTYPE html>
++                <form>
++                    <input name="text" value="default">
++                    <input name="same"><input name="same">
++                    <input name="password" type="password">
++                    <input name="shown-password" type="password">
++                    <input name="opted-out" autocomplete="off">
++                    <input name="card" autocomplete="billing cc-number">
++                    <textarea name="area">default</textarea>
++                    <input name="check" type="checkbox">
++                    <input name="radio" type="radio" value="a" checked><input name="radio" type="radio" value="b">
++                    <select name="single"><option>1<option>2<option>3</select>
++                    <select name="multiple" multiple><option selected>1<option>2<option>3</select>
++                </form>
++                <script>
++                    const form = document.forms[0];
++                    let events = 0;
++                    addEventListener("input", () => ++events, true);
++                    addEventListener("change", () => ++events, true);
++                    addEventListener("load", () => setTimeout(() => {
++                        if (!sessionStorage.getItem("form-state-visited")) {
++                            sessionStorage.setItem("form-state-visited", "true");
++                            form["text"].value = "typed";
++                            form["same"][1].value = "second";
++                            form["password"].value = "secret";
++                            form["shown-password"].value = "secret";
++                            form["shown-password"].type = "text";
++                            form["opted-out"].value = "secret";
++                            form["card"].value = "secret";
++                            form["area"].value = "line 1\\nline 2";
++                            form["check"].checked = true;
++                            form["radio"][1].checked = true;
++                            form["single"].selectedIndex = 2;
++                            form["multiple"].options[0].selected = false;
++                            form["multiple"].options[1].selected = true;
++                            form["multiple"].options[2].selected = true;
++                            location.href = "${awayUrl}";
++                            return;
++                        }
++                        sessionStorage.removeItem("form-state-visited");
++                        parent.postMessage([
++                            "text: " + form["text"].value,
++                            "same: " + form["same"][0].value + "," + form["same"][1].value,
++                            "password: " + JSON.stringify(form["password"].value),
++                            "shown password: " + JSON.stringify(form["shown-password"].value),
++                            "opted out: " + JSON.stringify(form["opted-out"].value),
++                            "card: " + JSON.stringify(form["card"].value),
++                            "area: " + JSON.stringify(form["area"].value),
++                            "check: " + form["check"].checked,
++                            "radio: " + form["radio"].value,
++                            "single: " + form["single"].value,
++                            "multiple: " + [...form["multiple"].selectedOptions].map(option => option.value).join(),
++                            "events: " + events,
++                        ], "*");
++                    }, 0));
++                <\/script>`,
++        });
++
++        addEventListener("message", event => {
++            for (const line of event.data)
++                println(line);
++            iframe.remove();
++            done();
++        }, { once: true });
++
++        const iframe = document.createElement("iframe");
++        iframe.src = formUrl;
++        document.body.appendChild(iframe);
++    });
++</script>
+diff --git a/Tests/LibWebView/TestSessionHistory.cpp b/Tests/LibWebView/TestSessionHistory.cpp
+index da9a363b..50b717c3 100644
+--- a/Tests/LibWebView/TestSessionHistory.cpp
++++ b/Tests/LibWebView/TestSessionHistory.cpp
+@@ -14,6 +14,7 @@
+ #include <LibWebView/CanonicalTraversable.h>
+ #include <LibWebView/HistoryDebug.h>
+ #include <LibWebView/SessionHistory.h>
++#include <LibWebView/SessionHistorySerialization.h>
+ #include <LibWebView/WebContentClient.h>
+ 
+ static NonnullRefPtr<WebView::CanonicalSessionHistoryEntry> initial_history_entry()
+@@ -1251,3 +1252,123 @@ TEST_CASE(restore_from_ui_snapshot_leaves_history_untouched_on_failure)
+     EXPECT_EQ(history.size(), 1uz);
+     expect_current_entry(history, 0, "https://a.example/"sv);
+ }
++
++static WebView::SessionHistorySnapshot snapshot_to_store()
++{
++    auto child_entry = entry(0, "https://child.example/"sv, 2, "frame"sv);
++    child_entry.document_state.resource = "<p>srcdoc"_utf16;
++
++    auto first_entry = entry(0, "https://a.example/form#fragment"sv, 1, "main"sv, { nested_history("child"sv, { move(child_entry) }) });
++    first_entry.title = "A title \u00e9"_utf16;
++    first_entry.navigation_api_key = "key"_utf16;
++    first_entry.navigation_api_id = "id"_utf16;
++    first_entry.classic_history_api_state = state_record(7);
++    first_entry.scroll_position_data.viewport_scroll_position = Web::CSSPixelPoint { 3, 250 };
++    first_entry.directive_state_value = "text=a"_string;
++    first_entry.document_state.origin = parse_url("https://a.example:8443/"sv).origin();
++    first_entry.document_state.initiator_origin = URL::Origin::create_an_opaque_origin(first_entry.document_state.origin);
++    first_entry.document_state.request_referrer = parse_url("https://referrer.example/"sv);
++
++    Web::HTML::SerializedPolicyContainer policy_container;
++    policy_container.csp_list.append({
++        .directives = { { .name = "script-src"_utf16_fly_string, .value = { "'self'"_utf16 } } },
++        .disposition = Web::Bindings::SecurityPolicyViolationEventDisposition::Report,
++        .source = Web::ContentSecurityPolicy::PolicySource::Meta,
++        .self_origin = *first_entry.document_state.origin,
++        .pre_parsed_policy_string = "script-src 'self'"_string,
++    });
++    first_entry.document_state.history_policy_container = move(policy_container);
++
++    first_entry.user_state = Web::HTML::SessionHistoryEntryUserState {
++        .document_url = "https://a.example/form"_string,
++        .form_controls = {
++            { .kind = Web::HTML::SessionHistoryFormControlState::Kind::Value, .key = "comment"_utf16, .value = "typed"_utf16 },
++            { .kind = Web::HTML::SessionHistoryFormControlState::Kind::SelectedOptions, .key = "color"_utf16, .selected_options = { 1, 3 } },
++        },
++        .scroll_containers = { { .key = "list"_utf16, .offset = { 0, 40 } } },
++    };
++
++    // NB: An entry that pushState() made shares its document state with the one before.
++    auto second_entry = first_entry;
++    second_entry.step = 1;
++    second_entry.url = parse_url("https://a.example/pushed"sv);
++
++    return {
++        .entries = { move(first_entry), move(second_entry), entry_with_post_resource(2, "https://b.example/"sv) },
++        .used_steps = { 0, 1, 2 },
++        .current_used_step_index = 1,
++        .document_states_holding_local_file_content = { test_document_state_id(1) },
++    };
++}
++
++TEST_CASE(stored_snapshot_round_trips)
++{
++    auto snapshot = snapshot_to_store();
++    auto bytes = MUST(WebView::encode_session_history_snapshot(snapshot));
++    auto decoded = MUST(WebView::decode_session_history_snapshot(bytes));
++
++    EXPECT_EQ(decoded.used_steps, snapshot.used_steps);
++    EXPECT_EQ(decoded.current_used_step_index, 1uz);
++    EXPECT_EQ(decoded.document_states_holding_local_file_content.size(), 1uz);
++    EXPECT_EQ(decoded.entries.size(), 3uz);
++
++    auto const& expected = snapshot.entries[0];
++    auto const& entry = decoded.entries[0];
++    EXPECT_EQ(entry.url, expected.url);
++    EXPECT_EQ(entry.title, expected.title);
++    EXPECT_EQ(entry.navigation_api_key, expected.navigation_api_key);
++    EXPECT_EQ(entry.navigation_api_id, expected.navigation_api_id);
++    EXPECT(entry.classic_history_api_state == expected.classic_history_api_state);
++    EXPECT(entry.scroll_position_data.viewport_scroll_position == expected.scroll_position_data.viewport_scroll_position);
++    EXPECT(entry.directive_state_value == expected.directive_state_value);
++    EXPECT(entry.document_state.origin == expected.document_state.origin);
++    EXPECT(entry.document_state.initiator_origin == expected.document_state.initiator_origin);
++    EXPECT(entry.document_state.request_referrer.has<URL::URL>());
++
++    auto const& policy = entry.document_state.history_policy_container.get<Web::HTML::SerializedPolicyContainer>().csp_list.first();
++    EXPECT(policy.source == Web::ContentSecurityPolicy::PolicySource::Meta);
++    EXPECT_EQ(policy.directives.first().value.first(), "'self'"_utf16);
++
++    auto const& nested_entry = entry.document_state.nested_histories.first().entries.first();
++    EXPECT_EQ(nested_entry.document_state.resource.get<Utf16String>(), "<p>srcdoc"_utf16);
++
++    EXPECT(entry.user_state.has_value());
++    EXPECT_EQ(entry.user_state->document_url, "https://a.example/form"_string);
++    EXPECT_EQ(entry.user_state->form_controls.size(), 2uz);
++    EXPECT_EQ(entry.user_state->form_controls[0].value, "typed"_utf16);
++    EXPECT_EQ(entry.user_state->form_controls[1].selected_options, (Vector<u32> { 1, 3 }));
++    EXPECT_EQ(entry.user_state->scroll_containers.size(), 1uz);
++
++    // The POST body is left out.
++    EXPECT(decoded.entries[2].document_state.resource.has<Empty>());
++
++    WebView::TraversableSessionHistory history { initial_history_entry() };
++    MUST(history.restore_from_ui_snapshot(move(decoded.entries), move(decoded.used_steps), decoded.current_used_step_index, allocate_test_ui_process_document_state_id));
++    expect_current_entry(history, 1, "https://a.example/pushed"sv);
++    EXPECT_EQ(history.entry_at(0)->document_state.ptr(), history.entry_at(1)->document_state.ptr());
++    EXPECT_EQ(history.entry_at(0)->document_state->nested_histories.size(), 1uz);
++}
++
++TEST_CASE(damaged_stored_snapshots_are_rejected)
++{
++    auto bytes = MUST(WebView::encode_session_history_snapshot(snapshot_to_store()));
++
++    for (size_t size = 0; size < bytes.size(); ++size)
++        EXPECT(WebView::decode_session_history_snapshot(bytes.bytes().slice(0, size)).is_error());
++
++    auto with_trailing_data = MUST(ByteBuffer::copy(bytes));
++    with_trailing_data.append(static_cast<u8>(0));
++    EXPECT(WebView::decode_session_history_snapshot(with_trailing_data).is_error());
++
++    // NB: Another value of a byte may still make a valid snapshot, but must never crash.
++    for (size_t i = 0; i < bytes.size(); ++i) {
++        auto damaged = MUST(ByteBuffer::copy(bytes));
++        damaged[i] ^= 0xff;
++        (void)WebView::decode_session_history_snapshot(damaged);
++    }
++
++    // The version follows the magic number.
++    auto other_version = MUST(ByteBuffer::copy(bytes));
++    other_version[4] += 1;
++    EXPECT(WebView::decode_session_history_snapshot(other_version).is_error());
++}

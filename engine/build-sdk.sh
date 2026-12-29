@@ -173,6 +173,20 @@ fetch_source() {
         git -C "$SRC_DIR" checkout -q --detach "$commit"
     fi
     [ "$(git -C "$SRC_DIR" rev-parse HEAD)" = "$commit" ] || die "Ladybird checkout does not match pin"
+    apply_patches
+}
+
+# Applies engine/patches/*.patch in bytewise order, the same order compute_key()
+# hashes them in. Always starts from the pinned sources, so a second command in
+# the same work directory sees each patch exactly once.
+apply_patches() {
+    local patch
+    git -C "$SRC_DIR" reset -q --hard
+    git -C "$SRC_DIR" clean -q -fd -e Build
+    while IFS= read -r -d '' patch; do
+        log "Applying ${patch#"$ROOT"/}"
+        git -C "$SRC_DIR" apply --index --whitespace=nowarn "$patch" || die "patch does not apply: $patch"
+    done < <(find "$ROOT/engine/patches" -type f -name '*.patch' -print0 | LC_ALL=C sort -z)
 }
 
 ensure_rust() {
@@ -310,7 +324,8 @@ PY
         "${cmake_flags[@]}"
 
     log "Building Ladybird SDK"
-    cmake --build "$BUILD_DIR" --parallel "$JOBS"
+    # Keep going after an error, so one CI run reports every broken file.
+    cmake --build "$BUILD_DIR" --parallel "$JOBS" -- -k 0
 
     log "Installing SDK staging tree"
     rm -rf "$STAGE_DIR"

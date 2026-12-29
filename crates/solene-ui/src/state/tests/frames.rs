@@ -181,8 +181,8 @@ fn viewport_measures_the_page_surface_shell_not_the_card() {
     // shell measures its exact rect and monitor scale from frame 0.
     let (state, _commands, _events) = fake_state();
     let mut rt = Runtime::new(
-        state,
-        crate::view::view,
+        crate::shell::Shell::from(state),
+        crate::shell::view,
         (1280.0, 800.0),
         Env::new(true, 1.5),
     );
@@ -196,8 +196,8 @@ fn viewport_measures_the_page_surface_shell_not_the_card() {
     queue(&events, frame_event(ViewId::new(32), 1, 7));
     assert!(state.drain_engine());
     let mut rt = Runtime::new(
-        state,
-        crate::view::view,
+        crate::shell::Shell::from(state),
+        crate::shell::view,
         (1280.0, 800.0),
         Env::new(true, 1.0),
     );

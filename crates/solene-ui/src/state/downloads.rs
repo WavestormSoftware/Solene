@@ -405,14 +405,15 @@ mod tests {
             can_resume: true,
             can_retry: true,
             waiting_to_retry: false,
+            bytes_per_second: 0,
             error: None,
         }
     }
 
-    fn runtime(state: State) -> Runtime<State> {
+    fn runtime(state: State) -> Runtime<crate::shell::Shell> {
         Runtime::new(
-            state,
-            crate::view::view,
+            crate::shell::Shell::from(state),
+            crate::shell::view,
             (1280.0, 800.0),
             Env::new(true, 1.0),
         )

@@ -12,8 +12,7 @@ use solene_core::{
 use crate::icons::TRIANGLE_ALERT;
 use crate::state::{
     BUILTIN_THEMES, LayoutPreset, SEARCH_ENGINES, State, TOOLBAR_ITEMS, ToolbarSide,
-    effective_bindings, format_chord, search_engine_label, toolbar_available_items,
-    toolbar_item_label,
+    search_engine_label, toolbar_available_items, toolbar_item_label,
 };
 use crate::theme::{ACCENTS, ThemeTokens};
 use crate::view::widgets::{focus_border, input_font, radius_for, sp, ui_font, ui_label, ui_text};
@@ -171,7 +170,9 @@ fn choice_option(
         .press(t.control_pressed)
         .focusable(true)
         .press_on_return()
-        .on_press(move |s: &mut State, tx: &mut Tx| on_press(s, tx));
+        .on_press(crate::shell::on(move |s: &mut State, tx: &mut Tx| {
+            on_press(s, tx)
+        }));
     if selected && t.gradient_start != t.gradient_end {
         let alpha = if t.dark { 0.24 } else { 0.16 };
         option = option
@@ -280,7 +281,9 @@ fn switch_option(
         .press(t.control_pressed)
         .focusable(true)
         .press_on_return()
-        .on_press(move |s: &mut State, tx: &mut Tx| on_toggle(s, !checked, tx))
+        .on_press(crate::shell::on(move |s: &mut State, tx: &mut Tx| {
+            on_toggle(s, !checked, tx)
+        }))
         .child(
             col()
                 .grow(1.0)
@@ -351,7 +354,9 @@ fn chip_button(
         .focusable(enabled)
         .disabled(!enabled)
         .press_on_return()
-        .on_press(move |s: &mut State, tx: &mut Tx| on_press(s, tx))
+        .on_press(crate::shell::on(move |s: &mut State, tx: &mut Tx| {
+            on_press(s, tx)
+        }))
         .child(ui_text(visual, t, 12.0, 550.0, text_color).a11y_hidden());
     if let Some(description) = description {
         button = button.description(description);
@@ -600,12 +605,16 @@ fn slider_control(s: &State, t: &ThemeTokens) -> El {
         .fill(t.control_hover)
         .clip_rounded(radius_for(t, 6.0))
         .focusable(true)
-        .on_step(|s: &mut State, steps: i32, _tx: &mut Tx| {
-            let _ = s.adjust_sidebar_width(steps * 20);
-        })
-        .on_set_value(|s: &mut State, value: f64, _tx: &mut Tx| {
-            let _ = s.set_sidebar_width(value.round() as i32);
-        })
+        .on_step(crate::shell::on1(
+            |s: &mut State, steps: i32, _tx: &mut Tx| {
+                let _ = s.adjust_sidebar_width(steps * 20);
+            },
+        ))
+        .on_set_value(crate::shell::on1(
+            |s: &mut State, value: f64, _tx: &mut Tx| {
+                let _ = s.set_sidebar_width(value.round() as i32);
+            },
+        ))
         .child(el().w_frac(fraction).h_full().fill(t.accent).a11y_hidden());
     row()
         .w_full()
@@ -1162,20 +1171,20 @@ fn shortcuts_section(s: &State, t: &ThemeTokens) -> El {
     .fill(t.address_bg)
     .color(t.address_text)
     .placeholder(ui_label("ctrl+shift+t", t), t.address_placeholder)
-    .on_edit(|s: &mut State| &mut s.settings.shortcut_input)
-    .on_input_change(|s: &mut State, _tx: &mut Tx| {
+    .on_edit(crate::shell::edit(|s: &mut State| &mut s.settings.shortcut_input))
+    .on_input_change(crate::shell::on(|s: &mut State, _tx: &mut Tx| {
         s.clear_shortcut_feedback();
-    })
-    .on_input_key(|s: &mut State, ev: &KeyEvent, _tx: &mut Tx| match ev.key {
+    }))
+    .on_input_key(crate::shell::on_key(|s: &mut State, ev: &KeyEvent, _tx: &mut Tx| match ev.key {
         Key::Escape => {
             s.clear_shortcut_feedback();
             true
         }
         _ => false,
-    })
-    .on_submit(|s: &mut State, _tx: &mut Tx| {
+    }))
+    .on_submit(crate::shell::on(|s: &mut State, _tx: &mut Tx| {
         let _ = s.assign_shortcut();
-    });
+    }));
     let input = focus_border(input, t, input_focused, Some(t.address_border));
 
     let save_button = chip_button(
@@ -1210,7 +1219,7 @@ fn shortcuts_section(s: &State, t: &ThemeTokens) -> El {
         let message = s.settings.shortcut_error.clone().unwrap_or_else(|| {
             format!(
                 "{} is already bound to {}. Choose Replace or Cancel.",
-                format_chord(&conflict.chord),
+                solene_core::keys::chord_label(&conflict.chord),
                 action_label(&conflict.other_action)
             )
         });
@@ -1271,13 +1280,13 @@ fn shortcuts_section(s: &State, t: &ThemeTokens) -> El {
         .w_full()
         .gap(2.0);
     for spec in ACTIONS {
-        let bindings = effective_bindings(&s.config, spec.id);
+        let bindings = solene_core::keys::chords_for(&s.config, spec.id);
         let binding_text = if bindings.is_empty() {
             "Not bound".to_string()
         } else {
             bindings
                 .iter()
-                .map(|chord| format_chord(chord))
+                .map(|chord| solene_core::keys::chord_label(chord))
                 .collect::<Vec<_>>()
                 .join(", ")
         };
@@ -1480,6 +1489,7 @@ pub(crate) fn settings_page(s: &State, t: &ThemeTokens, _tab: &TabState) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::Shell;
     use crate::state::State;
     use rune::{Env, Runtime};
     use solene_core::ConfigStore;
@@ -1552,25 +1562,25 @@ mod tests {
         state
     }
 
-    fn runtime(state: State) -> Runtime<State> {
+    fn runtime(state: State) -> Runtime<Shell> {
         let mut rt = Runtime::new(
-            state,
-            crate::view::view,
+            crate::shell::Shell::from(state),
+            crate::shell::view,
             (1280.0, 800.0),
             Env::new(true, 1.0),
         );
-        rt.poll = Some(crate::state::poll_state);
+        rt.poll = Some(crate::shell::poll);
         rt
     }
 
-    fn tall_runtime(state: State) -> Runtime<State> {
+    fn tall_runtime(state: State) -> Runtime<Shell> {
         let mut rt = Runtime::new(
-            state,
-            crate::view::view,
+            crate::shell::Shell::from(state),
+            crate::shell::view,
             (1280.0, 4200.0),
             Env::new(true, 1.0),
         );
-        rt.poll = Some(crate::state::poll_state);
+        rt.poll = Some(crate::shell::poll);
         rt
     }
 
@@ -1690,12 +1700,12 @@ mod tests {
         let dir = TempDir::new("small");
         let state = state_in(&dir, "");
         let mut rt = Runtime::new(
-            state,
-            crate::view::view,
+            crate::shell::Shell::from(state),
+            crate::shell::view,
             (720.0, 480.0),
             Env::new(true, 1.0),
         );
-        rt.poll = Some(crate::state::poll_state);
+        rt.poll = Some(crate::shell::poll);
         rt.frame(0.0);
         assert!(rt.find("settings-page").is_some());
         assert!(rt.find("settings-scroll").is_some());

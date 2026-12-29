@@ -71,14 +71,14 @@ fn closing_or_crashing_a_view_drops_its_queued_dialogs() {
 use rune::{Env, Runtime};
 use solene_core::ClipboardReadId;
 
-fn dialog_runtime(state: State) -> Runtime<State> {
+fn dialog_runtime(state: State) -> Runtime<crate::shell::Shell> {
     let mut rt = Runtime::new(
-        state,
-        crate::view::view,
+        crate::shell::Shell::from(state),
+        crate::shell::view,
         (1280.0, 800.0),
         Env::new(true, 1.0),
     );
-    rt.poll = Some(crate::state::poll_state);
+    rt.poll = Some(crate::shell::poll);
     rt
 }
 

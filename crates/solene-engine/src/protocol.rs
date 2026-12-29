@@ -8,7 +8,7 @@ use solene_core::{
 use std::os::fd::OwnedFd;
 
 /// Changes with the schema. The bridge refuses to start when its hash differs.
-pub const PROTOCOL_HASH: u64 = 0xb8cb21b14474dfcc;
+pub const PROTOCOL_HASH: u64 = 0x631dd8ce0e619a38;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewportSize {
@@ -927,6 +927,8 @@ pub enum DialogKind {
     Alert,
     Confirm,
     Prompt,
+    /// Leave a page that may have unsaved changes.
+    BeforeUnload,
 }
 
 impl Wire for DialogKind {
@@ -941,6 +943,7 @@ impl Wire for DialogKind {
             0 => Self::Alert,
             1 => Self::Confirm,
             2 => Self::Prompt,
+            3 => Self::BeforeUnload,
             tag => {
                 return Err(DecodeError::UnknownTag {
                     what: "DialogKind",
@@ -1418,6 +1421,7 @@ pub struct DownloadEntry {
     pub can_resume: bool,
     pub can_retry: bool,
     pub waiting_to_retry: bool,
+    pub bytes_per_second: u64,
     pub error: Option<String>,
 }
 
@@ -1432,6 +1436,7 @@ impl Wire for DownloadEntry {
         + <bool as Wire>::MIN_SIZE
         + <bool as Wire>::MIN_SIZE
         + <bool as Wire>::MIN_SIZE
+        + <u64 as Wire>::MIN_SIZE
         + <Option<String> as Wire>::MIN_SIZE;
 
     fn encode(&self, out: &mut Vec<u8>) {
@@ -1445,6 +1450,7 @@ impl Wire for DownloadEntry {
         self.can_resume.encode(out);
         self.can_retry.encode(out);
         self.waiting_to_retry.encode(out);
+        self.bytes_per_second.encode(out);
         self.error.encode(out);
     }
 
@@ -1459,6 +1465,7 @@ impl Wire for DownloadEntry {
         let can_resume = Wire::decode(reader)?;
         let can_retry = Wire::decode(reader)?;
         let waiting_to_retry = Wire::decode(reader)?;
+        let bytes_per_second = Wire::decode(reader)?;
         let error = Wire::decode(reader)?;
         Ok(Self {
             id,
@@ -1471,6 +1478,7 @@ impl Wire for DownloadEntry {
             can_resume,
             can_retry,
             waiting_to_retry,
+            bytes_per_second,
             error,
         })
     }
@@ -1579,19 +1587,24 @@ pub struct CreateViewOptions {
     pub viewport: ViewportSize,
     pub private: bool,
     pub opener: Option<ViewId>,
+    /// From `SnapshotView`: brings back the history, the scroll position and
+    /// what was typed. The view opens `url` when it can't be used.
+    pub state: Option<Vec<u8>>,
 }
 
 impl Wire for CreateViewOptions {
     const MIN_SIZE: usize = <String as Wire>::MIN_SIZE
         + <ViewportSize as Wire>::MIN_SIZE
         + <bool as Wire>::MIN_SIZE
-        + <Option<ViewId> as Wire>::MIN_SIZE;
+        + <Option<ViewId> as Wire>::MIN_SIZE
+        + <Option<Vec<u8>> as Wire>::MIN_SIZE;
 
     fn encode(&self, out: &mut Vec<u8>) {
         self.url.encode(out);
         self.viewport.encode(out);
         self.private.encode(out);
         self.opener.encode(out);
+        self.state.encode(out);
     }
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
@@ -1599,11 +1612,1214 @@ impl Wire for CreateViewOptions {
         let viewport = Wire::decode(reader)?;
         let private = Wire::decode(reader)?;
         let opener = Wire::decode(reader)?;
+        let state = Wire::decode(reader)?;
         Ok(Self {
             url,
             viewport,
             private,
             opener,
+            state,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenshotArea {
+    Visible,
+    FullPage,
+}
+
+impl Wire for ScreenshotArea {
+    const MIN_SIZE: usize = 1;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        (*self as u8).encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(match u8::decode(reader)? {
+            0 => Self::Visible,
+            1 => Self::FullPage,
+            tag => {
+                return Err(DecodeError::UnknownTag {
+                    what: "ScreenshotArea",
+                    tag: tag.into(),
+                });
+            }
+        })
+    }
+}
+
+/// Paper sizes and margins are in millimetres.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrintOptions {
+    pub path: String,
+    pub paper_width: f32,
+    pub paper_height: f32,
+    pub margin_top: f32,
+    pub margin_right: f32,
+    pub margin_bottom: f32,
+    pub margin_left: f32,
+    pub landscape: bool,
+    pub scale: f32,
+    pub backgrounds: bool,
+    pub headers: bool,
+    /// Such as `1-3, 7`; empty prints everything.
+    pub pages: String,
+}
+
+impl Wire for PrintOptions {
+    const MIN_SIZE: usize = <String as Wire>::MIN_SIZE
+        + <f32 as Wire>::MIN_SIZE
+        + <f32 as Wire>::MIN_SIZE
+        + <f32 as Wire>::MIN_SIZE
+        + <f32 as Wire>::MIN_SIZE
+        + <f32 as Wire>::MIN_SIZE
+        + <f32 as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE
+        + <f32 as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.path.encode(out);
+        self.paper_width.encode(out);
+        self.paper_height.encode(out);
+        self.margin_top.encode(out);
+        self.margin_right.encode(out);
+        self.margin_bottom.encode(out);
+        self.margin_left.encode(out);
+        self.landscape.encode(out);
+        self.scale.encode(out);
+        self.backgrounds.encode(out);
+        self.headers.encode(out);
+        self.pages.encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let path = Wire::decode(reader)?;
+        let paper_width = Wire::decode(reader)?;
+        let paper_height = Wire::decode(reader)?;
+        let margin_top = Wire::decode(reader)?;
+        let margin_right = Wire::decode(reader)?;
+        let margin_bottom = Wire::decode(reader)?;
+        let margin_left = Wire::decode(reader)?;
+        let landscape = Wire::decode(reader)?;
+        let scale = Wire::decode(reader)?;
+        let backgrounds = Wire::decode(reader)?;
+        let headers = Wire::decode(reader)?;
+        let pages = Wire::decode(reader)?;
+        Ok(Self {
+            path,
+            paper_width,
+            paper_height,
+            margin_top,
+            margin_right,
+            margin_bottom,
+            margin_left,
+            landscape,
+            scale,
+            backgrounds,
+            headers,
+            pages,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectItem {
+    /// Unique in this list, for the answer.
+    pub id: u32,
+    pub label: String,
+    /// The label of the group it is in, or empty.
+    pub group: String,
+    pub selected: bool,
+    pub disabled: bool,
+}
+
+impl Wire for SelectItem {
+    const MIN_SIZE: usize = <u32 as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.id.encode(out);
+        self.label.encode(out);
+        self.group.encode(out);
+        self.selected.encode(out);
+        self.disabled.encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let id = Wire::decode(reader)?;
+        let label = Wire::decode(reader)?;
+        let group = Wire::decode(reader)?;
+        let selected = Wire::decode(reader)?;
+        let disabled = Wire::decode(reader)?;
+        Ok(Self {
+            id,
+            label,
+            group,
+            selected,
+            disabled,
+        })
+    }
+}
+
+/// A page opened a `<select>`. The rectangle is in page points.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SelectRequest {
+    pub view_id: ViewId,
+    pub x: f32,
+    pub y: f32,
+    pub min_width: f32,
+    pub items: Vec<SelectItem>,
+}
+
+impl Wire for SelectRequest {
+    const MIN_SIZE: usize = <ViewId as Wire>::MIN_SIZE
+        + <f32 as Wire>::MIN_SIZE
+        + <f32 as Wire>::MIN_SIZE
+        + <f32 as Wire>::MIN_SIZE
+        + <Vec<SelectItem> as Wire>::MIN_SIZE;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.view_id.encode(out);
+        self.x.encode(out);
+        self.y.encode(out);
+        self.min_width.encode(out);
+        self.items.encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let view_id = Wire::decode(reader)?;
+        let x = Wire::decode(reader)?;
+        let y = Wire::decode(reader)?;
+        let min_width = Wire::decode(reader)?;
+        let items = Wire::decode(reader)?;
+        Ok(Self {
+            view_id,
+            x,
+            y,
+            min_width,
+            items,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DateInputKind {
+    Date,
+    Time,
+    DateTime,
+    Month,
+    Week,
+}
+
+impl Wire for DateInputKind {
+    const MIN_SIZE: usize = 1;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        (*self as u8).encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(match u8::decode(reader)? {
+            0 => Self::Date,
+            1 => Self::Time,
+            2 => Self::DateTime,
+            3 => Self::Month,
+            4 => Self::Week,
+            tag => {
+                return Err(DecodeError::UnknownTag {
+                    what: "DateInputKind",
+                    tag: tag.into(),
+                });
+            }
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DateRequest {
+    pub view_id: ViewId,
+    pub kind: DateInputKind,
+    /// The value as the page holds it, such as `2026-12-29`.
+    pub value: String,
+    pub min: String,
+    pub max: String,
+}
+
+impl Wire for DateRequest {
+    const MIN_SIZE: usize = <ViewId as Wire>::MIN_SIZE
+        + <DateInputKind as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.view_id.encode(out);
+        self.kind.encode(out);
+        self.value.encode(out);
+        self.min.encode(out);
+        self.max.encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let view_id = Wire::decode(reader)?;
+        let kind = Wire::decode(reader)?;
+        let value = Wire::decode(reader)?;
+        let min = Wire::decode(reader)?;
+        let max = Wire::decode(reader)?;
+        Ok(Self {
+            view_id,
+            kind,
+            value,
+            min,
+            max,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaCommand {
+    Play,
+    Pause,
+    Previous,
+    Next,
+}
+
+impl Wire for MediaCommand {
+    const MIN_SIZE: usize = 1;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        (*self as u8).encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(match u8::decode(reader)? {
+            0 => Self::Play,
+            1 => Self::Pause,
+            2 => Self::Previous,
+            3 => Self::Next,
+            tag => {
+                return Err(DecodeError::UnknownTag {
+                    what: "MediaCommand",
+                    tag: tag.into(),
+                });
+            }
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaInfo {
+    pub view_id: ViewId,
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+    pub can_previous: bool,
+    pub can_next: bool,
+}
+
+impl Wire for MediaInfo {
+    const MIN_SIZE: usize = <ViewId as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.view_id.encode(out);
+        self.title.encode(out);
+        self.artist.encode(out);
+        self.playing.encode(out);
+        self.can_previous.encode(out);
+        self.can_next.encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let view_id = Wire::decode(reader)?;
+        let title = Wire::decode(reader)?;
+        let artist = Wire::decode(reader)?;
+        let playing = Wire::decode(reader)?;
+        let can_previous = Wire::decode(reader)?;
+        let can_next = Wire::decode(reader)?;
+        Ok(Self {
+            view_id,
+            title,
+            artist,
+            playing,
+            can_previous,
+            can_next,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Indicators {
+    pub playing_audio: bool,
+    pub muted: bool,
+    pub camera: bool,
+    pub microphone: bool,
+    pub location: bool,
+}
+
+impl Wire for Indicators {
+    const MIN_SIZE: usize = <bool as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.playing_audio.encode(out);
+        self.muted.encode(out);
+        self.camera.encode(out);
+        self.microphone.encode(out);
+        self.location.encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let playing_audio = Wire::decode(reader)?;
+        let muted = Wire::decode(reader)?;
+        let camera = Wire::decode(reader)?;
+        let microphone = Wire::decode(reader)?;
+        let location = Wire::decode(reader)?;
+        Ok(Self {
+            playing_audio,
+            muted,
+            camera,
+            microphone,
+            location,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryStep {
+    pub url: String,
+    pub title: String,
+}
+
+impl Wire for HistoryStep {
+    const MIN_SIZE: usize = <String as Wire>::MIN_SIZE + <String as Wire>::MIN_SIZE;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.url.encode(out);
+        self.title.encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let url = Wire::decode(reader)?;
+        let title = Wire::decode(reader)?;
+        Ok(Self { url, title })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageNotification {
+    pub notification_id: u64,
+    pub view_id: Option<ViewId>,
+    pub origin: String,
+    pub title: String,
+    pub body: String,
+}
+
+impl Wire for PageNotification {
+    const MIN_SIZE: usize = <u64 as Wire>::MIN_SIZE
+        + <Option<ViewId> as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.notification_id.encode(out);
+        self.view_id.encode(out);
+        self.origin.encode(out);
+        self.title.encode(out);
+        self.body.encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let notification_id = Wire::decode(reader)?;
+        let view_id = Wire::decode(reader)?;
+        let origin = Wire::decode(reader)?;
+        let title = Wire::decode(reader)?;
+        let body = Wire::decode(reader)?;
+        Ok(Self {
+            notification_id,
+            view_id,
+            origin,
+            title,
+            body,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConnectionState {
+    /// Not a network page.
+    Internal,
+    /// Encrypted and the certificate was accepted by the engine.
+    Secure,
+    /// Plain HTTP.
+    NotSecure,
+    /// The certificate was refused, or accepted by hand.
+    BadCertificate,
+    /// The engine did not say.
+    #[default]
+    Unknown,
+}
+
+impl Wire for ConnectionState {
+    const MIN_SIZE: usize = 1;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        (*self as u8).encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(match u8::decode(reader)? {
+            0 => Self::Internal,
+            1 => Self::Secure,
+            2 => Self::NotSecure,
+            3 => Self::BadCertificate,
+            4 => Self::Unknown,
+            tag => {
+                return Err(DecodeError::UnknownTag {
+                    what: "ConnectionState",
+                    tag: tag.into(),
+                });
+            }
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ConnectionInfo {
+    pub state: ConnectionState,
+    /// Such as `TLS 1.3`, or empty.
+    pub protocol: String,
+    pub cipher: String,
+    pub http_version: String,
+    pub subject: String,
+    pub issuer: String,
+    pub valid_from_unix: i64,
+    pub valid_until_unix: i64,
+    /// SHA-256 of the certificate as hex pairs, or empty.
+    pub fingerprint: String,
+    pub problem: String,
+    /// The request went through a proxy.
+    pub proxied: bool,
+}
+
+impl Wire for ConnectionInfo {
+    const MIN_SIZE: usize = <ConnectionState as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE
+        + <i64 as Wire>::MIN_SIZE
+        + <i64 as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.state.encode(out);
+        self.protocol.encode(out);
+        self.cipher.encode(out);
+        self.http_version.encode(out);
+        self.subject.encode(out);
+        self.issuer.encode(out);
+        self.valid_from_unix.encode(out);
+        self.valid_until_unix.encode(out);
+        self.fingerprint.encode(out);
+        self.problem.encode(out);
+        self.proxied.encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let state = Wire::decode(reader)?;
+        let protocol = Wire::decode(reader)?;
+        let cipher = Wire::decode(reader)?;
+        let http_version = Wire::decode(reader)?;
+        let subject = Wire::decode(reader)?;
+        let issuer = Wire::decode(reader)?;
+        let valid_from_unix = Wire::decode(reader)?;
+        let valid_until_unix = Wire::decode(reader)?;
+        let fingerprint = Wire::decode(reader)?;
+        let problem = Wire::decode(reader)?;
+        let proxied = Wire::decode(reader)?;
+        Ok(Self {
+            state,
+            protocol,
+            cipher,
+            http_version,
+            subject,
+            issuer,
+            valid_from_unix,
+            valid_until_unix,
+            fingerprint,
+            problem,
+            proxied,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionSetting {
+    Ask,
+    Allow,
+    Block,
+}
+
+impl Wire for PermissionSetting {
+    const MIN_SIZE: usize = 1;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        (*self as u8).encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(match u8::decode(reader)? {
+            0 => Self::Ask,
+            1 => Self::Allow,
+            2 => Self::Block,
+            tag => {
+                return Err(DecodeError::UnknownTag {
+                    what: "PermissionSetting",
+                    tag: tag.into(),
+                });
+            }
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SitePermission {
+    pub permission: PermissionKind,
+    pub setting: PermissionSetting,
+}
+
+impl Wire for SitePermission {
+    const MIN_SIZE: usize =
+        <PermissionKind as Wire>::MIN_SIZE + <PermissionSetting as Wire>::MIN_SIZE;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.permission.encode(out);
+        self.setting.encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let permission = Wire::decode(reader)?;
+        let setting = Wire::decode(reader)?;
+        Ok(Self {
+            permission,
+            setting,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SiteInfo {
+    pub connection: ConnectionInfo,
+    pub permissions: Vec<SitePermission>,
+    pub cookies: u32,
+    pub stored_bytes: u64,
+}
+
+impl Wire for SiteInfo {
+    const MIN_SIZE: usize = <ConnectionInfo as Wire>::MIN_SIZE
+        + <Vec<SitePermission> as Wire>::MIN_SIZE
+        + <u32 as Wire>::MIN_SIZE
+        + <u64 as Wire>::MIN_SIZE;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.connection.encode(out);
+        self.permissions.encode(out);
+        self.cookies.encode(out);
+        self.stored_bytes.encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let connection = Wire::decode(reader)?;
+        let permissions = Wire::decode(reader)?;
+        let cookies = Wire::decode(reader)?;
+        let stored_bytes = Wire::decode(reader)?;
+        Ok(Self {
+            connection,
+            permissions,
+            cookies,
+            stored_bytes,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiteData {
+    /// Registrable domain.
+    pub site: String,
+    pub cookies: u32,
+    pub stored_bytes: u64,
+}
+
+impl Wire for SiteData {
+    const MIN_SIZE: usize =
+        <String as Wire>::MIN_SIZE + <u32 as Wire>::MIN_SIZE + <u64 as Wire>::MIN_SIZE;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.site.encode(out);
+        self.cookies.encode(out);
+        self.stored_bytes.encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let site = Wire::decode(reader)?;
+        let cookies = Wire::decode(reader)?;
+        let stored_bytes = Wire::decode(reader)?;
+        Ok(Self {
+            site,
+            cookies,
+            stored_bytes,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockedHost {
+    pub host: String,
+    pub kind: String,
+    pub count: u32,
+}
+
+impl Wire for BlockedHost {
+    const MIN_SIZE: usize =
+        <String as Wire>::MIN_SIZE + <String as Wire>::MIN_SIZE + <u32 as Wire>::MIN_SIZE;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.host.encode(out);
+        self.kind.encode(out);
+        self.count.encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let host = Wire::decode(reader)?;
+        let kind = Wire::decode(reader)?;
+        let count = Wire::decode(reader)?;
+        Ok(Self { host, kind, count })
+    }
+}
+
+/// `bytes` empty keeps the contents that are there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockList {
+    /// ASCII letters, digits and `-`.
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub bytes: Vec<u8>,
+}
+
+impl Wire for BlockList {
+    const MIN_SIZE: usize = <String as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE
+        + <Vec<u8> as Wire>::MIN_SIZE;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.id.encode(out);
+        self.name.encode(out);
+        self.enabled.encode(out);
+        self.bytes.encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let id = Wire::decode(reader)?;
+        let name = Wire::decode(reader)?;
+        let enabled = Wire::decode(reader)?;
+        let bytes = Wire::decode(reader)?;
+        Ok(Self {
+            id,
+            name,
+            enabled,
+            bytes,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProxyMode {
+    /// What the desktop says.
+    #[default]
+    System,
+    None,
+    Manual,
+    /// Proxy auto-config address.
+    Script,
+}
+
+impl Wire for ProxyMode {
+    const MIN_SIZE: usize = 1;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        (*self as u8).encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(match u8::decode(reader)? {
+            0 => Self::System,
+            1 => Self::None,
+            2 => Self::Manual,
+            3 => Self::Script,
+            tag => {
+                return Err(DecodeError::UnknownTag {
+                    what: "ProxyMode",
+                    tag: tag.into(),
+                });
+            }
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProxyOptions {
+    pub mode: ProxyMode,
+    /// `http://`, `https://`, `socks5://` with host and port, or the script address.
+    pub url: String,
+    pub username: String,
+    pub password: String,
+    /// Hosts that connect directly.
+    pub bypass: Vec<String>,
+}
+
+impl Wire for ProxyOptions {
+    const MIN_SIZE: usize = <ProxyMode as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE
+        + <Vec<String> as Wire>::MIN_SIZE;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.mode.encode(out);
+        self.url.encode(out);
+        self.username.encode(out);
+        self.password.encode(out);
+        self.bypass.encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let mode = Wire::decode(reader)?;
+        let url = Wire::decode(reader)?;
+        let username = Wire::decode(reader)?;
+        let password = Wire::decode(reader)?;
+        let bypass = Wire::decode(reader)?;
+        Ok(Self {
+            mode,
+            url,
+            username,
+            password,
+            bypass,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DnsMode {
+    #[default]
+    System,
+    OverTls,
+    OverHttps,
+}
+
+impl Wire for DnsMode {
+    const MIN_SIZE: usize = 1;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        (*self as u8).encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(match u8::decode(reader)? {
+            0 => Self::System,
+            1 => Self::OverTls,
+            2 => Self::OverHttps,
+            tag => {
+                return Err(DecodeError::UnknownTag {
+                    what: "DnsMode",
+                    tag: tag.into(),
+                });
+            }
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AutoplayMode {
+    Allow,
+    #[default]
+    BlockAudio,
+    BlockAll,
+}
+
+impl Wire for AutoplayMode {
+    const MIN_SIZE: usize = 1;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        (*self as u8).encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(match u8::decode(reader)? {
+            0 => Self::Allow,
+            1 => Self::BlockAudio,
+            2 => Self::BlockAll,
+            tag => {
+                return Err(DecodeError::UnknownTag {
+                    what: "AutoplayMode",
+                    tag: tag.into(),
+                });
+            }
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PageScheme {
+    #[default]
+    Auto,
+    Light,
+    Dark,
+}
+
+impl Wire for PageScheme {
+    const MIN_SIZE: usize = 1;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        (*self as u8).encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(match u8::decode(reader)? {
+            0 => Self::Auto,
+            1 => Self::Light,
+            2 => Self::Dark,
+            tag => {
+                return Err(DecodeError::UnknownTag {
+                    what: "PageScheme",
+                    tag: tag.into(),
+                });
+            }
+        })
+    }
+}
+
+/// Every setting that lives in the engine. Sent whole, at start and on change.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Preferences {
+    pub languages: Vec<String>,
+    pub page_scheme: PageScheme,
+    pub reduced_motion: bool,
+    pub autoplay: AutoplayMode,
+    pub block_popups: bool,
+    pub global_privacy_control: bool,
+    pub dns_mode: DnsMode,
+    pub dns_server: String,
+    pub autoscroll: bool,
+    pub javascript: bool,
+    /// 1.0 is 100%.
+    pub default_zoom: f64,
+    pub report_logins: bool,
+    pub content_blocking: bool,
+}
+
+impl Wire for Preferences {
+    const MIN_SIZE: usize = <Vec<String> as Wire>::MIN_SIZE
+        + <PageScheme as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE
+        + <AutoplayMode as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE
+        + <DnsMode as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE
+        + <f64 as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.languages.encode(out);
+        self.page_scheme.encode(out);
+        self.reduced_motion.encode(out);
+        self.autoplay.encode(out);
+        self.block_popups.encode(out);
+        self.global_privacy_control.encode(out);
+        self.dns_mode.encode(out);
+        self.dns_server.encode(out);
+        self.autoscroll.encode(out);
+        self.javascript.encode(out);
+        self.default_zoom.encode(out);
+        self.report_logins.encode(out);
+        self.content_blocking.encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let languages = Wire::decode(reader)?;
+        let page_scheme = Wire::decode(reader)?;
+        let reduced_motion = Wire::decode(reader)?;
+        let autoplay = Wire::decode(reader)?;
+        let block_popups = Wire::decode(reader)?;
+        let global_privacy_control = Wire::decode(reader)?;
+        let dns_mode = Wire::decode(reader)?;
+        let dns_server = Wire::decode(reader)?;
+        let autoscroll = Wire::decode(reader)?;
+        let javascript = Wire::decode(reader)?;
+        let default_zoom = Wire::decode(reader)?;
+        let report_logins = Wire::decode(reader)?;
+        let content_blocking = Wire::decode(reader)?;
+        Ok(Self {
+            languages,
+            page_scheme,
+            reduced_motion,
+            autoplay,
+            block_popups,
+            global_privacy_control,
+            dns_mode,
+            dns_server,
+            autoscroll,
+            javascript,
+            default_zoom,
+            report_logins,
+            content_blocking,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClearDataOptions {
+    /// Data used at or after this time; 0 clears everything.
+    pub since_unix: i64,
+    pub cookies_and_storage: bool,
+    pub cache: bool,
+    pub history: bool,
+    pub downloads: bool,
+}
+
+impl Wire for ClearDataOptions {
+    const MIN_SIZE: usize = <i64 as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.since_unix.encode(out);
+        self.cookies_and_storage.encode(out);
+        self.cache.encode(out);
+        self.history.encode(out);
+        self.downloads.encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let since_unix = Wire::decode(reader)?;
+        let cookies_and_storage = Wire::decode(reader)?;
+        let cache = Wire::decode(reader)?;
+        let history = Wire::decode(reader)?;
+        let downloads = Wire::decode(reader)?;
+        Ok(Self {
+            since_unix,
+            cookies_and_storage,
+            cache,
+            history,
+            downloads,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginKind {
+    Login,
+    SignUp,
+    PasswordChange,
+}
+
+impl Wire for LoginKind {
+    const MIN_SIZE: usize = 1;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        (*self as u8).encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(match u8::decode(reader)? {
+            0 => Self::Login,
+            1 => Self::SignUp,
+            2 => Self::PasswordChange,
+            tag => {
+                return Err(DecodeError::UnknownTag {
+                    what: "LoginKind",
+                    tag: tag.into(),
+                });
+            }
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoginField {
+    pub view_id: ViewId,
+    /// Names the document for `FillLogin`; opaque.
+    pub document: String,
+    pub origin: String,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub is_password: bool,
+    pub is_new_password: bool,
+    /// False when the page focused it by itself.
+    pub by_user: bool,
+}
+
+impl Wire for LoginField {
+    const MIN_SIZE: usize = <ViewId as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE
+        + <f32 as Wire>::MIN_SIZE
+        + <f32 as Wire>::MIN_SIZE
+        + <f32 as Wire>::MIN_SIZE
+        + <f32 as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE
+        + <bool as Wire>::MIN_SIZE;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.view_id.encode(out);
+        self.document.encode(out);
+        self.origin.encode(out);
+        self.x.encode(out);
+        self.y.encode(out);
+        self.width.encode(out);
+        self.height.encode(out);
+        self.is_password.encode(out);
+        self.is_new_password.encode(out);
+        self.by_user.encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let view_id = Wire::decode(reader)?;
+        let document = Wire::decode(reader)?;
+        let origin = Wire::decode(reader)?;
+        let x = Wire::decode(reader)?;
+        let y = Wire::decode(reader)?;
+        let width = Wire::decode(reader)?;
+        let height = Wire::decode(reader)?;
+        let is_password = Wire::decode(reader)?;
+        let is_new_password = Wire::decode(reader)?;
+        let by_user = Wire::decode(reader)?;
+        Ok(Self {
+            view_id,
+            document,
+            origin,
+            x,
+            y,
+            width,
+            height,
+            is_password,
+            is_new_password,
+            by_user,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubmittedLogin {
+    pub view_id: ViewId,
+    pub origin: String,
+    pub kind: LoginKind,
+    pub username: String,
+    pub password: String,
+}
+
+impl Wire for SubmittedLogin {
+    const MIN_SIZE: usize = <ViewId as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE
+        + <LoginKind as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.view_id.encode(out);
+        self.origin.encode(out);
+        self.kind.encode(out);
+        self.username.encode(out);
+        self.password.encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let view_id = Wire::decode(reader)?;
+        let origin = Wire::decode(reader)?;
+        let kind = Wire::decode(reader)?;
+        let username = Wire::decode(reader)?;
+        let password = Wire::decode(reader)?;
+        Ok(Self {
+            view_id,
+            origin,
+            kind,
+            username,
+            password,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub kind: String,
+    pub title: String,
+    pub memory_bytes: u64,
+    pub cpu_percent: f32,
+    pub views: Vec<u64>,
+}
+
+impl Wire for ProcessInfo {
+    const MIN_SIZE: usize = <u32 as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE
+        + <String as Wire>::MIN_SIZE
+        + <u64 as Wire>::MIN_SIZE
+        + <f32 as Wire>::MIN_SIZE
+        + <Vec<u64> as Wire>::MIN_SIZE;
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.pid.encode(out);
+        self.kind.encode(out);
+        self.title.encode(out);
+        self.memory_bytes.encode(out);
+        self.cpu_percent.encode(out);
+        self.views.encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let pid = Wire::decode(reader)?;
+        let kind = Wire::decode(reader)?;
+        let title = Wire::decode(reader)?;
+        let memory_bytes = Wire::decode(reader)?;
+        let cpu_percent = Wire::decode(reader)?;
+        let views = Wire::decode(reader)?;
+        Ok(Self {
+            pid,
+            kind,
+            title,
+            memory_bytes,
+            cpu_percent,
+            views,
         })
     }
 }
@@ -1935,6 +3151,178 @@ pub enum EngineCommand {
         window_key: u64,
         has_window_key: bool,
     },
+    /// Reloads without the cache.
+    HardReload {
+        request_id: RequestId,
+        view_id: ViewId,
+    },
+    SetZoom {
+        request_id: RequestId,
+        view_id: ViewId,
+        /// 1.0 is 100%.
+        zoom: f64,
+    },
+    SetMuted {
+        request_id: RequestId,
+        view_id: ViewId,
+        muted: bool,
+    },
+    /// 0.0 to 1.0, besides mute.
+    SetVolume {
+        request_id: RequestId,
+        view_id: ViewId,
+        volume: f64,
+    },
+    MediaCommand {
+        request_id: RequestId,
+        view_id: ViewId,
+        action: MediaCommand,
+    },
+    /// Leaves page fullscreen after the user pressed Escape or F11.
+    ExitFullscreen {
+        request_id: RequestId,
+        view_id: ViewId,
+    },
+    /// Answers `ScreenshotReady`.
+    Screenshot {
+        request_id: RequestId,
+        view_id: ViewId,
+        area: ScreenshotArea,
+        /// Page points relative to the document: x, y, width, height. Wins over `area`.
+        rect: Option<(f32, f32, f32, f32)>,
+    },
+    /// Replies when the file is written.
+    PrintToPdf {
+        request_id: RequestId,
+        view_id: ViewId,
+        options: PrintOptions,
+    },
+    /// Answers `PageSource`.
+    GetPageSource {
+        request_id: RequestId,
+        view_id: ViewId,
+    },
+    /// Runs a script beside the page, out of its reach. Answers `ScriptResult`.
+    RunScript {
+        request_id: RequestId,
+        view_id: ViewId,
+        source: String,
+    },
+    /// Answers `ViewHistory`.
+    GetViewHistory {
+        request_id: RequestId,
+        view_id: ViewId,
+    },
+    /// Answers `ViewSnapshot`.
+    SnapshotView {
+        request_id: RequestId,
+        view_id: ViewId,
+    },
+    /// Closes a `<select>` with an item, or with nothing.
+    AnswerSelect {
+        request_id: RequestId,
+        view_id: ViewId,
+        id: Option<u32>,
+    },
+    /// `0xRRGGBB`. `done` false previews the colour while the picker stays open.
+    AnswerColor {
+        request_id: RequestId,
+        view_id: ViewId,
+        color: Option<u32>,
+        done: bool,
+    },
+    AnswerDate {
+        request_id: RequestId,
+        view_id: ViewId,
+        value: Option<String>,
+    },
+    ClickNotification {
+        request_id: RequestId,
+        notification_id: u64,
+    },
+    CloseNotification {
+        request_id: RequestId,
+        notification_id: u64,
+    },
+    SetPreferences {
+        request_id: RequestId,
+        preferences: Preferences,
+    },
+    SetProxy {
+        request_id: RequestId,
+        proxy: ProxyOptions,
+    },
+    /// Answers `SiteInfoResult`.
+    GetSiteInfo {
+        request_id: RequestId,
+        view_id: ViewId,
+    },
+    SetSitePermission {
+        request_id: RequestId,
+        origin: String,
+        permission: PermissionKind,
+        setting: PermissionSetting,
+    },
+    /// Answers `SiteDataResult`.
+    ListSiteData {
+        request_id: RequestId,
+    },
+    /// Forgets cookies and stored data of one registrable domain.
+    ClearSite {
+        request_id: RequestId,
+        site: String,
+    },
+    ClearData {
+        request_id: RequestId,
+        options: ClearDataOptions,
+    },
+    /// Adds a filter list, replaces its contents, or switches it.
+    SetBlockList {
+        request_id: RequestId,
+        list: BlockList,
+    },
+    RemoveBlockList {
+        request_id: RequestId,
+        id: String,
+    },
+    /// The user's own filter rules, one on each line.
+    SetBlockRules {
+        request_id: RequestId,
+        rules: String,
+    },
+    SetBlockingForSite {
+        request_id: RequestId,
+        site: String,
+        enabled: bool,
+    },
+    /// Loads something for Solene itself, such as a filter list. No cookies are
+    /// sent. Answers `Fetched`.
+    Fetch {
+        request_id: RequestId,
+        url: String,
+        max_bytes: u32,
+    },
+    FillLogin {
+        request_id: RequestId,
+        view_id: ViewId,
+        document: String,
+        origin: String,
+        username: String,
+        password: String,
+    },
+    /// Answers `Processes`.
+    GetProcesses {
+        request_id: RequestId,
+    },
+    EndProcess {
+        request_id: RequestId,
+        pid: u32,
+    },
+    /// Starts or stops the server for remote developer tools. Answers `DevTools`.
+    SetDevTools {
+        request_id: RequestId,
+        enabled: bool,
+    },
 }
 
 impl EngineCommand {
@@ -1973,7 +3361,24 @@ impl EngineCommand {
             | Self::ExtensionOpenOptions { view_id, .. }
             | Self::ExtensionToggleSidebar { view_id, .. }
             | Self::ExtensionDispatchShortcut { view_id, .. }
-            | Self::ExtensionClosePopup { view_id, .. } => Some(*view_id),
+            | Self::ExtensionClosePopup { view_id, .. }
+            | Self::HardReload { view_id, .. }
+            | Self::SetZoom { view_id, .. }
+            | Self::SetMuted { view_id, .. }
+            | Self::SetVolume { view_id, .. }
+            | Self::MediaCommand { view_id, .. }
+            | Self::ExitFullscreen { view_id, .. }
+            | Self::Screenshot { view_id, .. }
+            | Self::PrintToPdf { view_id, .. }
+            | Self::GetPageSource { view_id, .. }
+            | Self::RunScript { view_id, .. }
+            | Self::GetViewHistory { view_id, .. }
+            | Self::SnapshotView { view_id, .. }
+            | Self::AnswerSelect { view_id, .. }
+            | Self::AnswerColor { view_id, .. }
+            | Self::AnswerDate { view_id, .. }
+            | Self::GetSiteInfo { view_id, .. }
+            | Self::FillLogin { view_id, .. } => Some(*view_id),
             Self::ExtensionsList { view_id, .. } => *view_id,
             _ => None,
         }
@@ -2042,7 +3447,40 @@ impl EngineCommand {
             | Self::ExtensionReserveShortcuts { request_id, .. }
             | Self::ExtensionClosePopup { request_id, .. }
             | Self::ExtensionWindowReport { request_id, .. }
-            | Self::ExtensionWindowRequestDone { request_id, .. } => Some(*request_id),
+            | Self::ExtensionWindowRequestDone { request_id, .. }
+            | Self::HardReload { request_id, .. }
+            | Self::SetZoom { request_id, .. }
+            | Self::SetMuted { request_id, .. }
+            | Self::SetVolume { request_id, .. }
+            | Self::MediaCommand { request_id, .. }
+            | Self::ExitFullscreen { request_id, .. }
+            | Self::Screenshot { request_id, .. }
+            | Self::PrintToPdf { request_id, .. }
+            | Self::GetPageSource { request_id, .. }
+            | Self::RunScript { request_id, .. }
+            | Self::GetViewHistory { request_id, .. }
+            | Self::SnapshotView { request_id, .. }
+            | Self::AnswerSelect { request_id, .. }
+            | Self::AnswerColor { request_id, .. }
+            | Self::AnswerDate { request_id, .. }
+            | Self::ClickNotification { request_id, .. }
+            | Self::CloseNotification { request_id, .. }
+            | Self::SetPreferences { request_id, .. }
+            | Self::SetProxy { request_id, .. }
+            | Self::GetSiteInfo { request_id, .. }
+            | Self::SetSitePermission { request_id, .. }
+            | Self::ListSiteData { request_id, .. }
+            | Self::ClearSite { request_id, .. }
+            | Self::ClearData { request_id, .. }
+            | Self::SetBlockList { request_id, .. }
+            | Self::RemoveBlockList { request_id, .. }
+            | Self::SetBlockRules { request_id, .. }
+            | Self::SetBlockingForSite { request_id, .. }
+            | Self::Fetch { request_id, .. }
+            | Self::FillLogin { request_id, .. }
+            | Self::GetProcesses { request_id, .. }
+            | Self::EndProcess { request_id, .. }
+            | Self::SetDevTools { request_id, .. } => Some(*request_id),
         }
     }
 
@@ -2610,6 +4048,284 @@ impl EngineCommand {
                 error.encode(out);
                 window_key.encode(out);
                 has_window_key.encode(out);
+            }
+            Self::HardReload {
+                request_id,
+                view_id,
+            } => {
+                61u16.encode(out);
+                request_id.encode(out);
+                view_id.encode(out);
+            }
+            Self::SetZoom {
+                request_id,
+                view_id,
+                zoom,
+            } => {
+                62u16.encode(out);
+                request_id.encode(out);
+                view_id.encode(out);
+                zoom.encode(out);
+            }
+            Self::SetMuted {
+                request_id,
+                view_id,
+                muted,
+            } => {
+                63u16.encode(out);
+                request_id.encode(out);
+                view_id.encode(out);
+                muted.encode(out);
+            }
+            Self::SetVolume {
+                request_id,
+                view_id,
+                volume,
+            } => {
+                64u16.encode(out);
+                request_id.encode(out);
+                view_id.encode(out);
+                volume.encode(out);
+            }
+            Self::MediaCommand {
+                request_id,
+                view_id,
+                action,
+            } => {
+                65u16.encode(out);
+                request_id.encode(out);
+                view_id.encode(out);
+                action.encode(out);
+            }
+            Self::ExitFullscreen {
+                request_id,
+                view_id,
+            } => {
+                66u16.encode(out);
+                request_id.encode(out);
+                view_id.encode(out);
+            }
+            Self::Screenshot {
+                request_id,
+                view_id,
+                area,
+                rect,
+            } => {
+                67u16.encode(out);
+                request_id.encode(out);
+                view_id.encode(out);
+                area.encode(out);
+                rect.encode(out);
+            }
+            Self::PrintToPdf {
+                request_id,
+                view_id,
+                options,
+            } => {
+                68u16.encode(out);
+                request_id.encode(out);
+                view_id.encode(out);
+                options.encode(out);
+            }
+            Self::GetPageSource {
+                request_id,
+                view_id,
+            } => {
+                69u16.encode(out);
+                request_id.encode(out);
+                view_id.encode(out);
+            }
+            Self::RunScript {
+                request_id,
+                view_id,
+                source,
+            } => {
+                70u16.encode(out);
+                request_id.encode(out);
+                view_id.encode(out);
+                source.encode(out);
+            }
+            Self::GetViewHistory {
+                request_id,
+                view_id,
+            } => {
+                71u16.encode(out);
+                request_id.encode(out);
+                view_id.encode(out);
+            }
+            Self::SnapshotView {
+                request_id,
+                view_id,
+            } => {
+                72u16.encode(out);
+                request_id.encode(out);
+                view_id.encode(out);
+            }
+            Self::AnswerSelect {
+                request_id,
+                view_id,
+                id,
+            } => {
+                73u16.encode(out);
+                request_id.encode(out);
+                view_id.encode(out);
+                id.encode(out);
+            }
+            Self::AnswerColor {
+                request_id,
+                view_id,
+                color,
+                done,
+            } => {
+                74u16.encode(out);
+                request_id.encode(out);
+                view_id.encode(out);
+                color.encode(out);
+                done.encode(out);
+            }
+            Self::AnswerDate {
+                request_id,
+                view_id,
+                value,
+            } => {
+                75u16.encode(out);
+                request_id.encode(out);
+                view_id.encode(out);
+                value.encode(out);
+            }
+            Self::ClickNotification {
+                request_id,
+                notification_id,
+            } => {
+                76u16.encode(out);
+                request_id.encode(out);
+                notification_id.encode(out);
+            }
+            Self::CloseNotification {
+                request_id,
+                notification_id,
+            } => {
+                77u16.encode(out);
+                request_id.encode(out);
+                notification_id.encode(out);
+            }
+            Self::SetPreferences {
+                request_id,
+                preferences,
+            } => {
+                78u16.encode(out);
+                request_id.encode(out);
+                preferences.encode(out);
+            }
+            Self::SetProxy { request_id, proxy } => {
+                79u16.encode(out);
+                request_id.encode(out);
+                proxy.encode(out);
+            }
+            Self::GetSiteInfo {
+                request_id,
+                view_id,
+            } => {
+                80u16.encode(out);
+                request_id.encode(out);
+                view_id.encode(out);
+            }
+            Self::SetSitePermission {
+                request_id,
+                origin,
+                permission,
+                setting,
+            } => {
+                81u16.encode(out);
+                request_id.encode(out);
+                origin.encode(out);
+                permission.encode(out);
+                setting.encode(out);
+            }
+            Self::ListSiteData { request_id } => {
+                82u16.encode(out);
+                request_id.encode(out);
+            }
+            Self::ClearSite { request_id, site } => {
+                83u16.encode(out);
+                request_id.encode(out);
+                site.encode(out);
+            }
+            Self::ClearData {
+                request_id,
+                options,
+            } => {
+                84u16.encode(out);
+                request_id.encode(out);
+                options.encode(out);
+            }
+            Self::SetBlockList { request_id, list } => {
+                85u16.encode(out);
+                request_id.encode(out);
+                list.encode(out);
+            }
+            Self::RemoveBlockList { request_id, id } => {
+                86u16.encode(out);
+                request_id.encode(out);
+                id.encode(out);
+            }
+            Self::SetBlockRules { request_id, rules } => {
+                87u16.encode(out);
+                request_id.encode(out);
+                rules.encode(out);
+            }
+            Self::SetBlockingForSite {
+                request_id,
+                site,
+                enabled,
+            } => {
+                88u16.encode(out);
+                request_id.encode(out);
+                site.encode(out);
+                enabled.encode(out);
+            }
+            Self::Fetch {
+                request_id,
+                url,
+                max_bytes,
+            } => {
+                89u16.encode(out);
+                request_id.encode(out);
+                url.encode(out);
+                max_bytes.encode(out);
+            }
+            Self::FillLogin {
+                request_id,
+                view_id,
+                document,
+                origin,
+                username,
+                password,
+            } => {
+                90u16.encode(out);
+                request_id.encode(out);
+                view_id.encode(out);
+                document.encode(out);
+                origin.encode(out);
+                username.encode(out);
+                password.encode(out);
+            }
+            Self::GetProcesses { request_id } => {
+                91u16.encode(out);
+                request_id.encode(out);
+            }
+            Self::EndProcess { request_id, pid } => {
+                92u16.encode(out);
+                request_id.encode(out);
+                pid.encode(out);
+            }
+            Self::SetDevTools {
+                request_id,
+                enabled,
+            } => {
+                93u16.encode(out);
+                request_id.encode(out);
+                enabled.encode(out);
             }
         }
     }
@@ -3186,6 +4902,284 @@ impl EngineCommand {
                     has_window_key,
                 }
             }
+            61 => {
+                let request_id = Wire::decode(reader)?;
+                let view_id = Wire::decode(reader)?;
+                Self::HardReload {
+                    request_id,
+                    view_id,
+                }
+            }
+            62 => {
+                let request_id = Wire::decode(reader)?;
+                let view_id = Wire::decode(reader)?;
+                let zoom = Wire::decode(reader)?;
+                Self::SetZoom {
+                    request_id,
+                    view_id,
+                    zoom,
+                }
+            }
+            63 => {
+                let request_id = Wire::decode(reader)?;
+                let view_id = Wire::decode(reader)?;
+                let muted = Wire::decode(reader)?;
+                Self::SetMuted {
+                    request_id,
+                    view_id,
+                    muted,
+                }
+            }
+            64 => {
+                let request_id = Wire::decode(reader)?;
+                let view_id = Wire::decode(reader)?;
+                let volume = Wire::decode(reader)?;
+                Self::SetVolume {
+                    request_id,
+                    view_id,
+                    volume,
+                }
+            }
+            65 => {
+                let request_id = Wire::decode(reader)?;
+                let view_id = Wire::decode(reader)?;
+                let action = Wire::decode(reader)?;
+                Self::MediaCommand {
+                    request_id,
+                    view_id,
+                    action,
+                }
+            }
+            66 => {
+                let request_id = Wire::decode(reader)?;
+                let view_id = Wire::decode(reader)?;
+                Self::ExitFullscreen {
+                    request_id,
+                    view_id,
+                }
+            }
+            67 => {
+                let request_id = Wire::decode(reader)?;
+                let view_id = Wire::decode(reader)?;
+                let area = Wire::decode(reader)?;
+                let rect = Wire::decode(reader)?;
+                Self::Screenshot {
+                    request_id,
+                    view_id,
+                    area,
+                    rect,
+                }
+            }
+            68 => {
+                let request_id = Wire::decode(reader)?;
+                let view_id = Wire::decode(reader)?;
+                let options = Wire::decode(reader)?;
+                Self::PrintToPdf {
+                    request_id,
+                    view_id,
+                    options,
+                }
+            }
+            69 => {
+                let request_id = Wire::decode(reader)?;
+                let view_id = Wire::decode(reader)?;
+                Self::GetPageSource {
+                    request_id,
+                    view_id,
+                }
+            }
+            70 => {
+                let request_id = Wire::decode(reader)?;
+                let view_id = Wire::decode(reader)?;
+                let source = Wire::decode(reader)?;
+                Self::RunScript {
+                    request_id,
+                    view_id,
+                    source,
+                }
+            }
+            71 => {
+                let request_id = Wire::decode(reader)?;
+                let view_id = Wire::decode(reader)?;
+                Self::GetViewHistory {
+                    request_id,
+                    view_id,
+                }
+            }
+            72 => {
+                let request_id = Wire::decode(reader)?;
+                let view_id = Wire::decode(reader)?;
+                Self::SnapshotView {
+                    request_id,
+                    view_id,
+                }
+            }
+            73 => {
+                let request_id = Wire::decode(reader)?;
+                let view_id = Wire::decode(reader)?;
+                let id = Wire::decode(reader)?;
+                Self::AnswerSelect {
+                    request_id,
+                    view_id,
+                    id,
+                }
+            }
+            74 => {
+                let request_id = Wire::decode(reader)?;
+                let view_id = Wire::decode(reader)?;
+                let color = Wire::decode(reader)?;
+                let done = Wire::decode(reader)?;
+                Self::AnswerColor {
+                    request_id,
+                    view_id,
+                    color,
+                    done,
+                }
+            }
+            75 => {
+                let request_id = Wire::decode(reader)?;
+                let view_id = Wire::decode(reader)?;
+                let value = Wire::decode(reader)?;
+                Self::AnswerDate {
+                    request_id,
+                    view_id,
+                    value,
+                }
+            }
+            76 => {
+                let request_id = Wire::decode(reader)?;
+                let notification_id = Wire::decode(reader)?;
+                Self::ClickNotification {
+                    request_id,
+                    notification_id,
+                }
+            }
+            77 => {
+                let request_id = Wire::decode(reader)?;
+                let notification_id = Wire::decode(reader)?;
+                Self::CloseNotification {
+                    request_id,
+                    notification_id,
+                }
+            }
+            78 => {
+                let request_id = Wire::decode(reader)?;
+                let preferences = Wire::decode(reader)?;
+                Self::SetPreferences {
+                    request_id,
+                    preferences,
+                }
+            }
+            79 => {
+                let request_id = Wire::decode(reader)?;
+                let proxy = Wire::decode(reader)?;
+                Self::SetProxy { request_id, proxy }
+            }
+            80 => {
+                let request_id = Wire::decode(reader)?;
+                let view_id = Wire::decode(reader)?;
+                Self::GetSiteInfo {
+                    request_id,
+                    view_id,
+                }
+            }
+            81 => {
+                let request_id = Wire::decode(reader)?;
+                let origin = Wire::decode(reader)?;
+                let permission = Wire::decode(reader)?;
+                let setting = Wire::decode(reader)?;
+                Self::SetSitePermission {
+                    request_id,
+                    origin,
+                    permission,
+                    setting,
+                }
+            }
+            82 => {
+                let request_id = Wire::decode(reader)?;
+                Self::ListSiteData { request_id }
+            }
+            83 => {
+                let request_id = Wire::decode(reader)?;
+                let site = Wire::decode(reader)?;
+                Self::ClearSite { request_id, site }
+            }
+            84 => {
+                let request_id = Wire::decode(reader)?;
+                let options = Wire::decode(reader)?;
+                Self::ClearData {
+                    request_id,
+                    options,
+                }
+            }
+            85 => {
+                let request_id = Wire::decode(reader)?;
+                let list = Wire::decode(reader)?;
+                Self::SetBlockList { request_id, list }
+            }
+            86 => {
+                let request_id = Wire::decode(reader)?;
+                let id = Wire::decode(reader)?;
+                Self::RemoveBlockList { request_id, id }
+            }
+            87 => {
+                let request_id = Wire::decode(reader)?;
+                let rules = Wire::decode(reader)?;
+                Self::SetBlockRules { request_id, rules }
+            }
+            88 => {
+                let request_id = Wire::decode(reader)?;
+                let site = Wire::decode(reader)?;
+                let enabled = Wire::decode(reader)?;
+                Self::SetBlockingForSite {
+                    request_id,
+                    site,
+                    enabled,
+                }
+            }
+            89 => {
+                let request_id = Wire::decode(reader)?;
+                let url = Wire::decode(reader)?;
+                let max_bytes = Wire::decode(reader)?;
+                Self::Fetch {
+                    request_id,
+                    url,
+                    max_bytes,
+                }
+            }
+            90 => {
+                let request_id = Wire::decode(reader)?;
+                let view_id = Wire::decode(reader)?;
+                let document = Wire::decode(reader)?;
+                let origin = Wire::decode(reader)?;
+                let username = Wire::decode(reader)?;
+                let password = Wire::decode(reader)?;
+                Self::FillLogin {
+                    request_id,
+                    view_id,
+                    document,
+                    origin,
+                    username,
+                    password,
+                }
+            }
+            91 => {
+                let request_id = Wire::decode(reader)?;
+                Self::GetProcesses { request_id }
+            }
+            92 => {
+                let request_id = Wire::decode(reader)?;
+                let pid = Wire::decode(reader)?;
+                Self::EndProcess { request_id, pid }
+            }
+            93 => {
+                let request_id = Wire::decode(reader)?;
+                let enabled = Wire::decode(reader)?;
+                Self::SetDevTools {
+                    request_id,
+                    enabled,
+                }
+            }
             tag => {
                 return Err(DecodeError::UnknownTag {
                     what: "EngineCommand",
@@ -3342,6 +5336,126 @@ pub enum EngineEvent {
         request_id: u64,
         json: String,
     },
+    FaviconChanged {
+        view_id: ViewId,
+        /// PNG; empty when the page has none.
+        png: Vec<u8>,
+    },
+    IndicatorsChanged {
+        view_id: ViewId,
+        indicators: Indicators,
+    },
+    MediaChanged(MediaInfo),
+    /// The pointer is over a link, or left it.
+    LinkHovered {
+        view_id: ViewId,
+        url: Option<String>,
+    },
+    TooltipChanged {
+        view_id: ViewId,
+        text: Option<String>,
+    },
+    /// `0xRRGGBB`.
+    ThemeColorChanged {
+        view_id: ViewId,
+        color: Option<u32>,
+    },
+    FullscreenChanged {
+        view_id: ViewId,
+        fullscreen: bool,
+    },
+    SelectRequested(SelectRequest),
+    ColorRequested {
+        view_id: ViewId,
+        color: u32,
+    },
+    DateRequested(DateRequest),
+    /// The page closed its own select, colour or date picker.
+    PickerClosed {
+        view_id: ViewId,
+    },
+    NotificationShown(PageNotification),
+    NotificationClosed {
+        notification_id: u64,
+    },
+    /// A page wants to open an address that belongs to another app.
+    ExternalLinkRequested {
+        view_id: ViewId,
+        url: String,
+    },
+    LoginFieldFocused(LoginField),
+    LoginFieldBlurred {
+        view_id: ViewId,
+    },
+    /// Sent after a form with a password; it does not mean the login worked.
+    LoginSubmitted(SubmittedLogin),
+    /// Blocked on this page since it started loading.
+    PageBlockedChanged {
+        view_id: ViewId,
+        total: u64,
+        hosts: Vec<BlockedHost>,
+    },
+    /// Blocked in the whole browser since the last event.
+    RequestsBlocked {
+        count: u64,
+        private: bool,
+    },
+    ScreenshotReady {
+        request_id: RequestId,
+        view_id: ViewId,
+        width: u32,
+        height: u32,
+        png: Vec<u8>,
+    },
+    PageSource {
+        request_id: RequestId,
+        view_id: ViewId,
+        url: String,
+        source: String,
+    },
+    ScriptResult {
+        request_id: RequestId,
+        view_id: ViewId,
+        /// The value as JSON.
+        json: Option<String>,
+        error: String,
+    },
+    ViewHistory {
+        request_id: RequestId,
+        view_id: ViewId,
+        entries: Vec<HistoryStep>,
+        position: u32,
+    },
+    ViewSnapshot {
+        request_id: RequestId,
+        view_id: ViewId,
+        /// Empty when the page can't be brought back.
+        state: Vec<u8>,
+    },
+    SiteInfoResult {
+        request_id: RequestId,
+        view_id: ViewId,
+        info: SiteInfo,
+    },
+    SiteDataResult {
+        request_id: RequestId,
+        sites: Vec<SiteData>,
+    },
+    Fetched {
+        request_id: RequestId,
+        status: u32,
+        bytes: Vec<u8>,
+        error: String,
+    },
+    Processes {
+        request_id: RequestId,
+        processes: Vec<ProcessInfo>,
+    },
+    DevTools {
+        request_id: RequestId,
+        enabled: bool,
+        port: u32,
+    },
     /// The engine host received a process termination signal (SIGINT/SIGTERM).
     /// The host should shut the application down through its normal quit path.
     ShutdownRequested,
@@ -3355,6 +5469,12 @@ impl EngineEvent {
             Self::PermissionRequested(value) => Some(value.view_id),
             Self::AuthenticationRequested(value) => Some(value.view_id),
             Self::FilePickerRequested(value) => Some(value.view_id),
+            Self::MediaChanged(value) => Some(value.view_id),
+            Self::SelectRequested(value) => Some(value.view_id),
+            Self::DateRequested(value) => Some(value.view_id),
+            Self::NotificationShown(value) => value.view_id,
+            Self::LoginFieldFocused(value) => Some(value.view_id),
+            Self::LoginSubmitted(value) => Some(value.view_id),
             Self::LoadStarted { view_id, .. }
             | Self::UrlChanged { view_id, .. }
             | Self::TitleChanged { view_id, .. }
@@ -3373,7 +5493,24 @@ impl EngineEvent {
             | Self::FindInPageResult { view_id, .. }
             | Self::ZoomChanged { view_id, .. }
             | Self::PermissionCancelled { view_id, .. }
-            | Self::AuthenticationCancelled { view_id, .. } => Some(*view_id),
+            | Self::AuthenticationCancelled { view_id, .. }
+            | Self::FaviconChanged { view_id, .. }
+            | Self::IndicatorsChanged { view_id, .. }
+            | Self::LinkHovered { view_id, .. }
+            | Self::TooltipChanged { view_id, .. }
+            | Self::ThemeColorChanged { view_id, .. }
+            | Self::FullscreenChanged { view_id, .. }
+            | Self::ColorRequested { view_id, .. }
+            | Self::PickerClosed { view_id, .. }
+            | Self::ExternalLinkRequested { view_id, .. }
+            | Self::LoginFieldBlurred { view_id, .. }
+            | Self::PageBlockedChanged { view_id, .. }
+            | Self::ScreenshotReady { view_id, .. }
+            | Self::PageSource { view_id, .. }
+            | Self::ScriptResult { view_id, .. }
+            | Self::ViewHistory { view_id, .. }
+            | Self::ViewSnapshot { view_id, .. }
+            | Self::SiteInfoResult { view_id, .. } => Some(*view_id),
             Self::PopupRequested { opener, .. } => *opener,
             _ => None,
         }
@@ -3385,7 +5522,17 @@ impl EngineEvent {
             Self::Reply { request_id, .. }
             | Self::HistoryListResult { request_id, .. }
             | Self::AutocompleteResults { request_id, .. }
-            | Self::ExtensionsState { request_id, .. } => Some(*request_id),
+            | Self::ExtensionsState { request_id, .. }
+            | Self::ScreenshotReady { request_id, .. }
+            | Self::PageSource { request_id, .. }
+            | Self::ScriptResult { request_id, .. }
+            | Self::ViewHistory { request_id, .. }
+            | Self::ViewSnapshot { request_id, .. }
+            | Self::SiteInfoResult { request_id, .. }
+            | Self::SiteDataResult { request_id, .. }
+            | Self::Fetched { request_id, .. }
+            | Self::Processes { request_id, .. }
+            | Self::DevTools { request_id, .. } => Some(*request_id),
             _ => None,
         }
     }
@@ -3569,6 +5716,167 @@ impl EngineEvent {
             Self::ExtensionWindowRequest { request_id, json } => Self::ExtensionWindowRequest {
                 request_id: request_id.clone(),
                 json: json.clone(),
+            },
+            Self::FaviconChanged { view_id, png } => Self::FaviconChanged {
+                view_id: view_id.clone(),
+                png: png.clone(),
+            },
+            Self::IndicatorsChanged {
+                view_id,
+                indicators,
+            } => Self::IndicatorsChanged {
+                view_id: view_id.clone(),
+                indicators: indicators.clone(),
+            },
+            Self::MediaChanged(value) => Self::MediaChanged(value.clone()),
+            Self::LinkHovered { view_id, url } => Self::LinkHovered {
+                view_id: view_id.clone(),
+                url: url.clone(),
+            },
+            Self::TooltipChanged { view_id, text } => Self::TooltipChanged {
+                view_id: view_id.clone(),
+                text: text.clone(),
+            },
+            Self::ThemeColorChanged { view_id, color } => Self::ThemeColorChanged {
+                view_id: view_id.clone(),
+                color: color.clone(),
+            },
+            Self::FullscreenChanged {
+                view_id,
+                fullscreen,
+            } => Self::FullscreenChanged {
+                view_id: view_id.clone(),
+                fullscreen: fullscreen.clone(),
+            },
+            Self::SelectRequested(value) => Self::SelectRequested(value.clone()),
+            Self::ColorRequested { view_id, color } => Self::ColorRequested {
+                view_id: view_id.clone(),
+                color: color.clone(),
+            },
+            Self::DateRequested(value) => Self::DateRequested(value.clone()),
+            Self::PickerClosed { view_id } => Self::PickerClosed {
+                view_id: view_id.clone(),
+            },
+            Self::NotificationShown(value) => Self::NotificationShown(value.clone()),
+            Self::NotificationClosed { notification_id } => Self::NotificationClosed {
+                notification_id: notification_id.clone(),
+            },
+            Self::ExternalLinkRequested { view_id, url } => Self::ExternalLinkRequested {
+                view_id: view_id.clone(),
+                url: url.clone(),
+            },
+            Self::LoginFieldFocused(value) => Self::LoginFieldFocused(value.clone()),
+            Self::LoginFieldBlurred { view_id } => Self::LoginFieldBlurred {
+                view_id: view_id.clone(),
+            },
+            Self::LoginSubmitted(value) => Self::LoginSubmitted(value.clone()),
+            Self::PageBlockedChanged {
+                view_id,
+                total,
+                hosts,
+            } => Self::PageBlockedChanged {
+                view_id: view_id.clone(),
+                total: total.clone(),
+                hosts: hosts.clone(),
+            },
+            Self::RequestsBlocked { count, private } => Self::RequestsBlocked {
+                count: count.clone(),
+                private: private.clone(),
+            },
+            Self::ScreenshotReady {
+                request_id,
+                view_id,
+                width,
+                height,
+                png,
+            } => Self::ScreenshotReady {
+                request_id: request_id.clone(),
+                view_id: view_id.clone(),
+                width: width.clone(),
+                height: height.clone(),
+                png: png.clone(),
+            },
+            Self::PageSource {
+                request_id,
+                view_id,
+                url,
+                source,
+            } => Self::PageSource {
+                request_id: request_id.clone(),
+                view_id: view_id.clone(),
+                url: url.clone(),
+                source: source.clone(),
+            },
+            Self::ScriptResult {
+                request_id,
+                view_id,
+                json,
+                error,
+            } => Self::ScriptResult {
+                request_id: request_id.clone(),
+                view_id: view_id.clone(),
+                json: json.clone(),
+                error: error.clone(),
+            },
+            Self::ViewHistory {
+                request_id,
+                view_id,
+                entries,
+                position,
+            } => Self::ViewHistory {
+                request_id: request_id.clone(),
+                view_id: view_id.clone(),
+                entries: entries.clone(),
+                position: position.clone(),
+            },
+            Self::ViewSnapshot {
+                request_id,
+                view_id,
+                state,
+            } => Self::ViewSnapshot {
+                request_id: request_id.clone(),
+                view_id: view_id.clone(),
+                state: state.clone(),
+            },
+            Self::SiteInfoResult {
+                request_id,
+                view_id,
+                info,
+            } => Self::SiteInfoResult {
+                request_id: request_id.clone(),
+                view_id: view_id.clone(),
+                info: info.clone(),
+            },
+            Self::SiteDataResult { request_id, sites } => Self::SiteDataResult {
+                request_id: request_id.clone(),
+                sites: sites.clone(),
+            },
+            Self::Fetched {
+                request_id,
+                status,
+                bytes,
+                error,
+            } => Self::Fetched {
+                request_id: request_id.clone(),
+                status: status.clone(),
+                bytes: bytes.clone(),
+                error: error.clone(),
+            },
+            Self::Processes {
+                request_id,
+                processes,
+            } => Self::Processes {
+                request_id: request_id.clone(),
+                processes: processes.clone(),
+            },
+            Self::DevTools {
+                request_id,
+                enabled,
+                port,
+            } => Self::DevTools {
+                request_id: request_id.clone(),
+                enabled: enabled.clone(),
+                port: port.clone(),
             },
             Self::ShutdownRequested => Self::ShutdownRequested,
         })
@@ -3806,7 +6114,209 @@ impl EngineEvent {
                 request_id.encode(out);
                 json.encode(out);
             }
-            Self::ShutdownRequested => 36u16.encode(out),
+            Self::FaviconChanged { view_id, png } => {
+                36u16.encode(out);
+                view_id.encode(out);
+                png.encode(out);
+            }
+            Self::IndicatorsChanged {
+                view_id,
+                indicators,
+            } => {
+                37u16.encode(out);
+                view_id.encode(out);
+                indicators.encode(out);
+            }
+            Self::MediaChanged(value) => {
+                38u16.encode(out);
+                value.encode(out);
+            }
+            Self::LinkHovered { view_id, url } => {
+                39u16.encode(out);
+                view_id.encode(out);
+                url.encode(out);
+            }
+            Self::TooltipChanged { view_id, text } => {
+                40u16.encode(out);
+                view_id.encode(out);
+                text.encode(out);
+            }
+            Self::ThemeColorChanged { view_id, color } => {
+                41u16.encode(out);
+                view_id.encode(out);
+                color.encode(out);
+            }
+            Self::FullscreenChanged {
+                view_id,
+                fullscreen,
+            } => {
+                42u16.encode(out);
+                view_id.encode(out);
+                fullscreen.encode(out);
+            }
+            Self::SelectRequested(value) => {
+                43u16.encode(out);
+                value.encode(out);
+            }
+            Self::ColorRequested { view_id, color } => {
+                44u16.encode(out);
+                view_id.encode(out);
+                color.encode(out);
+            }
+            Self::DateRequested(value) => {
+                45u16.encode(out);
+                value.encode(out);
+            }
+            Self::PickerClosed { view_id } => {
+                46u16.encode(out);
+                view_id.encode(out);
+            }
+            Self::NotificationShown(value) => {
+                47u16.encode(out);
+                value.encode(out);
+            }
+            Self::NotificationClosed { notification_id } => {
+                48u16.encode(out);
+                notification_id.encode(out);
+            }
+            Self::ExternalLinkRequested { view_id, url } => {
+                49u16.encode(out);
+                view_id.encode(out);
+                url.encode(out);
+            }
+            Self::LoginFieldFocused(value) => {
+                50u16.encode(out);
+                value.encode(out);
+            }
+            Self::LoginFieldBlurred { view_id } => {
+                51u16.encode(out);
+                view_id.encode(out);
+            }
+            Self::LoginSubmitted(value) => {
+                52u16.encode(out);
+                value.encode(out);
+            }
+            Self::PageBlockedChanged {
+                view_id,
+                total,
+                hosts,
+            } => {
+                53u16.encode(out);
+                view_id.encode(out);
+                total.encode(out);
+                hosts.encode(out);
+            }
+            Self::RequestsBlocked { count, private } => {
+                54u16.encode(out);
+                count.encode(out);
+                private.encode(out);
+            }
+            Self::ScreenshotReady {
+                request_id,
+                view_id,
+                width,
+                height,
+                png,
+            } => {
+                55u16.encode(out);
+                request_id.encode(out);
+                view_id.encode(out);
+                width.encode(out);
+                height.encode(out);
+                png.encode(out);
+            }
+            Self::PageSource {
+                request_id,
+                view_id,
+                url,
+                source,
+            } => {
+                56u16.encode(out);
+                request_id.encode(out);
+                view_id.encode(out);
+                url.encode(out);
+                source.encode(out);
+            }
+            Self::ScriptResult {
+                request_id,
+                view_id,
+                json,
+                error,
+            } => {
+                57u16.encode(out);
+                request_id.encode(out);
+                view_id.encode(out);
+                json.encode(out);
+                error.encode(out);
+            }
+            Self::ViewHistory {
+                request_id,
+                view_id,
+                entries,
+                position,
+            } => {
+                58u16.encode(out);
+                request_id.encode(out);
+                view_id.encode(out);
+                entries.encode(out);
+                position.encode(out);
+            }
+            Self::ViewSnapshot {
+                request_id,
+                view_id,
+                state,
+            } => {
+                59u16.encode(out);
+                request_id.encode(out);
+                view_id.encode(out);
+                state.encode(out);
+            }
+            Self::SiteInfoResult {
+                request_id,
+                view_id,
+                info,
+            } => {
+                60u16.encode(out);
+                request_id.encode(out);
+                view_id.encode(out);
+                info.encode(out);
+            }
+            Self::SiteDataResult { request_id, sites } => {
+                61u16.encode(out);
+                request_id.encode(out);
+                sites.encode(out);
+            }
+            Self::Fetched {
+                request_id,
+                status,
+                bytes,
+                error,
+            } => {
+                62u16.encode(out);
+                request_id.encode(out);
+                status.encode(out);
+                bytes.encode(out);
+                error.encode(out);
+            }
+            Self::Processes {
+                request_id,
+                processes,
+            } => {
+                63u16.encode(out);
+                request_id.encode(out);
+                processes.encode(out);
+            }
+            Self::DevTools {
+                request_id,
+                enabled,
+                port,
+            } => {
+                64u16.encode(out);
+                request_id.encode(out);
+                enabled.encode(out);
+                port.encode(out);
+            }
+            Self::ShutdownRequested => 65u16.encode(out),
         }
     }
 
@@ -4037,7 +6547,191 @@ impl EngineEvent {
                 let json = Wire::decode(reader)?;
                 Self::ExtensionWindowRequest { request_id, json }
             }
-            36 => Self::ShutdownRequested,
+            36 => {
+                let view_id = Wire::decode(reader)?;
+                let png = Wire::decode(reader)?;
+                Self::FaviconChanged { view_id, png }
+            }
+            37 => {
+                let view_id = Wire::decode(reader)?;
+                let indicators = Wire::decode(reader)?;
+                Self::IndicatorsChanged {
+                    view_id,
+                    indicators,
+                }
+            }
+            38 => Self::MediaChanged(Wire::decode(reader)?),
+            39 => {
+                let view_id = Wire::decode(reader)?;
+                let url = Wire::decode(reader)?;
+                Self::LinkHovered { view_id, url }
+            }
+            40 => {
+                let view_id = Wire::decode(reader)?;
+                let text = Wire::decode(reader)?;
+                Self::TooltipChanged { view_id, text }
+            }
+            41 => {
+                let view_id = Wire::decode(reader)?;
+                let color = Wire::decode(reader)?;
+                Self::ThemeColorChanged { view_id, color }
+            }
+            42 => {
+                let view_id = Wire::decode(reader)?;
+                let fullscreen = Wire::decode(reader)?;
+                Self::FullscreenChanged {
+                    view_id,
+                    fullscreen,
+                }
+            }
+            43 => Self::SelectRequested(Wire::decode(reader)?),
+            44 => {
+                let view_id = Wire::decode(reader)?;
+                let color = Wire::decode(reader)?;
+                Self::ColorRequested { view_id, color }
+            }
+            45 => Self::DateRequested(Wire::decode(reader)?),
+            46 => {
+                let view_id = Wire::decode(reader)?;
+                Self::PickerClosed { view_id }
+            }
+            47 => Self::NotificationShown(Wire::decode(reader)?),
+            48 => {
+                let notification_id = Wire::decode(reader)?;
+                Self::NotificationClosed { notification_id }
+            }
+            49 => {
+                let view_id = Wire::decode(reader)?;
+                let url = Wire::decode(reader)?;
+                Self::ExternalLinkRequested { view_id, url }
+            }
+            50 => Self::LoginFieldFocused(Wire::decode(reader)?),
+            51 => {
+                let view_id = Wire::decode(reader)?;
+                Self::LoginFieldBlurred { view_id }
+            }
+            52 => Self::LoginSubmitted(Wire::decode(reader)?),
+            53 => {
+                let view_id = Wire::decode(reader)?;
+                let total = Wire::decode(reader)?;
+                let hosts = Wire::decode(reader)?;
+                Self::PageBlockedChanged {
+                    view_id,
+                    total,
+                    hosts,
+                }
+            }
+            54 => {
+                let count = Wire::decode(reader)?;
+                let private = Wire::decode(reader)?;
+                Self::RequestsBlocked { count, private }
+            }
+            55 => {
+                let request_id = Wire::decode(reader)?;
+                let view_id = Wire::decode(reader)?;
+                let width = Wire::decode(reader)?;
+                let height = Wire::decode(reader)?;
+                let png = Wire::decode(reader)?;
+                Self::ScreenshotReady {
+                    request_id,
+                    view_id,
+                    width,
+                    height,
+                    png,
+                }
+            }
+            56 => {
+                let request_id = Wire::decode(reader)?;
+                let view_id = Wire::decode(reader)?;
+                let url = Wire::decode(reader)?;
+                let source = Wire::decode(reader)?;
+                Self::PageSource {
+                    request_id,
+                    view_id,
+                    url,
+                    source,
+                }
+            }
+            57 => {
+                let request_id = Wire::decode(reader)?;
+                let view_id = Wire::decode(reader)?;
+                let json = Wire::decode(reader)?;
+                let error = Wire::decode(reader)?;
+                Self::ScriptResult {
+                    request_id,
+                    view_id,
+                    json,
+                    error,
+                }
+            }
+            58 => {
+                let request_id = Wire::decode(reader)?;
+                let view_id = Wire::decode(reader)?;
+                let entries = Wire::decode(reader)?;
+                let position = Wire::decode(reader)?;
+                Self::ViewHistory {
+                    request_id,
+                    view_id,
+                    entries,
+                    position,
+                }
+            }
+            59 => {
+                let request_id = Wire::decode(reader)?;
+                let view_id = Wire::decode(reader)?;
+                let state = Wire::decode(reader)?;
+                Self::ViewSnapshot {
+                    request_id,
+                    view_id,
+                    state,
+                }
+            }
+            60 => {
+                let request_id = Wire::decode(reader)?;
+                let view_id = Wire::decode(reader)?;
+                let info = Wire::decode(reader)?;
+                Self::SiteInfoResult {
+                    request_id,
+                    view_id,
+                    info,
+                }
+            }
+            61 => {
+                let request_id = Wire::decode(reader)?;
+                let sites = Wire::decode(reader)?;
+                Self::SiteDataResult { request_id, sites }
+            }
+            62 => {
+                let request_id = Wire::decode(reader)?;
+                let status = Wire::decode(reader)?;
+                let bytes = Wire::decode(reader)?;
+                let error = Wire::decode(reader)?;
+                Self::Fetched {
+                    request_id,
+                    status,
+                    bytes,
+                    error,
+                }
+            }
+            63 => {
+                let request_id = Wire::decode(reader)?;
+                let processes = Wire::decode(reader)?;
+                Self::Processes {
+                    request_id,
+                    processes,
+                }
+            }
+            64 => {
+                let request_id = Wire::decode(reader)?;
+                let enabled = Wire::decode(reader)?;
+                let port = Wire::decode(reader)?;
+                Self::DevTools {
+                    request_id,
+                    enabled,
+                    port,
+                }
+            }
+            65 => Self::ShutdownRequested,
             tag => {
                 return Err(DecodeError::UnknownTag {
                     what: "EngineEvent",

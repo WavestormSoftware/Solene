@@ -2,60 +2,76 @@
 
 use super::*;
 
-pub(crate) type SceneEntry = (&'static str, fn(&mut State));
+pub(crate) type SceneEntry = (&'static str, fn(&mut crate::shell::Shell));
 
-pub(crate) static SCENES: &[SceneEntry] = &[
-    ("wavestorm", scene_wavestorm),
-    ("horizontal-tabs", scene_horizontal_tabs),
-    ("layout-wide", scene_layout_wide),
-    ("palette", scene_palette),
-    ("settings", scene_settings),
-    ("theme-error", scene_theme_error),
-    ("sidebar-collapsed", scene_sidebar_collapsed),
-    ("sidebar-right", scene_sidebar_right),
-    ("sidebar-narrow", scene_sidebar_narrow),
-    ("sidebar-wide", scene_sidebar_wide),
-    ("tabs-one", scene_tabs_one),
-    ("tabs-many", scene_tabs_many),
-    ("tabs-pinned", scene_tabs_pinned),
-    ("address-focused", scene_address_focused),
-    ("address-suggestions", scene_address_suggestions),
-    ("frameless", scene_frameless_hidden),
-    ("frameless-revealed", scene_frameless_revealed),
-    ("page-loaded", scene_tabs_one),
-    ("page-github", scene_page_loaded_github),
-    ("page-loading", scene_page_loading),
-    ("page-error", scene_page_error),
-    ("page-crashed", scene_page_crashed),
-    ("no-page-card", scene_no_page_card),
-    ("config-error", scene_config_error),
-    ("dense", scene_dense),
-    ("menu-main", scene_menu_main),
-    ("menu-profile", scene_menu_profile),
-    ("menu-extensions", scene_menu_extensions),
-    ("site-menu", scene_site_menu),
-    ("extensions", scene_extensions),
-    ("extensions-manager", scene_extensions_manager),
-    ("extensions-install-prompt", scene_extensions_install_prompt),
-    (
-        "extensions-permission-prompt",
-        scene_extensions_permission_prompt,
-    ),
-    ("extensions-toolbar-popup", scene_extensions_toolbar_popup),
-    ("extensions-sidebar", scene_extensions_sidebar),
-    ("history", scene_history_page),
-    ("bookmarks", scene_bookmarks_page),
-    ("bookmarks-import", scene_bookmarks_import),
-    ("downloads", scene_downloads_page),
-    ("find", scene_find_bar),
-    ("context-menu", scene_context_menu),
-    ("popup-blocked", scene_popup_blocked),
-    ("prompt-permission", scene_prompt_permission),
-    ("prompt-auth", scene_prompt_auth),
-    ("prompt-file-picker", scene_prompt_file_picker),
-    ("prompt-download-path", scene_prompt_download_path),
-    ("diagnostics-gpu", scene_diagnostics_gpu),
-    ("diagnostics-cpu", scene_diagnostics_cpu),
+/// All scenes, those of the parts included.
+pub(crate) fn scenes() -> &'static [SceneEntry] {
+    static ALL: std::sync::OnceLock<Vec<SceneEntry>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| {
+        let own = SCENES.iter().copied();
+        let parts: Vec<_> = crate::parts::scenes().copied().collect();
+        // A part replaces an older scene of the same name.
+        own.filter(|(name, _)| parts.iter().all(|(other, _)| other != name))
+            .chain(parts.iter().copied())
+            .collect()
+    })
+}
+
+static SCENES: &[SceneEntry] = &[
+    ("wavestorm", |s| scene_wavestorm(s)),
+    ("horizontal-tabs", |s| scene_horizontal_tabs(s)),
+    ("layout-wide", |s| scene_layout_wide(s)),
+    ("palette", |s| scene_palette(s)),
+    ("settings", |s| scene_settings(s)),
+    ("theme-error", |s| scene_theme_error(s)),
+    ("sidebar-collapsed", |s| scene_sidebar_collapsed(s)),
+    ("sidebar-right", |s| scene_sidebar_right(s)),
+    ("sidebar-narrow", |s| scene_sidebar_narrow(s)),
+    ("sidebar-wide", |s| scene_sidebar_wide(s)),
+    ("tabs-one", |s| scene_tabs_one(s)),
+    ("tabs-many", |s| scene_tabs_many(s)),
+    ("tabs-pinned", |s| scene_tabs_pinned(s)),
+    ("address-focused", |s| scene_address_focused(s)),
+    ("address-suggestions", |s| scene_address_suggestions(s)),
+    ("frameless", |s| scene_frameless_hidden(s)),
+    ("frameless-revealed", |s| scene_frameless_revealed(s)),
+    ("page-loaded", |s| scene_tabs_one(s)),
+    ("page-github", |s| scene_page_loaded_github(s)),
+    ("page-loading", |s| scene_page_loading(s)),
+    ("page-error", |s| scene_page_error(s)),
+    ("page-crashed", |s| scene_page_crashed(s)),
+    ("no-page-card", |s| scene_no_page_card(s)),
+    ("config-error", |s| scene_config_error(s)),
+    ("dense", |s| scene_dense(s)),
+    ("menu-main", |s| scene_menu_main(s)),
+    ("menu-profile", |s| scene_menu_profile(s)),
+    ("menu-extensions", |s| scene_menu_extensions(s)),
+    ("site-menu", |s| scene_site_menu(s)),
+    ("extensions", |s| scene_extensions(s)),
+    ("extensions-manager", |s| scene_extensions_manager(s)),
+    ("extensions-install-prompt", |s| {
+        scene_extensions_install_prompt(s)
+    }),
+    ("extensions-permission-prompt", |s| {
+        scene_extensions_permission_prompt(s)
+    }),
+    ("extensions-toolbar-popup", |s| {
+        scene_extensions_toolbar_popup(s)
+    }),
+    ("extensions-sidebar", |s| scene_extensions_sidebar(s)),
+    ("history", |s| scene_history_page(s)),
+    ("bookmarks", |s| scene_bookmarks_page(s)),
+    ("bookmarks-import", |s| scene_bookmarks_import(s)),
+    ("downloads", |s| scene_downloads_page(s)),
+    ("find", |s| scene_find_bar(s)),
+    ("context-menu", |s| scene_context_menu(s)),
+    ("popup-blocked", |s| scene_popup_blocked(s)),
+    ("prompt-permission", |s| scene_prompt_permission(s)),
+    ("prompt-auth", |s| scene_prompt_auth(s)),
+    ("prompt-file-picker", |s| scene_prompt_file_picker(s)),
+    ("prompt-download-path", |s| scene_prompt_download_path(s)),
+    ("diagnostics-gpu", |s| scene_diagnostics_gpu(s)),
+    ("diagnostics-cpu", |s| scene_diagnostics_cpu(s)),
 ];
 
 pub(crate) fn reset_browser(state: &mut State) {
@@ -588,17 +604,24 @@ pub(crate) fn scene_history_page(state: &mut State) {
 
 pub(crate) fn scene_bookmarks_page(state: &mut State) {
     scene_single_page(state, "Bookmarks", "solene://bookmarks", LoadState::Loaded);
-    let _ = state.bookmarks.add(
-        "https://en.wikipedia.org/wiki/Web_browser",
+    state.store.bookmarks().add(
+        solene_store::ROOT_FOLDER,
+        None,
         "Web browser — Wikipedia",
+        "https://en.wikipedia.org/wiki/Web_browser",
     );
-    let _ = state.bookmarks.add(
-        "https://github.com/anomalyco/solene",
+    state.store.bookmarks().add(
+        solene_store::ROOT_FOLDER,
+        None,
         "anomalyco/solene — GitHub",
+        "https://github.com/anomalyco/solene",
     );
-    let _ = state
-        .bookmarks
-        .add("https://docs.rs/rune", "rune — docs.rs");
+    state.store.bookmarks().add(
+        solene_store::ROOT_FOLDER,
+        None,
+        "rune — docs.rs",
+        "https://docs.rs/rune",
+    );
     state.session.bookmarks_page_open = true;
 }
 
@@ -626,6 +649,7 @@ pub(crate) fn scene_downloads_page(state: &mut State) {
             can_resume: false,
             can_retry: false,
             waiting_to_retry: false,
+            bytes_per_second: 0,
             error: None,
         },
         solene_engine::DownloadEntry {
@@ -639,6 +663,7 @@ pub(crate) fn scene_downloads_page(state: &mut State) {
             can_resume: true,
             can_retry: false,
             waiting_to_retry: false,
+            bytes_per_second: 0,
             error: None,
         },
         solene_engine::DownloadEntry {
@@ -652,6 +677,7 @@ pub(crate) fn scene_downloads_page(state: &mut State) {
             can_resume: false,
             can_retry: false,
             waiting_to_retry: false,
+            bytes_per_second: 0,
             error: None,
         },
         solene_engine::DownloadEntry {
@@ -665,6 +691,7 @@ pub(crate) fn scene_downloads_page(state: &mut State) {
             can_resume: false,
             can_retry: true,
             waiting_to_retry: false,
+            bytes_per_second: 0,
             error: Some("Network error".to_string()),
         },
     ];

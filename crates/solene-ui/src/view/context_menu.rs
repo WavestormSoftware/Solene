@@ -5,6 +5,7 @@ use rune::{Color, Cx, El, Tx, col, el, row};
 use solene_core::{SidebarSide, ViewId};
 use solene_engine::{ContextMenuAction, ContextMenuKind, ContextMenuRequested};
 
+use crate::shell::Shell;
 use crate::state::{State, TOOLBAR_HEIGHT, engine_search};
 use crate::theme::ThemeTokens;
 use crate::view::widgets::{focus_border, ui_text};
@@ -514,15 +515,15 @@ fn context_item(s: &State, t: &ThemeTokens, entry: Entry, view_id: ViewId) -> El
         );
     if enabled {
         let action = entry.action.clone();
-        row = row.on_press(move |s: &mut State, tx: &mut Tx| {
+        row = row.on_press(crate::shell::on(move |s: &mut State, tx: &mut Tx| {
             s.close_context_menu();
             perform(s, tx, &action, view_id);
-        });
+        }));
     }
     focus_border(row, t, focused && enabled, None)
 }
 
-pub(crate) fn overlay(s: &State, t: &ThemeTokens, cx: &mut Cx<State>) -> Option<El> {
+pub(crate) fn overlay(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> Option<El> {
     let request = s.find_zoom.context_menu.as_ref()?;
     let entries = menu_entries(s, request);
     let item_count = entries
@@ -578,7 +579,9 @@ pub(crate) fn overlay(s: &State, t: &ThemeTokens, cx: &mut Cx<State>) -> Option<
             18.0,
             Color::BLACK.alpha(if t.dark { 0.45 } else { 0.14 }),
         )
-        .on_escape(|s: &mut State, _tx: &mut Tx| s.close_context_menu());
+        .on_escape(crate::shell::on(|s: &mut State, _tx: &mut Tx| {
+            s.close_context_menu()
+        }));
     for entry in entries {
         match entry {
             RowEntry::Separator => panel = panel.child(separator(t)),
@@ -594,7 +597,9 @@ pub(crate) fn overlay(s: &State, t: &ThemeTokens, cx: &mut Cx<State>) -> Option<
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .hit()
             .fill(t.page_bg.alpha(0.01))
-            .on_background_press(|s: &mut State, _tx: &mut Tx| s.close_context_menu())
+            .on_background_press(crate::shell::on(|s: &mut State, _tx: &mut Tx| {
+                s.close_context_menu()
+            }))
             .child(panel),
     )
 }
@@ -602,6 +607,7 @@ pub(crate) fn overlay(s: &State, t: &ThemeTokens, cx: &mut Cx<State>) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::Shell;
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
 
@@ -642,7 +648,7 @@ mod tests {
         }
     }
 
-    fn setup() -> (Runtime<State>, Arc<Mutex<Vec<EngineCommand>>>) {
+    fn setup() -> (Runtime<Shell>, Arc<Mutex<Vec<EngineCommand>>>) {
         let commands = Arc::new(Mutex::new(Vec::new()));
         let events = Arc::new(Mutex::new(VecDeque::new()));
         let engine = FakeEngine {
@@ -651,8 +657,8 @@ mod tests {
         };
         let state = State::for_test(Box::new(engine));
         let rt = Runtime::new(
-            state,
-            crate::view::view,
+            crate::shell::Shell::from(state),
+            crate::shell::view,
             (1280.0, 800.0),
             Env::new(true, 1.0),
         );
@@ -680,14 +686,14 @@ mod tests {
         }
     }
 
-    fn show(rt: &mut Runtime<State>, request: ContextMenuRequested) {
+    fn show(rt: &mut Runtime<Shell>, request: ContextMenuRequested) {
         rt.update(|s, _| {
             s.handle_engine_event(EngineEvent::ContextMenuRequested(request));
         });
         rt.frame(0.0);
     }
 
-    fn click(rt: &mut Runtime<State>, key: &str) {
+    fn click(rt: &mut Runtime<Shell>, key: &str) {
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);

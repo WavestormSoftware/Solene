@@ -695,6 +695,7 @@ fn create_view(
                 viewport,
                 private: false,
                 opener: None,
+                state: None,
             },
         })
         .map_err(|error| format!("CreateView send failed: {error}"))?;
@@ -2984,6 +2985,7 @@ fn test_drop_on_engine_thread() -> Result<(), String> {
                 viewport: ViewportSize::new(320, 240, 1.0),
                 private: false,
                 opener: None,
+                state: None,
             },
         })
         .map_err(|error| format!("drop-probe CreateView failed: {error}"))?;

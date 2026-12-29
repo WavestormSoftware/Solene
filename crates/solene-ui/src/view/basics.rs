@@ -5,6 +5,7 @@ use solene_core::{Density, TabState};
 use solene_engine::DialogKind;
 
 use crate::icons::{REFRESH_CW, SERVER_CRASH, SHIELD, TRIANGLE_ALERT};
+use crate::shell::Shell;
 use crate::state::{State, host_of_url};
 use crate::theme::ThemeTokens;
 use crate::view::widgets::{focus_border, input_font, primary_button, ui_font, ui_text};
@@ -189,7 +190,9 @@ fn dialog_button(
         .press(press)
         .focusable(true)
         .press_on_return()
-        .on_press(move |s: &mut State, tx: &mut Tx| on_press(s, tx))
+        .on_press(crate::shell::on(move |s: &mut State, tx: &mut Tx| {
+            on_press(s, tx)
+        }))
         .child(ui_text(label, t, 12.5, 600.0, text_color).a11y_hidden());
     if autofocus {
         button = button.autofocus();
@@ -198,12 +201,13 @@ fn dialog_button(
 }
 
 /// Modal page dialogs (alert/confirm/prompt). Returns `None` when none is open.
-pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> Option<El> {
+pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<Shell>) -> Option<El> {
     let dialog = s.dialogs.current_dialog()?;
     let (role, title) = match dialog.kind {
         DialogKind::Alert => ("alertdialog", "Alert"),
         DialogKind::Confirm => ("dialog", "Confirm"),
         DialogKind::Prompt => ("dialog", "Prompt"),
+        DialogKind::BeforeUnload => ("alertdialog", "Leave this page?"),
     };
     let host = s
         .tab_for_view(dialog.view_id)
@@ -224,9 +228,10 @@ pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> Option
         .key("dialog-card")
         .role(role)
         .label(accessible_label)
-        .modal_tx(false, |s: &mut State, tx: &mut Tx| {
-            s.dismiss_current_dialog(tx)
-        })
+        .modal_tx(
+            false,
+            crate::shell::on(|s: &mut State, tx: &mut Tx| s.dismiss_current_dialog(tx)),
+        )
         .w(420.0)
         .padding(20.0)
         .gap(12.0)
@@ -286,15 +291,21 @@ pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> Option
             .radius(t.radius_button)
             .fill(t.address_bg)
             .color(t.address_text)
-            .on_edit(|s: &mut State| s.current_dialog_input_mut())
-            .on_input_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| match ev.key {
-                Key::Escape => {
-                    s.dismiss_current_dialog(tx);
-                    true
-                }
-                _ => false,
-            })
-            .on_submit(|s: &mut State, tx: &mut Tx| s.accept_current_dialog(tx));
+            .on_edit(crate::shell::edit(|s: &mut State| {
+                s.current_dialog_input_mut()
+            }))
+            .on_input_key(crate::shell::on_key(
+                |s: &mut State, ev: &KeyEvent, tx: &mut Tx| match ev.key {
+                    Key::Escape => {
+                        s.dismiss_current_dialog(tx);
+                        true
+                    }
+                    _ => false,
+                },
+            ))
+            .on_submit(crate::shell::on(|s: &mut State, tx: &mut Tx| {
+                s.accept_current_dialog(tx)
+            }));
         card = card.child(focus_border(
             input,
             t,
@@ -340,6 +351,7 @@ pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::Shell;
     use rune::{Env, Runtime};
     use solene_engine::{
         Engine, EngineCapabilities, EngineCommand, EngineError, EngineEvent, WakeCallback,
@@ -372,10 +384,10 @@ mod tests {
         }
     }
 
-    fn runtime(state: State) -> Runtime<State> {
+    fn runtime(state: State) -> Runtime<Shell> {
         Runtime::new(
-            state,
-            crate::view::view,
+            crate::shell::Shell::from(state),
+            crate::shell::view,
             (1280.0, 800.0),
             Env::new(true, 1.0),
         )

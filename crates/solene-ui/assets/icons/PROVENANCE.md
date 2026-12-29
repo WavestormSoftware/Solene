@@ -7,7 +7,7 @@ licence text is in `LICENSE` beside this file.
 - Source: `https://github.com/lucide-icons/lucide`
 - Tag: `1.96.0`
 - Commit: `92e9f3192b35c5ef10375626234e68bf29afde52`
-- Files: `icons/<name>.svg` at that commit (copied unmodified into this folder)
+- Files: `icons/<name>.svg` at that commit (copied into this folder, some without the licence comment line)
 
 For `THIRD_PARTY_NOTICES.md`: Lucide 1.96.0 (commit
 `92e9f3192b35c5ef10375626234e68bf29afde52`), ISC License (Feather-derived

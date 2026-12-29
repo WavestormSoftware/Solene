@@ -5,6 +5,7 @@
 //! prompt opens.
 
 use crate::icons::SHIELD;
+use crate::shell::Shell;
 use crate::state::{PromptKind, State, TOOLBAR_HEIGHT};
 use crate::theme::ThemeTokens;
 use crate::view::widgets::{focus_border, input_font, ui_text};
@@ -62,7 +63,9 @@ fn prompt_button(
         .disabled(!enabled)
         .press_on_return();
     if enabled {
-        button = button.on_press(move |s: &mut State, tx: &mut Tx| on_press(s, tx));
+        button = button.on_press(crate::shell::on(move |s: &mut State, tx: &mut Tx| {
+            on_press(s, tx)
+        }));
     }
     button = button.child(
         ui_text(label.to_string(), t, 12.5, 600.0, text_color)
@@ -76,7 +79,7 @@ fn input_style(t: &ThemeTokens) -> rune::TextStyle {
     input_font(t, 13.0, 400.0).lh(22.0)
 }
 
-pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> Option<El> {
+pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<Shell>) -> Option<El> {
     let prompt = s.current_prompt()?;
     let safe_focused = s.focused_key.as_deref() == Some("prompt-safe");
     let allow_focused = s.focused_key.as_deref() == Some("prompt-allow");
@@ -87,9 +90,10 @@ pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> Option
         .key("prompt-card")
         .role("alertdialog")
         .label(label)
-        .modal_tx(false, |s: &mut State, tx: &mut Tx| {
-            s.cancel_current_prompt(tx)
-        })
+        .modal_tx(
+            false,
+            crate::shell::on(|s: &mut State, tx: &mut Tx| s.cancel_current_prompt(tx)),
+        )
         .w(440.0)
         .padding(20.0)
         .gap(12.0)
@@ -148,15 +152,21 @@ pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> Option
                     .radius(t.radius_button)
                     .fill(t.address_bg)
                     .color(t.address_text)
-                    .on_edit_opt(|s: &mut State| s.current_auth_username_mut())
-                    .on_input_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| match ev.key {
-                        Key::Escape => {
-                            s.cancel_current_prompt(tx);
-                            true
-                        }
-                        _ => false,
-                    })
-                    .on_submit(|s: &mut State, tx: &mut Tx| s.submit_authentication_prompt(tx));
+                    .on_edit_opt(crate::shell::edit_opt(|s: &mut State| {
+                        s.current_auth_username_mut()
+                    }))
+                    .on_input_key(crate::shell::on_key(
+                        |s: &mut State, ev: &KeyEvent, tx: &mut Tx| match ev.key {
+                            Key::Escape => {
+                                s.cancel_current_prompt(tx);
+                                true
+                            }
+                            _ => false,
+                        },
+                    ))
+                    .on_submit(crate::shell::on(|s: &mut State, tx: &mut Tx| {
+                        s.submit_authentication_prompt(tx)
+                    }));
                 card = card.child(
                     col()
                         .w_full()
@@ -183,15 +193,21 @@ pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> Option
                     .radius(t.radius_button)
                     .fill(t.address_bg)
                     .color(t.address_text)
-                    .on_edit_opt(|s: &mut State| s.current_auth_password_mut())
-                    .on_input_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| match ev.key {
-                        Key::Escape => {
-                            s.cancel_current_prompt(tx);
-                            true
-                        }
-                        _ => false,
-                    })
-                    .on_submit(|s: &mut State, tx: &mut Tx| s.submit_authentication_prompt(tx));
+                    .on_edit_opt(crate::shell::edit_opt(|s: &mut State| {
+                        s.current_auth_password_mut()
+                    }))
+                    .on_input_key(crate::shell::on_key(
+                        |s: &mut State, ev: &KeyEvent, tx: &mut Tx| match ev.key {
+                            Key::Escape => {
+                                s.cancel_current_prompt(tx);
+                                true
+                            }
+                            _ => false,
+                        },
+                    ))
+                    .on_submit(crate::shell::on(|s: &mut State, tx: &mut Tx| {
+                        s.submit_authentication_prompt(tx)
+                    }));
                 card = card.child(
                     col()
                         .w_full()
@@ -220,18 +236,24 @@ pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> Option
                     .radius(t.radius_button)
                     .fill(t.address_bg)
                     .color(t.address_text)
-                    .on_edit_opt(|s: &mut State| s.current_download_path_input_mut())
-                    .on_input_change(|s: &mut State, _tx: &mut Tx| {
+                    .on_edit_opt(crate::shell::edit_opt(|s: &mut State| {
+                        s.current_download_path_input_mut()
+                    }))
+                    .on_input_change(crate::shell::on(|s: &mut State, _tx: &mut Tx| {
                         s.clear_current_download_path_error();
-                    })
-                    .on_input_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| match ev.key {
-                        Key::Escape => {
-                            s.cancel_current_prompt(tx);
-                            true
-                        }
-                        _ => false,
-                    })
-                    .on_submit(|s: &mut State, tx: &mut Tx| s.allow_current_prompt(tx));
+                    }))
+                    .on_input_key(crate::shell::on_key(
+                        |s: &mut State, ev: &KeyEvent, tx: &mut Tx| match ev.key {
+                            Key::Escape => {
+                                s.cancel_current_prompt(tx);
+                                true
+                            }
+                            _ => false,
+                        },
+                    ))
+                    .on_submit(crate::shell::on(|s: &mut State, tx: &mut Tx| {
+                        s.allow_current_prompt(tx)
+                    }));
                 card = card.child(
                     col()
                         .w_full()
@@ -348,9 +370,9 @@ pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> Option
                             .press(t.control_pressed)
                             .focusable(true)
                             .press_on_return()
-                            .on_press(move |s: &mut State, _tx: &mut Tx| {
+                            .on_press(crate::shell::on(move |s: &mut State, _tx: &mut Tx| {
                                 s.file_picker_navigate_to(&path);
-                            })
+                            }))
                             .child(
                                 ui_text("›", t, 15.0, 600.0, t.text_muted)
                                     .w(14.0)
@@ -406,9 +428,9 @@ pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> Option
                             .press(t.control_pressed)
                             .focusable(true)
                             .press_on_return()
-                            .on_press(move |s: &mut State, _tx: &mut Tx| {
+                            .on_press(crate::shell::on(move |s: &mut State, _tx: &mut Tx| {
                                 s.file_picker_select(&path);
-                            })
+                            }))
                             .child(marker)
                             .child(
                                 ui_text(entry.name.clone(), t, 12.0, 500.0, t.text)
@@ -484,7 +506,7 @@ pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> Option
     )
 }
 
-pub(crate) fn notices(s: &State, t: &ThemeTokens, cx: &mut Cx<State>) -> Option<El> {
+pub(crate) fn notices(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> Option<El> {
     let notice = s.active_popup_notice()?;
     let (win_w, _win_h) = cx.window_size();
     let tab_id = notice.tab_id;

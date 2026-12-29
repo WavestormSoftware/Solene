@@ -2,11 +2,12 @@
 
 use rune::{Color, Cx, El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text_input};
 
-use crate::state::{State, effective_bindings, format_chord};
+use crate::shell::Shell;
+use crate::state::State;
 use crate::theme::ThemeTokens;
 use crate::view::widgets::{focus_border, input_font, sp, ui_text};
 
-pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> Option<El> {
+pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<Shell>) -> Option<El> {
     if !s.palette.open {
         return None;
     }
@@ -38,21 +39,23 @@ pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> Option
             crate::view::widgets::ui_label("Type a command…", t),
             t.address_placeholder,
         )
-        .on_edit(|s: &mut State| &mut s.palette.query)
-        .on_input_change(|s: &mut State, _tx: &mut Tx| {
+        .on_edit(crate::shell::edit(|s: &mut State| &mut s.palette.query))
+        .on_input_change(crate::shell::on(|s: &mut State, _tx: &mut Tx| {
             s.palette_on_typed();
-        })
-        .on_input_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| match ev.key {
-            Key::Down => s.palette_move(1),
-            Key::Up => s.palette_move(-1),
-            Key::Escape => {
-                s.palette_close();
-                s.apply_pending_focus(tx);
-                true
-            }
-            Key::Enter => s.palette_run_selected(tx),
-            _ => false,
-        });
+        }))
+        .on_input_key(crate::shell::on_key(
+            |s: &mut State, ev: &KeyEvent, tx: &mut Tx| match ev.key {
+                Key::Down => s.palette_move(1),
+                Key::Up => s.palette_move(-1),
+                Key::Escape => {
+                    s.palette_close();
+                    s.apply_pending_focus(tx);
+                    true
+                }
+                Key::Enter => s.palette_run_selected(tx),
+                _ => false,
+            },
+        ));
     let input_focused = s.focused_key.as_deref() == Some("palette-input");
     let input = focus_border(input, t, input_focused, Some(t.address_border));
 
@@ -75,9 +78,9 @@ pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> Option
     for (index, spec) in filtered.iter().enumerate() {
         let is_selected = index == selected;
         let key = format!("palette-item-{index}");
-        let shortcut = effective_bindings(&s.config, spec.id)
+        let shortcut = solene_core::keys::chords_for(&s.config, spec.id)
             .first()
-            .map(|chord| format_chord(chord));
+            .map(|chord| solene_core::keys::chord_label(chord));
         let label = spec.label.to_string();
         let action_id = spec.id.to_string();
         let mut item = row()
@@ -101,9 +104,9 @@ pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> Option
             .press(t.control_pressed)
             .focusable(true)
             .press_on_return()
-            .on_press(move |s: &mut State, tx: &mut Tx| {
+            .on_press(crate::shell::on(move |s: &mut State, tx: &mut Tx| {
                 let _ = s.palette_run_action(&action_id, tx);
-            })
+            }))
             .child(
                 ui_text(
                     label,
@@ -126,10 +129,13 @@ pub(crate) fn overlay(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> Option
         .key("palette-card")
         .role("dialog")
         .label("Command palette")
-        .modal_tx(true, |s: &mut State, tx: &mut Tx| {
-            s.palette_close();
-            s.apply_pending_focus(tx);
-        })
+        .modal_tx(
+            true,
+            crate::shell::on(|s: &mut State, tx: &mut Tx| {
+                s.palette_close();
+                s.apply_pending_focus(tx);
+            }),
+        )
         .w(540.0)
         .padding(sp(t, 10.0))
         .gap(sp(t, 8.0))

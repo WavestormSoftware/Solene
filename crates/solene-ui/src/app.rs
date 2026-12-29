@@ -1,30 +1,17 @@
 //! Rune app wiring for Solene.
 
-use rune::{App, AppSpec, ColorScheme, Titlebar, Tx};
+use rune::{App, AppSpec, ColorScheme, SharedWindowSpec, Titlebar};
 use solene_core::ConfigStore;
 use solene_engine::Engine;
+use solene_store::Store;
 
+use crate::shell::{self, Shell};
 use crate::state::{
-    DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, SCENES, State, TOOLBAR_HEIGHT,
-    app_clipboard_change_hook, app_ime_hook, desired_color_scheme, on_app_key, poll_state,
-    setup_state, window_focus_hook, window_visibility_hook,
+    DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, State, TOOLBAR_HEIGHT, desired_color_scheme,
+    scenes,
 };
-use crate::view::view;
 
-fn on_close(state: &mut State, _tx: &mut Tx) {
-    state.send_closing_extension_window_report();
-    state.save_session_on_exit();
-    let _ = state.engine.shutdown();
-}
-
-fn on_quit(state: &mut State, _tx: &mut Tx) {
-    // Rune's programmatic quit (inspect `quit`, Ctrl+Q/Quit menu) runs `on_quit`
-    // without `on_close`; shut the engine down here too so the profile database
-    // flushes and helpers are reaped. `Engine::shutdown` is idempotent.
-    state.send_closing_extension_window_report();
-    state.save_session_on_exit();
-    let _ = state.engine.shutdown();
-}
+const MIN_SIZE: (f32, f32) = (480.0, 360.0);
 
 /// Optional launch overrides for the UI shell.
 #[derive(Debug, Clone, Default)]
@@ -102,32 +89,52 @@ fn create_private_data_dir() -> std::io::Result<(std::path::PathBuf, std::fs::Fi
 }
 
 /// Run the Solene UI with launch overrides such as a theme name.
-fn build_app(state: State, initial_scheme: ColorScheme) -> App<State> {
+fn build_app(state: State, initial_scheme: ColorScheme) -> App<Shell> {
     let title = if state.private_window {
         "Solene — Private"
     } else {
         "Solene"
     };
-    let mut spec =
-        AppSpec::without_init(title, (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT), view);
-    spec.min_size = Some((720.0, 480.0));
-    spec.scenes = SCENES;
-    spec.setup = Some(setup_state);
-    spec.poll = Some(poll_state);
-    spec.on_key = Some(on_app_key);
-    spec.with_state(state)
-        .titlebar(
-            Titlebar::new(TOOLBAR_HEIGHT)
-                .controls(false)
-                .own_frame(true),
-        )
+    let mut spec = AppSpec::without_init(
+        title,
+        (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT),
+        shell::view,
+    );
+    spec.min_size = Some(MIN_SIZE);
+    spec.scenes = scenes();
+    spec.setup = Some(shell::setup);
+    spec.poll = Some(shell::poll);
+    spec.on_key = Some(shell::key);
+    spec.with_state(Shell::from(state))
+        .titlebar(titlebar())
         .color_scheme(initial_scheme)
-        .on_close(on_close)
-        .on_quit(on_quit)
-        .on_focus(window_focus_hook)
-        .on_visibility(window_visibility_hook)
-        .on_ime(app_ime_hook)
-        .on_clipboard_change(app_clipboard_change_hook)
+        .keep_running()
+        .on_close(shell::closed)
+        .on_quit(shell::quit)
+        .on_focus(shell::focus)
+        .on_visibility(shell::visibility)
+        .on_ime(shell::ime)
+        .on_clipboard_change(shell::clipboard)
+}
+
+fn titlebar() -> Titlebar {
+    Titlebar::new(TOOLBAR_HEIGHT)
+        .controls(false)
+        .own_frame(true)
+}
+
+/// Any window after the first.
+pub(crate) fn window_spec(key: String) -> SharedWindowSpec<Shell> {
+    let size = (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT);
+    SharedWindowSpec::new(key, "Solene", size, shell::view)
+        .min_size(MIN_SIZE)
+        .poll(shell::poll)
+        .on_key(shell::key)
+        .on_focus(shell::focus)
+        .on_visibility(shell::visibility)
+        .on_ime(shell::ime)
+        .on_close(shell::closed)
+        .titlebar(titlebar())
 }
 
 pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, options: RunOptions) {
@@ -146,11 +153,14 @@ pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, opti
     };
     let data_dir = if options.private_window {
         // Never fall back to the persistent data directory for a private window.
-        ephemeral_data_dir.clone()
+        None
     } else {
         Some(solene_core::default_data_dir())
     };
-    let mut state = State::new_for_app(engine, config_store, data_dir);
+    let store = data_dir.map_or_else(Store::in_memory, |dir| Store::open(&dir));
+    let hub = shell::Hub::new(engine);
+    let mut state = State::new_for_app(hub.port(0), config_store, store);
+    state.hub = Some(hub);
     if let Some(theme) = options
         .theme
         .as_deref()

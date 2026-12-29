@@ -10,6 +10,7 @@ use crate::icons::{
     ARROW_LEFT, ARROW_RIGHT, CLOCK, COPY, ELLIPSIS, GLOBE, LOCK, MINUS, PANEL_LEFT, PUZZLE,
     ROTATE_CW, SEARCH, SHIELD, SQUARE, STAR, USER, X,
 };
+use crate::shell::Shell;
 use crate::state::{MenuKind, State, TOOLBAR_HEIGHT};
 use crate::theme::ThemeTokens;
 use crate::view::widgets::{
@@ -42,7 +43,7 @@ fn group_width(count: usize) -> f32 {
 pub(crate) fn toolbar_metrics(
     s: &State,
     _t: &ThemeTokens,
-    cx: &mut Cx<State>,
+    cx: &mut Cx<Shell>,
     win_w: f32,
 ) -> ToolbarMetrics {
     let insets = cx.chrome_insets();
@@ -85,7 +86,7 @@ pub(crate) fn toolbar_metrics(
     }
 }
 
-pub(crate) fn toolbar(s: &State, t: &ThemeTokens, cx: &mut Cx<State>, win_w: f32) -> El {
+pub(crate) fn toolbar(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, win_w: f32) -> El {
     let metrics = toolbar_metrics(s, t, cx, win_w);
     let mut left_buttons = Vec::new();
     for name in &s.config.toolbar.left {
@@ -158,9 +159,9 @@ pub(crate) fn toolbar(s: &State, t: &ThemeTokens, cx: &mut Cx<State>, win_w: f32
             );
         if enabled {
             let extension_id = item.extension_id.clone();
-            button = button.on_press(move |s: &mut State, _tx: &mut Tx| {
+            button = button.on_press(crate::shell::on(move |s: &mut State, _tx: &mut Tx| {
                 s.extension_click_action(&extension_id);
-            });
+            }));
         }
         if !badge.is_empty() {
             button = button.child(
@@ -398,7 +399,9 @@ fn zoom_indicator(s: &State, t: &ThemeTokens, percent: u32) -> El {
         .press(t.divider)
         .focusable(true)
         .press_on_return()
-        .on_press(|s: &mut State, _tx: &mut Tx| s.zoom_reset())
+        .on_press(crate::shell::on(|s: &mut State, _tx: &mut Tx| {
+            s.zoom_reset()
+        }))
         .child(ui_text(format!("{percent}%"), t, 11.0, 600.0, t.text_secondary).a11y_hidden());
     focus_border(button, t, focused, None)
 }
@@ -438,7 +441,7 @@ fn window_close_button(s: &State, t: &ThemeTokens) -> El {
     )
 }
 
-fn address_bar(s: &State, t: &ThemeTokens, cx: &mut Cx<State>, width: f32) -> El {
+fn address_bar(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, width: f32) -> El {
     let focused = s.address_focused || s.focused_key.as_deref() == Some("address-input");
     let active_url = s
         .browser
@@ -495,20 +498,24 @@ fn address_bar(s: &State, t: &ThemeTokens, cx: &mut Cx<State>, width: f32) -> El
             ui_label("Search or enter address", t),
             t.address_placeholder,
         )
-        .on_edit(|s: &mut State| &mut s.address_edit)
-        .on_input_change(|s: &mut State, _tx: &mut Tx| {
+        .on_edit(crate::shell::edit(|s: &mut State| &mut s.address_edit))
+        .on_input_change(crate::shell::on(|s: &mut State, _tx: &mut Tx| {
             s.on_address_typed();
-        })
-        .on_input_key(|s: &mut State, ev: &KeyEvent, _tx: &mut Tx| match ev.key {
-            Key::Down => s.move_suggestion(1),
-            Key::Up => s.move_suggestion(-1),
-            Key::Escape if s.suggestions_open => {
-                s.close_suggestions();
-                true
-            }
-            _ => false,
-        })
-        .on_submit(|s: &mut State, tx: &mut Tx| s.submit_address(tx));
+        }))
+        .on_input_key(crate::shell::on_key(
+            |s: &mut State, ev: &KeyEvent, _tx: &mut Tx| match ev.key {
+                Key::Down => s.move_suggestion(1),
+                Key::Up => s.move_suggestion(-1),
+                Key::Escape if s.suggestions_open => {
+                    s.close_suggestions();
+                    true
+                }
+                _ => false,
+            },
+        ))
+        .on_submit(crate::shell::on(|s: &mut State, tx: &mut Tx| {
+            s.submit_address(tx)
+        }));
     if let Some(key) = active_descendant {
         input = input.active_descendant(key);
     }
@@ -553,7 +560,9 @@ fn address_bar(s: &State, t: &ThemeTokens, cx: &mut Cx<State>, width: f32) -> El
         .center_y()
         .radius(t.radius_address)
         .fill(t.address_bg)
-        .on_background_press(|_s: &mut State, tx: &mut Tx| tx.focus("address-input", true))
+        .on_background_press(crate::shell::on(|_s: &mut State, tx: &mut Tx| {
+            tx.focus("address-input", true)
+        }))
         .child(site_button)
         .child(input)
         .child(bookmark);
@@ -562,7 +571,7 @@ fn address_bar(s: &State, t: &ThemeTokens, cx: &mut Cx<State>, width: f32) -> El
     bar
 }
 
-pub(crate) fn suggestions_panel(s: &State, t: &ThemeTokens, cx: &mut Cx<State>, win_w: f32) -> El {
+pub(crate) fn suggestions_panel(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, win_w: f32) -> El {
     let metrics = toolbar_metrics(s, t, cx, win_w);
     let list = s.suggestions_combined();
     if list.is_empty() {
@@ -613,7 +622,9 @@ pub(crate) fn suggestions_panel(s: &State, t: &ThemeTokens, cx: &mut Cx<State>, 
             } else {
                 t.tab_hover_bg
             })
-            .on_press(move |s: &mut State, tx: &mut Tx| s.pick_suggestion(index, tx))
+            .on_press(crate::shell::on(move |s: &mut State, tx: &mut Tx| {
+                s.pick_suggestion(index, tx)
+            }))
             .child(
                 icon(glyph, 14.0)
                     .color(if is_selected { t.accent } else { t.text_muted })

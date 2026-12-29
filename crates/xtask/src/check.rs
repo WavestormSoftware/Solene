@@ -184,7 +184,13 @@ fn check_ui_sees_only_trait(root: &Path) -> Result<(), String> {
 
 fn check_no_unsafe_in_safe_crates(root: &Path) -> Result<(), String> {
     let keyword = concat!("un", "safe");
-    for crate_name in ["solene-core", "solene-ui", "xtask"] {
+    for crate_name in [
+        "solene-core",
+        "solene-services",
+        "solene-store",
+        "solene-ui",
+        "xtask",
+    ] {
         let dir = root.join("crates").join(crate_name);
         let mut files = Vec::new();
         text_files_under(&dir, &mut files);
@@ -234,6 +240,13 @@ pub fn run_repo_checks(root: &Path) -> Result<(), String> {
             ));
         }
     }
+
+    let services_manifest = root.join("crates/solene-services/Cargo.toml");
+    check_dependency_lines(
+        &services_manifest,
+        &["rune", "rune-kit", "solene-engine"],
+        None,
+    )?;
 
     let ui_manifest = root.join("crates/solene-ui/Cargo.toml");
     check_dependency_lines(&ui_manifest, &["bridge"], Some("solene-engine"))?;

@@ -897,10 +897,12 @@ mod tests {
     #[test]
     fn address_suggestions_include_bookmarks_and_dedupe_urls() {
         let (mut state, _commands, _events) = fake_state();
-        state
-            .bookmarks
-            .add("https://example.com/", "Example Bookmark")
-            .unwrap();
+        state.store.bookmarks().add(
+            solene_store::ROOT_FOLDER,
+            None,
+            "Example Bookmark",
+            "https://example.com/",
+        );
         state.address_edit.text = "example".to_string();
         state.suggestions_open = true;
         let list = state.suggestions_combined();

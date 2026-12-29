@@ -224,12 +224,12 @@ fn page_keys_route_shortcuts_clipboard_and_page_keys() {
     // Ctrl+V queues an asynchronous system-clipboard read for the page.
     use rune::{Env, Runtime};
     let mut rt = Runtime::new(
-        state,
-        crate::view::view,
+        crate::shell::Shell::from(state),
+        crate::shell::view,
         (1280.0, 800.0),
         Env::new(true, 1.0),
     );
-    rt.on_key = Some(on_app_key);
+    rt.on_key = Some(crate::shell::key);
     rt.update(|s, tx| {
         assert!(s.on_page_key_down(&ctrl_key(Key::Command('v')), tx));
     });
@@ -362,14 +362,14 @@ fn ime_cursor_element_routes_rune_ime_to_the_page() {
     let _ = take_commands(&commands);
 
     let mut rt = Runtime::new(
-        state,
-        crate::view::view,
+        crate::shell::Shell::from(state),
+        crate::shell::view,
         (1280.0, 800.0),
         Env::new(true, 1.0),
     );
-    rt.poll = Some(poll_state);
-    rt.on_key = Some(on_app_key);
-    rt.hooks.on_ime = Some(app_ime_hook);
+    rt.poll = Some(crate::shell::poll);
+    rt.on_key = Some(crate::shell::key);
+    rt.hooks.on_ime = Some(crate::shell::ime);
     rt.frame(0.0);
     let (px, py) = rt.find("page-surface").expect("page-surface missing");
     rt.pointer_down(px, py);
@@ -411,13 +411,13 @@ fn page_surface_click_focus_and_key_routing_in_rune() {
 
     let (state, commands, _events) = state_with_active_view(ViewId::new(11), true);
     let mut rt = Runtime::new(
-        state,
-        crate::view::view,
+        crate::shell::Shell::from(state),
+        crate::shell::view,
         (1280.0, 800.0),
         Env::new(true, 1.0),
     );
-    rt.poll = Some(poll_state);
-    rt.on_key = Some(on_app_key);
+    rt.poll = Some(crate::shell::poll);
+    rt.on_key = Some(crate::shell::key);
     rt.frame(0.0);
     let _ = take_commands(&commands);
     assert!(!rt.state.page_focused());

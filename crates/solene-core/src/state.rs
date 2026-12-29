@@ -1,4 +1,7 @@
-use crate::ids::{TabId, ViewId, WindowId};
+use std::sync::Arc;
+
+use crate::ids::{TabId, ViewId};
+use crate::trail::Trail;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum LoadState {
@@ -51,8 +54,22 @@ pub struct TabState {
     pub url: String,
     pub navigation: NavigationState,
     pub pinned: bool,
+    /// The web view. It stays alive, out of sight, while the tab shows one of
+    /// Solene's own pages.
     pub view: Option<ViewId>,
     pub private: bool,
+    /// Every page this tab has been at.
+    pub trail: Trail,
+    pub muted: bool,
+    /// Id of its tab group.
+    pub group: Option<i64>,
+    /// Unix seconds of the last time it was the active tab.
+    pub last_active: i64,
+    /// Order of use in this window, higher is later. For switching by recency.
+    pub used: u64,
+    /// The engine's own state of the page, to bring a sleeping, closed or
+    /// restored tab back as it was.
+    pub snapshot: Option<Arc<[u8]>>,
 }
 
 impl TabState {
@@ -67,6 +84,12 @@ impl TabState {
             pinned: false,
             view: None,
             private: false,
+            trail: Trail::internal(Self::NEW_TAB_URL, "New Tab"),
+            muted: false,
+            group: None,
+            last_active: 0,
+            used: 0,
+            snapshot: None,
         }
     }
 
@@ -76,6 +99,23 @@ impl TabState {
 
     pub fn is_loading(&self) -> bool {
         self.navigation.load.is_loading()
+    }
+
+    /// The web view when it is what the tab shows.
+    pub fn shown_view(&self) -> Option<ViewId> {
+        self.view.filter(|_| self.trail.shows_web())
+    }
+
+    /// Shows a page that isn't in memory. Selecting the tab loads it.
+    pub fn is_asleep(&self) -> bool {
+        self.view.is_none()
+            && self.trail.shows_web()
+            && matches!(self.navigation.load, LoadState::Loaded)
+    }
+
+    pub fn sync_history_flags(&mut self) {
+        self.navigation.can_go_back = self.trail.can_go_back();
+        self.navigation.can_go_forward = self.trail.can_go_forward();
     }
 }
 
@@ -115,6 +155,11 @@ impl BrowserState {
             tab.navigation.load = LoadState::NewTab;
         } else if !tab.url.eq_ignore_ascii_case(TabState::NEW_TAB_URL) {
             tab.navigation.load = LoadState::Loaded;
+            tab.trail = if tab.url.starts_with("solene://") {
+                Trail::internal(tab.url.clone(), tab.title.clone())
+            } else {
+                Trail::web(tab.url.clone(), tab.title.clone())
+            };
         }
         self.tabs.push(tab);
         id
@@ -137,12 +182,33 @@ impl BrowserState {
     }
 
     pub fn select_tab(&mut self, id: TabId) -> bool {
-        if self.tabs.iter().any(|tab| tab.id == id) {
-            self.active_tab = Some(id);
-            true
+        let used = self.tabs.iter().map(|tab| tab.used).max().unwrap_or(0) + 1;
+        let Some(tab) = self.tab_mut(id) else {
+            return false;
+        };
+        tab.used = used;
+        self.active_tab = Some(id);
+        true
+    }
+
+    pub fn index_of(&self, id: TabId) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.id == id)
+    }
+
+    /// Move a tab to `index`. Pinned tabs stay in front of the others.
+    pub fn move_tab(&mut self, id: TabId, index: usize) -> bool {
+        let Some(from) = self.index_of(id) else {
+            return false;
+        };
+        let tab = self.tabs.remove(from);
+        let pinned = self.tabs.iter().filter(|tab| tab.pinned).count();
+        let index = if tab.pinned {
+            index.min(pinned)
         } else {
-            false
-        }
+            index.clamp(pinned, self.tabs.len())
+        };
+        self.tabs.insert(index, tab);
+        index != from
     }
 
     pub fn active_tab_id(&self) -> Option<TabId> {
@@ -167,18 +233,30 @@ impl BrowserState {
         self.tabs.iter_mut().find(|tab| tab.id == id)
     }
 
+    /// Pinning moves the tab to the end of the pinned ones, unpinning to the
+    /// start of the rest. A pinned tab is in no group.
     pub fn set_pinned(&mut self, id: TabId, pinned: bool) -> bool {
-        if let Some(tab) = self.tab_mut(id) {
-            tab.pinned = pinned;
-            true
-        } else {
-            false
+        let Some(tab) = self.tab_mut(id) else {
+            return false;
+        };
+        if tab.pinned == pinned {
+            return true;
         }
+        tab.pinned = pinned;
+        if pinned {
+            tab.group = None;
+        }
+        let edge = self.tabs.iter().filter(|tab| tab.pinned).count();
+        self.move_tab(id, if pinned { edge.saturating_sub(1) } else { edge });
+        true
     }
 
     pub fn set_view(&mut self, id: TabId, view: Option<ViewId>) -> bool {
         if let Some(tab) = self.tab_mut(id) {
             tab.view = view;
+            if view.is_some() && !tab.trail.has_web() {
+                tab.trail = Trail::web(tab.url.clone(), tab.title.clone());
+            }
             true
         } else {
             false
@@ -191,19 +269,19 @@ impl BrowserState {
         };
         let url = url.into();
         let is_new_tab = url.trim().is_empty() || url.eq_ignore_ascii_case(TabState::NEW_TAB_URL);
-        tab.url = if url.trim().is_empty() {
-            TabState::NEW_TAB_URL.to_string()
-        } else {
-            url
-        };
         if is_new_tab {
+            tab.url = TabState::NEW_TAB_URL.to_string();
             tab.title = "New Tab".to_string();
             tab.navigation.load = LoadState::NewTab;
-            tab.navigation.can_go_back = false;
-            tab.navigation.can_go_forward = false;
+            tab.trail.open_internal(TabState::NEW_TAB_URL, "New Tab");
         } else {
+            tab.url = url;
             tab.navigation.load = LoadState::Loading { progress: None };
+            if !tab.url.starts_with("solene://") {
+                tab.trail.open_web(&tab.url, "");
+            }
         }
+        tab.sync_history_flags();
         true
     }
 
@@ -248,7 +326,6 @@ impl BrowserState {
             tab.title = title.to_string();
         }
         tab.navigation.load = LoadState::Loaded;
-        tab.navigation.can_go_back = true;
         true
     }
 
@@ -285,110 +362,6 @@ impl BrowserState {
         } else {
             false
         }
-    }
-}
-
-/// State for one top-level browser window. Views are engine-global, while
-/// tabs, active selection, private mode and focus belong to the window.
-#[derive(Debug, Clone, PartialEq)]
-pub struct WindowState {
-    pub id: WindowId,
-    pub browser: BrowserState,
-    pub private: bool,
-    pub focused: bool,
-    pub visible: bool,
-}
-
-impl WindowState {
-    pub fn new(id: WindowId, private: bool) -> Self {
-        Self {
-            id,
-            browser: BrowserState::new(),
-            private,
-            focused: true,
-            visible: true,
-        }
-    }
-}
-
-/// Ordered set of top-level windows for one engine process. The first window
-/// is always the primary (`WindowId::new(1)`).
-#[derive(Debug, Clone, PartialEq)]
-pub struct WindowSet {
-    pub windows: Vec<WindowState>,
-    pub active: Option<WindowId>,
-    next_id: u64,
-}
-
-impl Default for WindowSet {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl WindowSet {
-    pub fn new() -> Self {
-        let mut set = Self {
-            windows: Vec::new(),
-            active: None,
-            next_id: 1,
-        };
-        let id = set.add(false);
-        set.active = Some(id);
-        set
-    }
-
-    pub fn add(&mut self, private: bool) -> WindowId {
-        let id = WindowId::new(self.next_id);
-        self.next_id += 1;
-        self.windows.push(WindowState::new(id, private));
-        if self.active.is_none() {
-            self.active = Some(id);
-        }
-        id
-    }
-
-    pub fn active_window(&self) -> Option<&WindowState> {
-        let id = self.active?;
-        self.window(id)
-    }
-
-    pub fn active_window_mut(&mut self) -> Option<&mut WindowState> {
-        let id = self.active?;
-        self.window_mut(id)
-    }
-
-    pub fn window(&self, id: WindowId) -> Option<&WindowState> {
-        self.windows.iter().find(|window| window.id == id)
-    }
-
-    pub fn window_mut(&mut self, id: WindowId) -> Option<&mut WindowState> {
-        self.windows.iter_mut().find(|window| window.id == id)
-    }
-
-    pub fn select_window(&mut self, id: WindowId) -> bool {
-        if self.window(id).is_some() {
-            self.active = Some(id);
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Remove a window. Closing the last window leaves no windows; the host
-    /// decides whether to quit. Returns the new active window, if any.
-    pub fn remove_window(&mut self, id: WindowId) -> Option<WindowId> {
-        let Some(index) = self.windows.iter().position(|window| window.id == id) else {
-            return self.active;
-        };
-        self.windows.remove(index);
-        if self.active == Some(id) {
-            self.active = self
-                .windows
-                .get(index.min(self.windows.len().saturating_sub(1)))
-                .map(|window| window.id);
-        }
-        self.active
     }
 }
 
@@ -429,22 +402,5 @@ mod tests {
         assert!(state.active_tab().unwrap().navigation.load.is_failed());
         assert!(state.crash(id, "renderer gone"));
         assert!(state.active_tab().unwrap().navigation.load.is_crashed());
-    }
-    #[test]
-    fn window_set_tracks_private_and_active_windows() {
-        let mut set = WindowSet::new();
-        let main = set.active.unwrap();
-        assert!(!set.window(main).unwrap().private);
-        let private = set.add(true);
-        assert!(set.window(private).unwrap().private);
-        assert_eq!(set.windows.len(), 2);
-        assert!(set.select_window(private));
-        assert_eq!(set.active, Some(private));
-        assert_eq!(set.remove_window(private), Some(main));
-        assert_eq!(set.windows.len(), 1);
-        assert_eq!(set.remove_window(main), None);
-        assert!(set.windows.is_empty());
-        let fresh = set.add(false);
-        assert!(set.select_window(fresh));
     }
 }

@@ -1,12 +1,13 @@
 //! Built-in theme tokens for Solene, built-in accents and custom data-only theme
 //! files from `<config>/themes/<name>.toml`.
 //!
-//! The gradient is reserved for exactly three places: the loading line, the
-//! focus ring, and the selected item in Settings.
+//! `docs/design.md` explains every token. The gradient is reserved for the
+//! start page and the loading line.
 
 use std::path::Path;
 
-use rune::Color;
+use rune::color::{srgb_decode, srgb_encode};
+use rune::{Color, Spring};
 use solene_core::{AppearanceMode, ThemeFileConfig, parse_theme_file};
 
 /// Built-in accent choices: `(config id, display label)`. `sunset` is the
@@ -41,6 +42,10 @@ pub struct ThemeTokens {
     pub page_bg: Color,
     pub page_card_bg: Color,
     pub page_card_border: Color,
+    /// Popovers, dialogs and other surfaces above the page.
+    pub raised: Color,
+    /// Behind a dialog.
+    pub scrim: Color,
     pub text: Color,
     pub text_secondary: Color,
     pub text_muted: Color,
@@ -68,6 +73,80 @@ pub struct ThemeTokens {
     pub radius_button: f32,
     pub font_sans: String,
     pub font_mono: String,
+    pub motion: Motion,
+    /// Opacity of the window shell. 1 is solid.
+    pub shell_alpha: f32,
+}
+
+/// The only three springs in the interface, for the chosen motion level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Motion {
+    #[default]
+    Full,
+    /// Fades stay, movement goes.
+    Reduced,
+    Off,
+}
+
+impl Motion {
+    pub fn from_setting(value: &str) -> Self {
+        match value {
+            "reduced" => Self::Reduced,
+            "off" => Self::Off,
+            _ => Self::Full,
+        }
+    }
+
+    fn spring(self, seconds: f32, bounce: f32) -> Spring {
+        match self {
+            Self::Off => Spring::new(0.01, 0.0),
+            _ => Spring::new(seconds, bounce),
+        }
+    }
+
+    /// Hover, press, switches.
+    pub fn quick(self) -> Spring {
+        self.spring(0.18, 0.0)
+    }
+
+    /// Menus, tabs, notices.
+    pub fn standard(self) -> Spring {
+        self.spring(0.30, 0.08)
+    }
+
+    /// The sidebar, pages, the sky.
+    pub fn gentle(self) -> Spring {
+        self.spring(0.42, 0.0)
+    }
+}
+
+/// `over` painted on an opaque `under`, the way the window blends: in sRGB.
+pub fn blend(over: Color, under: Color) -> Color {
+    let f = |over_c: f32, under_c: f32| {
+        let (o, u) = (srgb_encode(over_c), srgb_encode(under_c));
+        srgb_decode(u + (o - u) * over.a)
+    };
+    Color {
+        r: f(over.r, under.r),
+        g: f(over.g, under.g),
+        b: f(over.b, under.b),
+        a: 1.0,
+    }
+}
+
+pub fn mix(a: Color, b: Color, k: f32) -> Color {
+    let f = |x: f32, y: f32| x + (y - x) * k;
+    Color {
+        r: f(a.r, b.r),
+        g: f(a.g, b.g),
+        b: f(a.b, b.b),
+        a: f(a.a, b.a),
+    }
+}
+
+pub fn contrast(a: Color, b: Color) -> f32 {
+    let (a, b) = (a.luminance(), b.luminance());
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 fn c(value: &str) -> Color {
@@ -99,8 +178,8 @@ fn accent_palette(family: BaseFamily, accent: &str) -> Option<AccentPalette> {
         gradient_end: c(gradient_end),
     };
     Some(match (family, accent) {
-        (BaseFamily::Light, "sunset") => p("#c24d28", "#ffffff", "#f7e3db", "#f2b84b", "#e85d8a"),
-        (BaseFamily::Dark, "sunset") => p("#f07a4a", "#161619", "#3a2a24", "#f3c15b", "#f06a9a"),
+        (BaseFamily::Light, "sunset") => p("#c4481f", "#ffffff", "#f9e6de", "#f2b84b", "#e85d8a"),
+        (BaseFamily::Dark, "sunset") => p("#ff8a5c", "#161619", "#3d2a22", "#f3c15b", "#f06a9a"),
         (BaseFamily::Wavestorm, "sunset") => {
             p("#ff2e88", "#07070a", "#2a1020", "#ffb347", "#ff2e88")
         }
@@ -162,41 +241,45 @@ impl ThemeTokens {
             uppercase_mono: false,
             grid_lines: false,
             spacing: 1.0,
-            window_bg: c("#f4f4f5"),
-            toolbar_bg: c("#f7f7f8"),
-            sidebar_bg: c("#ececee"),
-            sidebar_border: c("#dcdce1"),
-            tab_hover_bg: c("#e2e2e6"),
-            tab_active_bg: c("#e4e4e8"),
-            tab_text: c("#1c1c1e"),
-            tab_text_muted: c("#5e5e66"),
-            page_bg: c("#f4f4f5"),
+            window_bg: c("#ebebea"),
+            toolbar_bg: c("#ebebea"),
+            sidebar_bg: c("#ebebea"),
+            sidebar_border: c("#00000017"),
+            tab_hover_bg: c("#0000000b"),
+            tab_active_bg: c("#ffffff"),
+            tab_text: c("#1a1a1a"),
+            tab_text_muted: c("#565654"),
+            page_bg: c("#ffffff"),
             page_card_bg: c("#ffffff"),
-            page_card_border: c("#d4d4da"),
-            text: c("#1c1c1e"),
-            text_secondary: c("#55555e"),
-            text_muted: c("#5e5e68"),
-            address_bg: c("#e9e9ec"),
-            address_border: c("#e9e9ec"),
-            address_text: c("#1c1c1e"),
-            address_placeholder: c("#666670"),
-            control_hover: c("#e5e5e9"),
-            control_pressed: c("#d9d9df"),
-            divider: c("#dcdce1"),
-            accent: c("#c24d28"),
+            page_card_border: c("#00000017"),
+            raised: c("#ffffff"),
+            scrim: c("#00000040"),
+            text: c("#1a1a1a"),
+            text_secondary: c("#565654"),
+            text_muted: c("#646462"),
+            address_bg: c("#0000000e"),
+            address_border: c("#00000000"),
+            address_text: c("#1a1a1a"),
+            address_placeholder: c("#61615f"),
+            control_hover: c("#0000000b"),
+            control_pressed: c("#00000014"),
+            divider: c("#00000017"),
+            accent: c("#c4481f"),
             accent_text: c("#ffffff"),
-            accent_soft: c("#f7e3db"),
+            accent_soft: c("#f9e6de"),
             gradient_start: c("#f2b84b"),
             gradient_end: c("#e85d8a"),
             danger: c("#c0362c"),
-            grid_line: c("#e4e4e8"),
-            radius_window: 10.0,
-            radius_card: 8.0,
-            radius_tab: 8.0,
-            radius_address: 8.0,
-            radius_button: 6.0,
+            grid_line: c("#0000000a"),
+            radius_window: 16.0,
+            radius_card: 10.0,
+            radius_tab: 9.0,
+            radius_address: 10.0,
+            radius_button: 10.0,
             font_sans: "Inter".to_string(),
             font_mono: "ui-monospace".to_string(),
+            motion: Motion::Full,
+            shell_alpha: 1.0,
         }
     }
 
@@ -208,41 +291,45 @@ impl ThemeTokens {
             uppercase_mono: false,
             grid_lines: false,
             spacing: 1.0,
-            window_bg: c("#1b1b1f"),
-            toolbar_bg: c("#222227"),
-            sidebar_bg: c("#1e1e23"),
-            sidebar_border: c("#30303a"),
-            tab_hover_bg: c("#2d2d35"),
-            tab_active_bg: c("#383842"),
-            tab_text: c("#f1f1f4"),
-            tab_text_muted: c("#a4a4b0"),
-            page_bg: c("#161619"),
-            page_card_bg: c("#17171b"),
-            page_card_border: c("#363642"),
-            text: c("#f1f1f4"),
-            text_secondary: c("#b4b4c0"),
-            text_muted: c("#a6a6b2"),
-            address_bg: c("#282830"),
-            address_border: c("#3d3d4a"),
-            address_text: c("#f1f1f4"),
-            address_placeholder: c("#a0a0ac"),
-            control_hover: c("#30303a"),
-            control_pressed: c("#3c3c48"),
-            divider: c("#30303a"),
-            accent: c("#f07a4a"),
+            window_bg: c("#161617"),
+            toolbar_bg: c("#161617"),
+            sidebar_bg: c("#161617"),
+            sidebar_border: c("#ffffff17"),
+            tab_hover_bg: c("#ffffff0f"),
+            tab_active_bg: c("#2f2f31"),
+            tab_text: c("#f2f2f0"),
+            tab_text_muted: c("#b0b0ae"),
+            page_bg: c("#1f1f20"),
+            page_card_bg: c("#1f1f20"),
+            page_card_border: c("#ffffff17"),
+            raised: c("#2a2a2b"),
+            scrim: c("#00000073"),
+            text: c("#f2f2f0"),
+            text_secondary: c("#b0b0ae"),
+            text_muted: c("#a3a3a1"),
+            address_bg: c("#ffffff12"),
+            address_border: c("#00000000"),
+            address_text: c("#f2f2f0"),
+            address_placeholder: c("#a0a09e"),
+            control_hover: c("#ffffff0f"),
+            control_pressed: c("#ffffff1c"),
+            divider: c("#ffffff17"),
+            accent: c("#ff8a5c"),
             accent_text: c("#161619"),
-            accent_soft: c("#3a2a24"),
+            accent_soft: c("#3d2a22"),
             gradient_start: c("#f3c15b"),
             gradient_end: c("#f06a9a"),
             danger: c("#ff6b61"),
-            grid_line: c("#2a2a34"),
-            radius_window: 10.0,
-            radius_card: 8.0,
-            radius_tab: 8.0,
-            radius_address: 8.0,
-            radius_button: 6.0,
+            grid_line: c("#ffffff0a"),
+            radius_window: 16.0,
+            radius_card: 10.0,
+            radius_tab: 9.0,
+            radius_address: 10.0,
+            radius_button: 10.0,
             font_sans: "Inter".to_string(),
             font_mono: "ui-monospace".to_string(),
+            motion: Motion::Full,
+            shell_alpha: 1.0,
         }
     }
 
@@ -255,16 +342,18 @@ impl ThemeTokens {
             grid_lines: true,
             spacing: 1.0,
             window_bg: c("#07070a"),
-            toolbar_bg: c("#0b0b10"),
-            sidebar_bg: c("#09090d"),
+            toolbar_bg: c("#07070a"),
+            sidebar_bg: c("#07070a"),
             sidebar_border: c("#1c1c28"),
             tab_hover_bg: c("#15151f"),
-            tab_active_bg: c("#101018"),
+            tab_active_bg: c("#171722"),
             tab_text: c("#f7f7fb"),
             tab_text_muted: c("#9f9fb0"),
-            page_bg: c("#050508"),
-            page_card_bg: c("#08080c"),
+            page_bg: c("#0a0a0f"),
+            page_card_bg: c("#0a0a0f"),
             page_card_border: c("#222232"),
+            raised: c("#0f0f16"),
+            scrim: c("#000000a6"),
             text: c("#f7f7fb"),
             text_secondary: c("#b0b0c0"),
             text_muted: c("#88889e"),
@@ -289,6 +378,56 @@ impl ThemeTokens {
             radius_button: 0.0,
             font_sans: "ui-monospace".to_string(),
             font_mono: "ui-monospace".to_string(),
+            motion: Motion::Full,
+            shell_alpha: 1.0,
+        }
+    }
+}
+
+/// Opacity for an amount of 0 to 100. The floor keeps labels readable.
+pub fn shell_alpha(amount: f32) -> f32 {
+    1.0 - 0.34 * (amount / 100.0).clamp(0.0, 1.0)
+}
+
+impl ThemeTokens {
+    /// The shell colour as painted, see-through when the setting asks for it.
+    pub fn shell(&self) -> Color {
+        self.window_bg.alpha(self.window_bg.a * self.shell_alpha)
+    }
+
+    /// Use solid shell colours. For desktops without transparency.
+    pub fn solid(&mut self) {
+        self.shell_alpha = 1.0;
+    }
+
+    /// Any wallpaper can sit behind a see-through shell, so push the labels on
+    /// it towards black or white until they hold 4.5:1 over the worst one.
+    pub fn secure_labels(&mut self) {
+        if self.shell_alpha >= 1.0 {
+            return;
+        }
+        let pole = if self.dark {
+            Color::WHITE
+        } else {
+            Color::BLACK
+        };
+        let shell = self.shell();
+        let worst = blend(shell, pole);
+        // Hover sits on top and moves the ground towards the label as well.
+        let worst = blend(self.tab_hover_bg, worst);
+        for ink in [
+            &mut self.tab_text,
+            &mut self.tab_text_muted,
+            &mut self.address_text,
+            &mut self.address_placeholder,
+        ] {
+            let base = *ink;
+            for step in 0..=20 {
+                *ink = mix(base, pole, step as f32 / 20.0);
+                if contrast(*ink, worst) >= 4.5 {
+                    break;
+                }
+            }
         }
     }
 }
@@ -391,6 +530,9 @@ fn apply_theme_file(mut tokens: ThemeTokens, file: &ThemeFileConfig, name: &str)
     if let Some(spacing) = file.spacing {
         tokens.spacing = spacing;
     }
+    if let Some(amount) = file.transparency {
+        tokens.shell_alpha = shell_alpha(amount);
+    }
     if let Some(font_sans) = &file.font_sans {
         tokens.font_sans = font_sans.clone();
     }
@@ -413,6 +555,8 @@ fn apply_theme_file(mut tokens: ThemeTokens, file: &ThemeFileConfig, name: &str)
             "page_bg" => tokens.page_bg = color,
             "page_card_bg" => tokens.page_card_bg = color,
             "page_card_border" => tokens.page_card_border = color,
+            "raised" => tokens.raised = color,
+            "scrim" => tokens.scrim = color,
             "text" => tokens.text = color,
             "text_secondary" => tokens.text_secondary = color,
             "text_muted" => tokens.text_muted = color,
@@ -578,11 +722,6 @@ mod tests {
         assert_eq!(ThemeTokens::neutral_light().spacing, 1.0);
     }
 
-    fn contrast(a: Color, b: Color) -> f32 {
-        let (a, b) = (a.luminance(), b.luminance());
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
-    }
-
     #[test]
     fn text_tokens_meet_wcag_aa_contrast() {
         for t in [
@@ -616,14 +755,43 @@ mod tests {
                 ("accent_text/accent", t.accent_text, t.accent),
                 ("danger/card", t.danger, t.page_card_bg),
                 ("danger/page", t.danger, t.page_bg),
+                ("text/raised", t.text, t.raised),
+                ("text_muted/raised", t.text_muted, t.raised),
+                ("accent/card", t.accent, t.page_card_bg),
             ];
             for (name, fg, bg) in pairs {
-                let ratio = contrast(fg, bg);
+                let under = if name.ends_with("hover") || name.ends_with("pressed") {
+                    t.page_card_bg
+                } else {
+                    t.window_bg
+                };
+                let ratio = contrast(fg, blend(bg, under));
                 assert!(
                     ratio >= 4.5,
                     "{}: {name} contrast {ratio:.2} is below 4.5",
                     t.name
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn labels_stay_readable_over_any_wallpaper() {
+        for mut t in [
+            ThemeTokens::neutral_light(),
+            ThemeTokens::neutral_dark(),
+            ThemeTokens::wavestorm(),
+        ] {
+            for amount in [0.0, 25.0, 50.0, 100.0] {
+                t.shell_alpha = shell_alpha(amount);
+                t.secure_labels();
+                for wall in [Color::BLACK, Color::WHITE] {
+                    let ground = blend(t.tab_hover_bg, blend(t.shell(), wall));
+                    for ink in [t.tab_text, t.tab_text_muted, t.address_placeholder] {
+                        let ratio = contrast(ink, ground);
+                        assert!(ratio >= 4.5, "{} at {amount}: {ratio:.2}", t.name);
+                    }
+                }
             }
         }
     }

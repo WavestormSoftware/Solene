@@ -7,6 +7,7 @@ use rune::{
 use solene_core::{Density, SidebarSide, TabState};
 
 use crate::icons::{PIN, PIN_OFF, PLUS, X};
+use crate::shell::Shell;
 use crate::state::{State, host_of_url};
 use crate::theme::ThemeTokens;
 use crate::view::widgets::{
@@ -35,7 +36,7 @@ fn tab_display_title(tab: &TabState) -> String {
     }
 }
 
-pub(crate) fn sidebar(s: &State, t: &ThemeTokens, _cx: &mut Cx<State>) -> El {
+pub(crate) fn sidebar(s: &State, t: &ThemeTokens, _cx: &mut Cx<Shell>) -> El {
     let width = s.effective_sidebar_width();
     let collapsed = s.config.layout.collapsed;
     let side = s.config.layout.sidebar_side;
@@ -177,7 +178,7 @@ fn collapsed_sidebar(s: &State, t: &ThemeTokens) -> El {
                 .press(t.control_pressed)
                 .focusable(true)
                 .press_on_return()
-                .on_press(|s: &mut State, _tx: &mut Tx| s.new_tab())
+                .on_press(crate::shell::on(|s: &mut State, _tx: &mut Tx| s.new_tab()))
                 .child(icon(&PLUS, 16.0).color(t.tab_text_muted).a11y_hidden()),
             t,
             plus_focused,
@@ -238,16 +239,20 @@ fn tab_row(s: &State, t: &ThemeTokens, tab: &TabState, row_h: f32) -> El {
         .hover(if active { fill } else { t.tab_hover_bg })
         .press(t.control_pressed)
         .press_on_return()
-        .on_press(move |s: &mut State, _tx: &mut Tx| s.select_tab(id))
-        .on_hover_change(move |s: &mut State, inside: bool, _tx: &mut Tx| {
-            if inside {
-                if s.hovered_tab != Some(id) {
-                    s.hovered_tab = Some(id);
+        .on_press(crate::shell::on(move |s: &mut State, _tx: &mut Tx| {
+            s.select_tab(id)
+        }))
+        .on_hover_change(crate::shell::on1(
+            move |s: &mut State, inside: bool, _tx: &mut Tx| {
+                if inside {
+                    if s.hovered_tab != Some(id) {
+                        s.hovered_tab = Some(id);
+                    }
+                } else if s.hovered_tab == Some(id) {
+                    s.hovered_tab = None;
                 }
-            } else if s.hovered_tab == Some(id) {
-                s.hovered_tab = None;
-            }
-        })
+            },
+        ))
         .a11y_action(
             "pin",
             if pinned { "Unpin tab" } else { "Pin tab" },
@@ -335,7 +340,9 @@ fn collapsed_tab(s: &State, t: &ThemeTokens, tab: &TabState) -> El {
         })
         .press(t.control_pressed)
         .press_on_return()
-        .on_press(move |s: &mut State, _tx: &mut Tx| s.select_tab(id))
+        .on_press(crate::shell::on(move |s: &mut State, _tx: &mut Tx| {
+            s.select_tab(id)
+        }))
         .a11y_action(
             "pin",
             if pinned { "Unpin tab" } else { "Pin tab" },
@@ -363,7 +370,7 @@ fn new_tab_row(s: &State, t: &ThemeTokens, row_h: f32) -> El {
         .press(t.control_pressed)
         .focusable(true)
         .press_on_return()
-        .on_press(|s: &mut State, _tx: &mut Tx| s.new_tab())
+        .on_press(crate::shell::on(|s: &mut State, _tx: &mut Tx| s.new_tab()))
         .child(icon(&PLUS, 15.0).color(t.tab_text_muted).a11y_hidden())
         .child(
             ui_text("New Tab", t, 12.5, 450.0, t.tab_text_muted)
@@ -392,33 +399,35 @@ fn sidebar_grip(s: &State, t: &ThemeTokens, side: SidebarSide) -> El {
         .hover(t.divider)
         .press(t.control_pressed)
         .focusable(true)
-        .on_drag(
+        .on_drag(crate::shell::on_drag(
             move |s: &mut State, drag: &mut Drag, _tx: &mut Tx| match drag.phase {
                 Phase::Down => s.sidebar_drag_start(),
                 Phase::Move => s.sidebar_drag_to(drag.dx),
                 Phase::Up => {}
             },
-        )
-        .on_key(move |s: &mut State, ev: &KeyEvent, _tx: &mut Tx| {
-            let delta = match ev.key {
-                Key::Left => {
-                    if side == SidebarSide::Left {
-                        -10.0
-                    } else {
-                        10.0
+        ))
+        .on_key(crate::shell::on_key(
+            move |s: &mut State, ev: &KeyEvent, _tx: &mut Tx| {
+                let delta = match ev.key {
+                    Key::Left => {
+                        if side == SidebarSide::Left {
+                            -10.0
+                        } else {
+                            10.0
+                        }
                     }
-                }
-                Key::Right => {
-                    if side == SidebarSide::Left {
-                        10.0
-                    } else {
-                        -10.0
+                    Key::Right => {
+                        if side == SidebarSide::Left {
+                            10.0
+                        } else {
+                            -10.0
+                        }
                     }
-                }
-                _ => return false,
-            };
-            s.resize_sidebar_by(delta);
-            true
-        });
+                    _ => return false,
+                };
+                s.resize_sidebar_by(delta);
+                true
+            },
+        ));
     focus_border(grip, t, focused, None)
 }

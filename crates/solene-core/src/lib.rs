@@ -1,9 +1,12 @@
 pub mod actions;
 pub mod config;
 pub mod ids;
+pub mod keys;
+pub mod settings;
 pub mod settings_edit;
 pub mod state;
 pub mod storage;
+pub mod trail;
 
 pub use actions::{ACTIONS, ActionSpec, action, action_label, default_chords};
 pub use config::{
@@ -16,9 +19,11 @@ pub use ids::{
     AuthId, ClipboardReadId, DownloadPathId, FilePickerId, FrameId, PermissionId, RequestId, TabId,
     ViewId, WindowId,
 };
+pub use settings::{Kind, SETTINGS, Section, Setting, Value, setting};
 pub use settings_edit::update_config_text;
-pub use state::{BrowserState, LoadState, NavigationState, TabState, WindowSet, WindowState};
+pub use state::{BrowserState, LoadState, NavigationState, TabState};
 pub use storage::{
-    Bookmark, BookmarkStore, SessionStore, SessionTab, SessionWindow, default_data_dir,
-    parse_bookmark_html, write_atomic,
+    Bookmark, BookmarkStore, SessionStore, SessionTab, SessionWindow, attr_value, decode_entities,
+    default_data_dir, parse_bookmark_html, write_atomic,
 };
+pub use trail::{Step, Trail};

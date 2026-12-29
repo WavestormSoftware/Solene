@@ -30,7 +30,7 @@ fn key_chords_and_actions_follow_config_with_fallbacks() {
     );
     assert_eq!(
         action_for_key(&state, &ctrl_key(Key::Text("s".to_string()))).as_deref(),
-        Some("sidebar.toggle")
+        Some("page.save")
     );
     assert_eq!(
         action_for_key(&state, &ctrl_key(Key::Text("w".to_string()))).as_deref(),
@@ -92,7 +92,10 @@ fn key_chords_and_actions_follow_config_with_fallbacks() {
         Some("ui.dismiss")
     );
 
-    state.config.keys.remove("ctrl+t");
+    state
+        .config
+        .keys
+        .insert("ctrl+t".to_string(), "none".to_string());
     state
         .config
         .keys
@@ -103,11 +106,8 @@ fn key_chords_and_actions_follow_config_with_fallbacks() {
     );
     assert_eq!(action_for_key(&state, &ctrl_key(Key::Command('t'))), None);
 
-    assert_eq!(format_chord("ctrl+shift+tab"), "Ctrl+Shift+Tab");
-    assert_eq!(format_chord("alt+left"), "Alt+Left");
-    assert_eq!(format_chord("ctrl+l"), "Ctrl+L");
     assert_eq!(
         state.shortcut_label("sidebar.toggle").as_deref(),
-        Some("Ctrl+S")
+        Some("Ctrl+\\")
     );
 }

@@ -2,88 +2,20 @@
 //! Owned by the phase 3 session/history/bookmarks builder.
 
 use super::*;
-use solene_core::{SessionStore, SessionTab, SessionWindow};
+use solene_core::Trail;
 use solene_engine::HistoryEntry;
-use std::collections::{HashMap, VecDeque};
+use solene_store::{SessionTab, SessionWindow};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-
-pub(crate) const MAX_CLOSED_TABS: usize = 20;
-
-enum SessionWriteCommand {
-    Write(Vec<SessionWindow>),
-    Flush(mpsc::Sender<()>),
-}
-
-pub(crate) struct SessionWriter {
-    tx: mpsc::Sender<SessionWriteCommand>,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
-
-impl SessionWriter {
-    fn spawn(path: PathBuf) -> Self {
-        let (tx, rx) = mpsc::channel::<SessionWriteCommand>();
-        let handle = std::thread::Builder::new()
-            .name("solene-session-io".to_string())
-            .spawn(move || {
-                let mut store = SessionStore::new(path);
-                while let Ok(cmd) = rx.recv() {
-                    match cmd {
-                        SessionWriteCommand::Write(mut latest) => {
-                            let mut flush_waiters = Vec::new();
-                            while let Ok(next) = rx.try_recv() {
-                                match next {
-                                    SessionWriteCommand::Write(newer) => latest = newer,
-                                    SessionWriteCommand::Flush(ack) => flush_waiters.push(ack),
-                                }
-                            }
-                            let _ = store.set_windows(latest);
-                            for ack in flush_waiters {
-                                let _ = ack.send(());
-                            }
-                        }
-                        SessionWriteCommand::Flush(ack) => {
-                            let _ = ack.send(());
-                        }
-                    }
-                }
-            })
-            .ok();
-        Self { tx, handle }
-    }
-
-    fn enqueue(&self, windows: Vec<SessionWindow>) -> bool {
-        self.tx.send(SessionWriteCommand::Write(windows)).is_ok()
-    }
-
-    fn flush(&self) {
-        let (ack_tx, ack_rx) = mpsc::channel();
-        if self.tx.send(SessionWriteCommand::Flush(ack_tx)).is_ok() {
-            let _ = ack_rx.recv();
-        }
-    }
-}
-
-impl Drop for SessionWriter {
-    fn drop(&mut self) {
-        // Channel closes when `self.tx` drops; join after flushing so exit does
-        // not leave an in-flight write running during process teardown.
-        self.flush();
-        if let Some(handle) = self.handle.take() {
-            drop(handle);
-        }
-    }
-}
 
 #[derive(Default)]
 pub(crate) struct SessionUi {
-    pub(crate) session_store: Option<SessionStore>,
-    pub(crate) session_writer: Option<SessionWriter>,
-    pub(crate) closed_tabs: VecDeque<ClosedTab>,
-    pub(crate) lazy_tabs: HashMap<TabId, String>,
-    pub(crate) last_session_windows: Option<Vec<SessionWindow>>,
-    pub(crate) session_dirty: bool,
-    pub(crate) session_save_at: Option<f64>,
+    saved: Option<SessionWindow>,
+    save_at: Option<f64>,
+    /// Views whose kept state is older than the page.
+    pub(super) snapshots_due: HashSet<ViewId>,
+    snapshots_at: Option<f64>,
+    /// The tab whose next page came from the address bar.
+    pub(super) typed: Option<(TabId, String)>,
     pub(crate) history_entries: Vec<HistoryEntry>,
     pub(crate) history_loaded: bool,
     pub(crate) history_query: String,
@@ -97,21 +29,7 @@ pub(crate) struct SessionUi {
     pub(crate) import_status: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ClosedTab {
-    pub(crate) url: String,
-    pub(crate) title: String,
-    pub(crate) pinned: bool,
-}
-
 impl SessionUi {
-    pub(crate) fn new(session_store: SessionStore) -> Self {
-        Self {
-            session_store: Some(session_store),
-            ..Self::default()
-        }
-    }
-
     pub(crate) fn history_loading(&self) -> bool {
         self.history_pending.is_some() && !self.history_loaded
     }
@@ -169,216 +87,280 @@ pub(crate) fn expand_user_path(input: &str) -> PathBuf {
     PathBuf::from(trimmed)
 }
 
+/// A tab's trail and the engine's state of its page in one piece.
+fn pack(trail: &Trail, snapshot: Option<&[u8]>) -> Option<Arc<[u8]>> {
+    let mut trail = serde_json::to_vec(trail).ok()?;
+    let mut bytes = u32::try_from(trail.len()).ok()?.to_le_bytes().to_vec();
+    bytes.append(&mut trail);
+    bytes.extend_from_slice(snapshot.unwrap_or_default());
+    Some(bytes.into())
+}
+
+fn unpack(bytes: &[u8]) -> Option<(Trail, Option<Arc<[u8]>>)> {
+    let (length, rest) = bytes.split_first_chunk::<4>()?;
+    let (trail, snapshot) = rest.split_at_checked(u32::from_le_bytes(*length) as usize)?;
+    let trail: Trail = serde_json::from_slice(trail).ok()?;
+    let snapshot = (!snapshot.is_empty()).then(|| snapshot.into());
+    trail.is_valid().then_some((trail, snapshot))
+}
+
 impl State {
-    fn session_windows_snapshot(&self) -> Vec<SessionWindow> {
-        let active_id = self.browser.active_tab_id();
-        let mut tabs = Vec::new();
-        let mut active = 0usize;
-        for tab in &self.browser.tabs {
-            if tab.private {
-                continue;
-            }
-            let url = tab.url.trim();
-            if url.is_empty() {
-                continue;
-            }
-            if active_id == Some(tab.id) {
-                active = tabs.len();
-            }
-            tabs.push(SessionTab {
-                url: tab.url.clone(),
-                title: tab.title.clone(),
-                pinned: tab.pinned,
-            });
-        }
-        if tabs.is_empty() {
-            Vec::new()
-        } else {
-            vec![SessionWindow { tabs, active }]
+    fn session_tab(&self, tab: &TabState) -> SessionTab {
+        SessionTab {
+            id: tab.id.get(),
+            url: tab.url.clone(),
+            title: tab.title.clone(),
+            pinned: tab.pinned,
+            group: tab.group,
+            last_active: tab.last_active,
+            muted: tab.muted,
+            scroll: (0.0, 0.0),
+            history: pack(&tab.trail, tab.snapshot.as_deref()),
         }
     }
 
+    fn session_window(&self) -> SessionWindow {
+        let tabs: Vec<_> = self
+            .browser
+            .tabs
+            .iter()
+            .filter(|tab| !tab.private)
+            .collect();
+        SessionWindow {
+            id: u64::from(self.window_id),
+            geometry: None,
+            active: tabs
+                .iter()
+                .position(|tab| Some(tab.id) == self.browser.active_tab_id())
+                .unwrap_or(0),
+            tabs: tabs.into_iter().map(|tab| self.session_tab(tab)).collect(),
+        }
+    }
+
+    fn restored_tab(&mut self, saved: SessionTab) -> TabId {
+        let id = self.browser.new_tab(saved.url, saved.title);
+        let private = self.private_window;
+        if let Some(tab) = self.browser.tab_mut(id) {
+            tab.private = private;
+            tab.pinned = saved.pinned;
+            tab.group = saved.group.filter(|_| !saved.pinned);
+            tab.muted = saved.muted;
+            tab.last_active = saved.last_active;
+            if let Some((trail, snapshot)) = saved.history.as_deref().and_then(unpack) {
+                tab.trail = trail;
+                tab.snapshot = snapshot;
+                if tab.snapshot.is_none() {
+                    tab.trail.forget_engine_entries();
+                }
+            }
+            tab.sync_history_flags();
+        }
+        id
+    }
+
+    /// Open what was open last time. The other windows come back through
+    /// [`crate::shell::Ask`].
     pub(crate) fn restore_session_on_start(&mut self) {
-        if self.private_window {
+        if self.private_window || self.config.text("general.startup") != "restore" {
             return;
         }
-        let saved = self
-            .session
-            .session_store
-            .as_ref()
-            .and_then(|store| store.windows().first().cloned());
-        self.session.lazy_tabs.clear();
-        self.session.session_dirty = false;
-        self.session.session_save_at = None;
+        let mut windows = self.store.session().previous().to_vec();
+        windows.retain(|window| !window.tabs.is_empty());
+        let mut windows = windows.into_iter();
+        if let Some(first) = windows.next() {
+            self.restore_window(first);
+        }
+        for window in windows {
+            self.ask(crate::shell::Ask::Window(crate::shell::Open::Session(
+                window,
+            )));
+        }
+    }
 
-        if let Some(window) = saved
-            && !window.tabs.is_empty()
-        {
-            self.browser.tabs.clear();
-            self.browser.active_tab = None;
-            let active_index = window.active.min(window.tabs.len().saturating_sub(1));
-            let mut active_tab: Option<(TabId, String, String, bool)> = None;
-            for (index, saved_tab) in window.tabs.iter().enumerate() {
-                let url = if saved_tab.url.trim().is_empty() {
-                    TabState::NEW_TAB_URL.to_string()
-                } else {
-                    saved_tab.url.clone()
-                };
-                let is_new = is_new_tab_url(&url);
-                let internal = internal_page_title(&url).is_some();
-                let title = if !saved_tab.title.trim().is_empty() {
-                    saved_tab.title.clone()
-                } else if let Some(title) = internal_page_title(&url) {
-                    title.to_string()
-                } else {
-                    fallback_title(&url)
-                };
-                let id = self.browser.new_tab(url.clone(), title.clone());
-                if saved_tab.pinned {
-                    self.browser.set_pinned(id, true);
-                }
-                if index != active_index && !is_new && !internal {
-                    self.session.lazy_tabs.insert(id, url.clone());
-                }
-                if index == active_index {
-                    active_tab = Some((id, url, title, is_new));
-                }
-            }
-            if let Some((id, url, title, is_new)) = active_tab {
-                self.browser.select_tab(id);
-                if !is_new {
-                    self.navigate_tab(id, url.clone());
-                    if let Some(tab) = self.browser.tab_mut(id)
-                        && !title.trim().is_empty()
-                    {
-                        tab.title = title;
-                    }
-                }
-                let active_url = self
-                    .browser
-                    .active_tab()
-                    .map(|tab| tab.url.clone())
-                    .unwrap_or_default();
-                if active_url.starts_with("solene://history") {
-                    // `navigate_tab` already prepared the history page and sent
-                    // the initial HistoryList request.
-                    self.session.history_page_open = true;
-                } else if active_url.starts_with("solene://bookmarks") {
-                    self.session.bookmarks_page_open = true;
-                }
+    pub(crate) fn restore_window(&mut self, window: SessionWindow) {
+        self.browser.tabs.clear();
+        self.browser.active_tab = None;
+        let active = window.active.min(window.tabs.len().saturating_sub(1));
+        let ids: Vec<_> = window
+            .tabs
+            .into_iter()
+            .map(|tab| self.restored_tab(tab))
+            .collect();
+        if let Some(id) = ids.get(active) {
+            self.select_tab(*id);
+            if let Some(tab) = self
+                .browser
+                .active_tab()
+                .filter(|tab| !tab.trail.shows_web())
+            {
+                let url = tab.url.clone();
+                self.prepare_internal_page(&url);
             }
         }
-
-        let current = self.session_windows_snapshot();
-        self.session.last_session_windows = Some(current);
     }
 
     pub(crate) fn save_session_on_exit(&mut self) {
         if self.private_window {
             return;
         }
-        if let Some(writer) = &self.session.session_writer {
-            writer.flush();
-        }
-        let windows = self.session_windows_snapshot();
-        if let Some(store) = self.session.session_store.as_mut() {
-            let _ = store.set_windows(windows.clone());
-        }
-        self.session.last_session_windows = Some(windows);
-        self.session.session_dirty = false;
-        self.session.session_save_at = None;
+        self.save_session(self.session_window());
+        self.store.flush();
     }
 
-    #[cfg(test)]
-    pub(crate) fn flush_session_writer(&self) {
-        if let Some(writer) = &self.session.session_writer {
-            writer.flush();
-        }
+    fn save_session(&mut self, window: SessionWindow) {
+        self.session.saved = Some(window.clone());
+        self.session.save_at = None;
+        let windows = match &self.hub {
+            Some(hub) => hub.session(self.window_id, Some(window)),
+            None => vec![window],
+        };
+        self.store.session().save(windows);
     }
 
     pub(crate) fn session_tick(&mut self, t: f64) -> bool {
         if self.private_window {
             return false;
         }
-        let current = self.session_windows_snapshot();
-        if self.session.last_session_windows.as_ref() != Some(&current) {
-            self.session.last_session_windows = Some(current);
-            self.session.session_dirty = true;
-            self.session.session_save_at = Some(t + 1.0);
-        }
-        if self.session.session_dirty
-            && self
-                .session
-                .session_save_at
-                .is_some_and(|deadline| t >= deadline)
-        {
-            let windows = self
-                .session
-                .last_session_windows
-                .clone()
-                .unwrap_or_default();
-            let path = self
-                .session
-                .session_store
-                .as_ref()
-                .map(|store| store.path().to_path_buf())
-                .filter(|path| !path.as_os_str().is_empty());
-            if let Some(path) = path {
-                let writer = self
-                    .session
-                    .session_writer
-                    .get_or_insert_with(|| SessionWriter::spawn(path));
-                if !writer.enqueue(windows.clone())
-                    && let Some(store) = self.session.session_store.as_mut()
-                {
-                    let _ = store.set_windows(windows);
+        self.refresh_snapshots(t);
+        match self.session.save_at {
+            None => {
+                let window = self.session_window();
+                if self.session.saved.as_ref() != Some(&window) {
+                    self.session.save_at = Some(t + 1.0);
                 }
-            } else if let Some(store) = self.session.session_store.as_mut() {
-                let _ = store.set_windows(windows);
             }
-            self.session.session_dirty = false;
-            self.session.session_save_at = None;
+            Some(at) if t >= at => self.save_session(self.session_window()),
+            Some(_) => {}
         }
         false
     }
 
+    /// Ask the engine for the state of pages that moved, a little later so
+    /// that a chain of redirects costs one question.
+    fn refresh_snapshots(&mut self, t: f64) {
+        if self.session.snapshots_due.is_empty() {
+            return;
+        }
+        if t < *self.session.snapshots_at.get_or_insert(t + 1.5) {
+            return;
+        }
+        self.session.snapshots_at = None;
+        for view_id in std::mem::take(&mut self.session.snapshots_due) {
+            if self.tab_for_view(view_id).is_some() {
+                self.take_snapshot(view_id, |_, _| {});
+            }
+        }
+    }
+
+    /// Keep the state of a page in its tab, then go on.
+    pub(crate) fn take_snapshot(
+        &mut self,
+        view_id: ViewId,
+        then: impl FnOnce(&mut State, bool) + 'static,
+    ) {
+        self.query(
+            |request_id| EngineCommand::SnapshotView {
+                request_id,
+                view_id,
+            },
+            move |s, event| {
+                let state = match event {
+                    EngineEvent::ViewSnapshot { state, .. } if !state.is_empty() => state,
+                    _ => return then(s, false),
+                };
+                if let Some(id) = s.tab_for_view(view_id)
+                    && let Some(tab) = s.browser.tab_mut(id)
+                {
+                    tab.snapshot = Some(state.into());
+                }
+                then(s, true);
+            },
+        );
+    }
+
+    /// Free the memory of a tab in the background. It loads again, where it
+    /// was, when it is selected.
+    pub(crate) fn put_to_sleep(&mut self, id: TabId) {
+        let Some(view_id) = self
+            .browser
+            .tab(id)
+            .filter(|_| self.browser.active_tab_id() != Some(id))
+            .and_then(|tab| tab.view)
+        else {
+            return;
+        };
+        self.take_snapshot(view_id, move |s, _| {
+            // The user can have come back to it, or closed it, by now.
+            if s.browser.active_tab_id() == Some(id) || s.tab_for_view(view_id) != Some(id) {
+                return;
+            }
+            s.browser.set_view(id, None);
+            if let Some(tab) = s.browser.tab_mut(id) {
+                if tab.snapshot.is_none() {
+                    tab.trail.forget_engine_entries();
+                }
+                tab.navigation.load = LoadState::Loaded;
+                tab.sync_history_flags();
+            }
+            s.forget_view(view_id);
+            s.tell(|request_id| EngineCommand::CloseView {
+                request_id,
+                view_id,
+            });
+            s.maybe_send_extension_window_report();
+        });
+    }
+
+    pub(super) fn remember_closed_tab(&mut self, id: TabId) {
+        let Some(index) = self.browser.index_of(id) else {
+            return;
+        };
+        let tab = &self.browser.tabs[index];
+        if tab.is_new_tab() && !tab.trail.has_web() {
+            return;
+        }
+        let item = solene_store::ClosedItem::Tab {
+            tab: self.session_tab(tab),
+            window: u64::from(self.window_id),
+            index,
+        };
+        self.store.closed().push(item);
+    }
+
+    pub(super) fn remember_closed_window(&mut self) {
+        let window = self.session_window();
+        if !self.private_window && window.tabs.iter().any(|tab| !is_new_tab_url(&tab.url)) {
+            self.store
+                .closed()
+                .push(solene_store::ClosedItem::Window(window));
+        }
+        if let Some(hub) = &self.hub {
+            let rest = hub.session(self.window_id, None);
+            self.store.session().save(rest);
+        }
+    }
+
     pub(crate) fn reopen_closed_tab(&mut self) {
-        if self.private_window {
-            return;
-        }
-        let Some(closed) = self.session.closed_tabs.pop_back() else {
-            return;
-        };
-        self.release_page_input();
-        let url = if closed.url.trim().is_empty() {
-            TabState::NEW_TAB_URL.to_string()
-        } else {
-            closed.url.clone()
-        };
-        let is_new = is_new_tab_url(&url);
-        let title = if !closed.title.trim().is_empty() {
-            closed.title.clone()
-        } else if let Some(title) = internal_page_title(&url) {
-            title.to_string()
-        } else {
-            fallback_title(&url)
-        };
-        let id = self.browser.new_tab(url.clone(), title.clone());
-        if let Some(tab) = self.browser.tab_mut(id) {
-            tab.pinned = closed.pinned;
-            if self.private_window {
-                tab.private = true;
+        self.reopen_closed(None);
+    }
+
+    /// Bring back one closed tab or window, the last one without an id.
+    pub(crate) fn reopen_closed(&mut self, id: Option<i64>) {
+        match self.store.closed().take(id).map(|entry| entry.item) {
+            None => {}
+            Some(solene_store::ClosedItem::Window(window)) => {
+                self.ask(crate::shell::Ask::Window(crate::shell::Open::Session(
+                    window,
+                )));
             }
-        }
-        self.select_tab(id);
-        if !is_new {
-            self.navigate_tab(id, url);
-            if let Some(tab) = self.browser.tab_mut(id)
-                && !title.trim().is_empty()
-            {
-                tab.title = title;
+            Some(solene_store::ClosedItem::Tab { tab, window, index }) => {
+                self.release_page_input();
+                let id = self.restored_tab(tab);
+                if window == u64::from(self.window_id) {
+                    self.browser.move_tab(id, index);
+                }
+                self.select_tab(id);
             }
-            self.sync_address_after_tab_switch();
         }
     }
 
@@ -544,24 +526,30 @@ impl State {
                 return false;
             }
         };
-        let result = self.bookmarks.import_html(&contents);
-        match result {
-            Ok(count) => {
-                if count == 1 {
-                    self.session.import_status = Some("Imported 1 bookmark".to_string());
-                } else if count > 1 {
-                    self.session.import_status = Some(format!("Imported {count} bookmarks"));
-                } else {
-                    self.session.import_status = Some("No new bookmarks found".to_string());
-                }
-                self.session.bookmarks_import_open = false;
-                count > 0
-            }
-            Err(error) => {
-                self.session.import_error = Some(format!("Could not save bookmarks: {error}"));
-                false
-            }
-        }
+        let count = self
+            .store
+            .bookmarks()
+            .import_html(solene_store::ROOT_FOLDER, &contents);
+        self.session.import_status = Some(match count {
+            0 => "No new bookmarks found".to_string(),
+            1 => "Imported 1 bookmark".to_string(),
+            count => format!("Imported {count} bookmarks"),
+        });
+        self.session.bookmarks_import_open = false;
+        count > 0
+    }
+
+    pub(crate) fn find_bookmarks(&self, query: &str, limit: usize) -> Vec<solene_core::Bookmark> {
+        let found = self.store.bookmarks().search(query, limit);
+        found
+            .into_iter()
+            .filter_map(|mark| {
+                Some(solene_core::Bookmark {
+                    url: mark.url?,
+                    title: mark.title,
+                })
+            })
+            .collect()
     }
 
     pub(crate) fn remove_bookmark(&mut self, url: &str) -> bool {
@@ -572,21 +560,15 @@ impl State {
                 Some("Bookmarks are not saved in private windows".to_string());
             return false;
         }
-        match self.bookmarks.remove(url) {
-            Ok(changed) => changed,
-            Err(error) => {
-                self.session.import_error = Some(format!("Could not save bookmarks: {error}"));
-                false
-            }
-        }
+        self.store.bookmarks().remove_url(url) > 0
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{SessionUi, next_test_id};
-    use solene_core::{BookmarkStore, ConfigStore, SessionStore, SessionTab, SessionWindow};
+    use crate::state::next_test_id;
+    use solene_core::ConfigStore;
     use solene_engine::{
         Engine, EngineCapabilities, EngineCommand, EngineError, EngineEvent, WakeCallback,
     };
@@ -685,10 +667,32 @@ mod tests {
     }
 
     fn saved_session(dir: &Path, tabs: Vec<SessionTab>, active: usize) {
-        let mut store = SessionStore::new(dir.join("session.toml"));
-        store
-            .set_windows(vec![SessionWindow { tabs, active }])
-            .unwrap();
+        let store = Store::open(dir);
+        store.session().save(vec![SessionWindow {
+            tabs,
+            active,
+            ..SessionWindow::default()
+        }]);
+        store.flush();
+    }
+
+    fn saved_tab(id: u64, url: &str, title: &str) -> SessionTab {
+        SessionTab {
+            id,
+            url: url.to_string(),
+            title: title.to_string(),
+            ..SessionTab::default()
+        }
+    }
+
+    fn created(commands: &CommandLog) -> Vec<String> {
+        take_commands(commands)
+            .into_iter()
+            .filter_map(|command| match command {
+                EngineCommand::CreateView { options, .. } => Some(options.url),
+                _ => None,
+            })
+            .collect()
     }
 
     fn history_entry(url: &str, title: &str) -> HistoryEntry {
@@ -701,247 +705,184 @@ mod tests {
     }
 
     #[test]
-    fn lazy_restore_defers_background_views_until_selected() {
+    fn restore_loads_only_the_active_tab_and_the_rest_when_selected() {
         let dir = TempDir::new("lazy");
         saved_session(
             dir.path(),
             vec![
-                SessionTab {
-                    url: "solene://history".to_string(),
-                    title: "History".to_string(),
-                    pinned: false,
-                },
-                SessionTab {
-                    url: "https://example.com/".to_string(),
-                    title: "Example".to_string(),
-                    pinned: false,
-                },
-                SessionTab {
-                    url: "https://rust-lang.org/".to_string(),
-                    title: "Rust".to_string(),
-                    pinned: true,
-                },
-            ],
-            0,
-        );
-
-        let (mut state, commands, _events) = state_in(dir.path());
-        assert_eq!(state.browser.tabs.len(), 3);
-        assert_eq!(state.browser.active_tab().unwrap().url, "solene://history");
-        assert!(state.browser.tabs.iter().all(|tab| tab.view.is_none()));
-        let sent = take_commands(&commands);
-        assert!(
-            sent.iter()
-                .all(|command| !matches!(command, EngineCommand::CreateView { .. })),
-            "restore created a view: {sent:?}"
-        );
-
-        let example = state
-            .browser
-            .tabs
-            .iter()
-            .find(|tab| tab.url == "https://example.com/")
-            .unwrap()
-            .id;
-        let rust = state
-            .browser
-            .tabs
-            .iter()
-            .find(|tab| tab.url == "https://rust-lang.org/")
-            .unwrap()
-            .id;
-        assert!(state.browser.tab(rust).unwrap().pinned);
-        assert_eq!(state.browser.tab(rust).unwrap().title, "Rust");
-        assert!(state.session.lazy_tabs.contains_key(&example));
-        assert!(state.session.lazy_tabs.contains_key(&rust));
-
-        state.select_tab(example);
-        assert!(!state.session.lazy_tabs.contains_key(&example));
-        assert_eq!(state.browser.tab(example).unwrap().title, "Example");
-        let sent = take_commands(&commands);
-        assert!(
-            matches!(
-                sent.as_slice(),
-                [EngineCommand::CreateView { options, .. }]
-                    if options.url == "https://example.com/"
-            ),
-            "selecting a lazy tab should create exactly one view, got {sent:?}"
-        );
-        assert_eq!(
-            state.browser.tab(example).unwrap().view,
-            None,
-            "view id arrives with the engine reply"
-        );
-    }
-
-    #[test]
-    fn restore_loads_only_the_saved_active_tab() {
-        let dir = TempDir::new("active");
-        saved_session(
-            dir.path(),
-            vec![
-                SessionTab {
-                    url: "https://rust-lang.org/".to_string(),
-                    title: "Rust".to_string(),
-                    pinned: false,
-                },
-                SessionTab {
-                    url: "https://example.com/".to_string(),
-                    title: "Example".to_string(),
-                    pinned: false,
-                },
+                saved_tab(1, "https://rust-lang.org/", "Rust"),
+                saved_tab(2, "https://example.com/", "Example"),
+                saved_tab(3, "solene://history", "History"),
             ],
             1,
         );
-        let (state, commands, _events) = state_in(dir.path());
-        assert_eq!(
-            state.browser.active_tab().unwrap().url,
-            "https://example.com/"
-        );
-        assert_eq!(state.browser.active_tab().unwrap().title, "Example");
-        let background = state
+        let (mut state, commands, _events) = state_in(dir.path());
+        let titles: Vec<_> = state
             .browser
             .tabs
             .iter()
-            .find(|tab| tab.url == "https://rust-lang.org/")
-            .unwrap();
-        assert!(background.view.is_none());
-        assert!(state.session.lazy_tabs.contains_key(&background.id));
+            .map(|tab| tab.title.as_str())
+            .collect();
+        assert_eq!(titles, ["Rust", "Example", "History"]);
+        assert_eq!(state.browser.active_tab().unwrap().title, "Example");
+        assert_eq!(created(&commands), ["https://example.com/"]);
+
+        let rust = state.browser.tabs[0].id;
+        let history = state.browser.tabs[2].id;
+        assert!(state.browser.tab(rust).unwrap().is_asleep());
+        assert!(!state.browser.tab(history).unwrap().is_asleep());
+        state.select_tab(history);
+        assert_eq!(created(&commands), [""; 0]);
+        state.select_tab(rust);
+        assert_eq!(created(&commands), ["https://rust-lang.org/"]);
+        assert_eq!(state.browser.tab(rust).unwrap().title, "Rust");
+    }
+
+    #[test]
+    fn a_session_comes_back_with_pins_history_and_page_state() {
+        let dir = TempDir::new("roundtrip");
+        {
+            let (mut state, commands, _events) = state_in(dir.path());
+            let tab = state.browser.active_tab_id().unwrap();
+            state.navigate_tab(tab, "https://example.com/".into());
+            state.browser.set_view(tab, Some(ViewId::new(7)));
+            state.handle_engine_event(EngineEvent::HistoryChanged {
+                view_id: ViewId::new(7),
+                can_go_back: true,
+                can_go_forward: false,
+                position: 2,
+                length: 3,
+            });
+            state.open_history_page();
+            let other = state.browser.new_tab("https://rust-lang.org/", "Rust");
+            state.browser.set_pinned(other, true);
+            // The kept state arrives a moment later.
+            state.session_tick(0.0);
+            state.session_tick(2.0);
+            let ask =
+                take_commands(&commands)
+                    .into_iter()
+                    .rev()
+                    .find_map(|command| match command {
+                        EngineCommand::SnapshotView { request_id, .. } => Some(request_id),
+                        _ => None,
+                    });
+            state.handle_engine_event(EngineEvent::ViewSnapshot {
+                request_id: ask.expect("a question for the page state"),
+                view_id: ViewId::new(7),
+                state: vec![1, 2, 3],
+            });
+            state.save_session_on_exit();
+        }
+        let (mut state, commands, _events) = state_in(dir.path());
+        assert!(state.browser.tabs[0].pinned);
+        assert_eq!(state.browser.tabs[0].title, "Rust");
+        assert_eq!(state.browser.active_tab().unwrap().url, "solene://history");
+        assert_eq!(created(&commands), [""; 0]);
+
+        state.go_back();
         let sent = take_commands(&commands);
         assert!(
-            matches!(
-                sent.as_slice(),
-                [EngineCommand::CreateView { options, .. }]
+            sent.iter().any(|command| matches!(
+                command,
+                EngineCommand::CreateView { options, .. }
                     if options.url == "https://example.com/"
-            ),
-            "saved active tab should be the only created view, got {sent:?}"
+                        && options.state.as_deref() == Some(&[1, 2, 3][..])
+            )),
+            "{sent:?}"
         );
+        // The page had entries of its own before it.
+        assert!(state.browser.active_tab().unwrap().navigation.can_go_back);
     }
 
     #[test]
-    fn session_save_and_restore_round_trips_tabs() {
-        let dir = TempDir::new("roundtrip");
-        let (mut state, _commands, _events) = state_in(dir.path());
-        let first = state.browser.active_tab_id().unwrap();
-        if let Some(tab) = state.browser.tab_mut(first) {
-            tab.url = "https://example.com/".to_string();
-            tab.title = "Example Domain".to_string();
-            tab.navigation.load = LoadState::Loaded;
-        }
-        let second = state.browser.new_tab("https://rust-lang.org/", "Rust Lang");
-        state.browser.set_pinned(second, true);
-        state.browser.select_tab(second);
-        state.save_session_on_exit();
-
-        let saved = SessionStore::new(dir.path().join("session.toml"));
-        assert_eq!(saved.windows().len(), 1);
-        let window = &saved.windows()[0];
-        assert_eq!(window.tabs.len(), 2);
-        assert_eq!(window.active, 1);
-        assert_eq!(window.tabs[0].url, "https://example.com/");
-        assert_eq!(window.tabs[0].title, "Example Domain");
-        assert_eq!(window.tabs[1].url, "https://rust-lang.org/");
-        assert!(window.tabs[1].pinned);
-
-        let (restored, commands, _events) = state_in(dir.path());
-        assert_eq!(restored.browser.tabs.len(), 2);
-        assert_eq!(
-            restored.browser.active_tab().unwrap().url,
-            "https://rust-lang.org/"
-        );
-        assert_eq!(restored.browser.tabs[0].url, "https://example.com/");
-        assert_eq!(restored.browser.tabs[0].title, "Example Domain");
-        assert_eq!(restored.browser.tabs[1].title, "Rust Lang");
-        assert!(restored.browser.tabs[1].pinned);
-        let sent = take_commands(&commands);
-        assert_eq!(
-            sent.iter()
-                .filter(|command| matches!(command, EngineCommand::CreateView { .. }))
-                .count(),
-            1
-        );
-    }
-
-    #[test]
-    fn session_tick_debounces_saving_tab_changes() {
+    fn a_change_is_saved_once_after_a_short_wait() {
         let dir = TempDir::new("debounce");
         let (mut state, _commands, _events) = state_in(dir.path());
-        let session_path = dir.path().join("session.toml");
-        assert!(!session_path.exists());
-        assert!(!state.session_tick(0.0));
-        assert!(!session_path.exists());
-
+        state.session_tick(0.0);
+        state.session_tick(1.0);
         let tab = state.browser.active_tab_id().unwrap();
         state.browser.set_url(tab, "https://example.com/");
-        state.browser.set_title(tab, "Example");
-        assert!(!state.session_tick(1.0));
-        assert!(!session_path.exists());
-        assert!(!state.session_tick(1.5));
-        assert!(!session_path.exists());
-        assert!(!state.session_tick(2.0));
-        state.flush_session_writer();
-        assert!(session_path.exists());
-        let saved = SessionStore::new(&session_path);
-        assert_eq!(saved.windows()[0].tabs[0].url, "https://example.com/");
-        assert_eq!(saved.windows()[0].tabs[0].title, "Example");
+        let saved = |state: &State| state.session.saved.clone().unwrap().tabs[0].url.clone();
+        state.session_tick(2.0);
+        state.session_tick(2.9);
+        assert_eq!(saved(&state), TabState::NEW_TAB_URL);
+        state.session_tick(3.0);
+        assert_eq!(saved(&state), "https://example.com/");
     }
 
     #[test]
-    fn close_and_reopen_restores_the_closed_tab() {
+    fn a_closed_tab_comes_back_in_its_place() {
         let dir = TempDir::new("reopen");
         let (mut state, commands, _events) = state_in(dir.path());
-        let tab = state.browser.active_tab_id().unwrap();
-        if let Some(entry) = state.browser.tab_mut(tab) {
-            entry.url = "https://example.com/".to_string();
-            entry.title = "Example".to_string();
-            entry.pinned = true;
-            entry.navigation.load = LoadState::Loaded;
-        }
-        state.close_tab(tab);
+        let first = state.browser.active_tab_id().unwrap();
+        state.navigate_tab(first, "https://example.com/".into());
+        state.browser.set_title(first, "Example");
+        state.new_tab();
+        state.close_tab(first);
         assert_eq!(state.browser.tabs.len(), 1);
-        assert_eq!(state.session.closed_tabs.len(), 1);
-        let _ = take_commands(&commands);
+        take_commands(&commands);
 
         state.reopen_closed_tab();
         assert_eq!(state.browser.tabs.len(), 2);
-        assert_eq!(state.session.closed_tabs.len(), 0);
-        let active = state.browser.active_tab().unwrap();
-        assert_eq!(active.url, "https://example.com/");
-        assert_eq!(active.title, "Example");
-        assert!(active.pinned);
-        let sent = take_commands(&commands);
-        assert!(
-            matches!(
-                sent.as_slice(),
-                [EngineCommand::CreateView { options, .. }]
-                    if options.url == "https://example.com/"
-            ),
-            "reopening should load the tab URL, got {sent:?}"
+        assert_eq!(state.browser.tabs[0].title, "Example");
+        assert_eq!(
+            state.browser.active_tab_id(),
+            Some(state.browser.tabs[0].id)
         );
+        assert_eq!(created(&commands), ["https://example.com/"]);
+        state.reopen_closed_tab();
+        assert_eq!(state.browser.tabs.len(), 2, "nothing left to reopen");
+    }
+
+    #[test]
+    fn a_sleeping_tab_gives_up_its_page_and_wakes_with_its_state() {
+        let dir = TempDir::new("sleep");
+        let (mut state, commands, _events) = state_in(dir.path());
+        let tab = state.browser.active_tab_id().unwrap();
+        state.navigate_tab(tab, "https://example.com/".into());
+        state.browser.set_view(tab, Some(ViewId::new(7)));
+        state.new_tab();
+        take_commands(&commands);
+        state.put_to_sleep(tab);
+        let sent = take_commands(&commands);
+        let [EngineCommand::SnapshotView { request_id, .. }] = sent.as_slice() else {
+            panic!("{sent:?}");
+        };
+        state.handle_engine_event(EngineEvent::ViewSnapshot {
+            request_id: *request_id,
+            view_id: ViewId::new(7),
+            state: vec![9],
+        });
+        assert!(state.browser.tab(tab).unwrap().is_asleep());
+        assert!(
+            take_commands(&commands)
+                .iter()
+                .any(|command| matches!(command, EngineCommand::CloseView { .. }))
+        );
+        state.select_tab(tab);
+        let sent = take_commands(&commands);
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            EngineCommand::CreateView { options, .. } if options.state.as_deref() == Some(&[9][..])
+        )));
     }
 
     #[test]
     fn private_window_restores_nothing_and_writes_nothing() {
         let dir = TempDir::new("private");
-        let session_path = dir.path().join("session.toml");
         saved_session(
             dir.path(),
-            vec![SessionTab {
-                url: "https://saved.example/".to_string(),
-                title: "Saved".to_string(),
-                pinned: false,
-            }],
+            vec![saved_tab(1, "https://saved.example/", "Saved")],
             0,
         );
-        let before = std::fs::read_to_string(&session_path).unwrap();
-
         let (engine, commands, _events) = FakeEngine::new();
-        let mut state = State::new(
+        let mut state = State::with_store(
             Box::new(engine),
             ConfigStore::new(dir.path().join("config.toml")),
+            Store::open(dir.path()),
+            true,
         );
-        state.session = SessionUi::new(SessionStore::new(&session_path));
-        state.bookmarks = BookmarkStore::new(dir.path().join("bookmarks.toml"));
         state.set_private_window(true);
         state.restore_session_on_start();
         assert_eq!(state.browser.tabs.len(), 1);
@@ -954,62 +895,80 @@ mod tests {
         )
         .unwrap();
         assert!(!state.import_bookmarks_from_file(&html_path));
-        assert_eq!(
-            state.session.import_error.as_deref(),
-            Some("Bookmarks are not saved in private windows")
-        );
-        assert_eq!(state.bookmarks.len(), 0);
-        assert!(!dir.path().join("bookmarks.toml").exists());
-
         let tab = state.browser.active_tab_id().unwrap();
-        state.browser.set_url(tab, "https://private.example/page");
-        state.browser.set_title(tab, "Private page");
+        state.navigate_tab(tab, "https://private.example/page".into());
+        state.browser.set_view(tab, Some(ViewId::new(7)));
+        state.handle_engine_event(EngineEvent::LoadFinished {
+            view_id: ViewId::new(7),
+            url: "https://private.example/page".into(),
+        });
         state.toggle_bookmark_active();
-        assert_eq!(state.bookmarks.len(), 0);
-        assert!(!dir.path().join("bookmarks.toml").exists());
+        assert!(state.store.bookmarks().tree().is_empty());
+        assert!(state.store.history().is_empty());
         state.save_session_on_exit();
-        assert_eq!(
-            std::fs::read_to_string(&session_path).unwrap(),
-            before,
-            "private window must not change the session file"
-        );
+        drop(state);
+        assert_eq!(created(&commands), ["https://private.example/page"]);
 
-        let fresh_path = dir.path().join("private-session.toml");
-        state.session.session_store = Some(SessionStore::new(&fresh_path));
-        state.save_session_on_exit();
-        assert!(
-            !fresh_path.exists(),
-            "private window must not create a session file"
-        );
-        let sent = take_commands(&commands);
-        assert!(
-            sent.iter()
-                .all(|command| !matches!(command, EngineCommand::CreateView { .. }))
+        let (state, ..) = state_in(dir.path());
+        assert_eq!(
+            state.browser.active_tab().unwrap().url,
+            "https://saved.example/",
+            "the private window must not change the session"
         );
     }
 
     #[test]
-    fn internal_page_from_a_loaded_view_closes_the_old_view_without_create() {
+    fn a_solene_page_leaves_the_web_page_alive_behind_it() {
         let dir = TempDir::new("internal-view");
         let (mut state, commands, _events) = state_in(dir.path());
+        let view_id = ViewId::new(7);
         let tab = state.browser.active_tab_id().unwrap();
-        state.browser.set_view(tab, Some(ViewId::new(7)));
-        state.browser.set_url(tab, "https://example.com/");
-        state.browser.set_title(tab, "Example");
+        state.navigate_tab(tab, "https://example.com/".into());
+        state.browser.set_view(tab, Some(view_id));
+        state.handle_engine_event(EngineEvent::HistoryChanged {
+            view_id,
+            can_go_back: false,
+            can_go_forward: false,
+            position: 0,
+            length: 1,
+        });
+        state.handle_engine_event(EngineEvent::LoadFinished {
+            view_id,
+            url: "https://example.com/".into(),
+        });
+        take_commands(&commands);
         state.open_history_page();
-        assert_eq!(state.browser.active_tab().unwrap().view, None);
-        let sent = take_commands(&commands);
-        assert!(sent.iter().any(|command| matches!(
-            command,
-            EngineCommand::CloseView { view_id, .. } if *view_id == ViewId::new(7)
-        )));
-        assert!(
-            sent.iter()
-                .any(|command| matches!(command, EngineCommand::HistoryList { .. }))
+        assert_eq!(state.active_view(), None);
+        assert_eq!(state.browser.tab(tab).unwrap().view, Some(view_id));
+        // The page behind may still change its title.
+        state.handle_engine_event(EngineEvent::TitleChanged {
+            view_id,
+            title: "News".into(),
+        });
+        assert_eq!(state.browser.tab(tab).unwrap().title, "History");
+
+        state.go_back();
+        assert_eq!(state.active_view(), Some(view_id));
+        let shown = state.browser.active_tab().unwrap();
+        assert_eq!(
+            (shown.url.as_str(), shown.title.as_str()),
+            ("https://example.com/", "News")
         );
+        assert!(shown.navigation.can_go_forward);
+        let sent = take_commands(&commands);
         assert!(
-            sent.iter()
-                .all(|command| !matches!(command, EngineCommand::CreateView { .. }))
+            !sent.iter().any(|command| matches!(
+                command,
+                EngineCommand::CloseView { .. }
+                    | EngineCommand::CreateView { .. }
+                    | EngineCommand::Navigate { .. }
+            )),
+            "going back must show the page as it was: {sent:?}"
+        );
+        state.go_back();
+        assert_eq!(
+            state.browser.active_tab().unwrap().url,
+            TabState::NEW_TAB_URL
         );
     }
 
@@ -1123,24 +1082,26 @@ mod tests {
         .unwrap();
         let (mut state, _commands, _events) = state_in(dir.path());
         assert!(state.import_bookmarks_from_file(&html_path));
-        assert_eq!(state.bookmarks.len(), 2);
+        assert_eq!(state.find_bookmarks("", 99).len(), 2);
         assert_eq!(state.session.import_error, None);
         assert_eq!(
             state.session.import_status.as_deref(),
             Some("Imported 2 bookmarks")
         );
-        let persisted = BookmarkStore::new(dir.path().join("bookmarks.toml"));
-        assert_eq!(persisted.len(), 2);
+        let persisted = state.store.bookmarks();
+        assert_eq!(persisted.search("", 99).len(), 2);
         assert_eq!(
-            persisted.get("https://example.com/").unwrap().title,
+            persisted.find("https://example.com/").unwrap().title,
             "Example & Co"
         );
 
         assert!(state.remove_bookmark("https://example.com/"));
-        assert!(!state.bookmarks.contains("https://example.com/"));
-        assert_eq!(
-            BookmarkStore::new(dir.path().join("bookmarks.toml")).len(),
-            1
+        assert!(
+            !state
+                .store
+                .bookmarks()
+                .is_bookmarked("https://example.com/")
         );
+        assert_eq!(state.find_bookmarks("", 99).len(), 1);
     }
 }
