@@ -1168,6 +1168,7 @@ dependencies = [
  "serde_json",
  "solene-core",
  "solene-engine",
+ "solene-services",
  "solene-store",
 ]
 
