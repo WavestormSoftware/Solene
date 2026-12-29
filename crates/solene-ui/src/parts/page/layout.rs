@@ -148,7 +148,11 @@ impl State {
 
     /// Where a page is in the window, `[x, y, w, h]` in points.
     pub(crate) fn page_rect(&self, view: ViewId) -> Option<[f32; 4]> {
-        let tab = self.tab_for_view(view)?;
+        self.tab_rect(self.tab_for_view(view)?)
+    }
+
+    /// The same for a tab, which can show one of Solene's own pages.
+    pub(crate) fn tab_rect(&self, tab: TabId) -> Option<[f32; 4]> {
         self.parts.page.layout.rects[self.split_half(tab).unwrap_or(0)]
     }
 

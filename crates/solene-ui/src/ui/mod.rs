@@ -50,7 +50,7 @@ pub(crate) fn sp(t: &ThemeTokens, value: f32) -> f32 {
     value * t.spacing
 }
 
-fn family(t: &ThemeTokens, mono: bool) -> Family {
+pub(crate) fn family(t: &ThemeTokens, mono: bool) -> Family {
     let (name, fallback) = if mono {
         (t.font_mono.trim(), Family::Mono)
     } else {

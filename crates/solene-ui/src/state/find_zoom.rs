@@ -5,8 +5,7 @@ use super::*;
 
 use std::process::Command;
 
-use rune::TextEdit;
-use solene_engine::{AutocompleteSource, ContextMenuAction};
+use solene_engine::AutocompleteSource;
 
 const OTHER_BROWSER_PROGRAMS: &[&str] = &[
     "firefox",
@@ -31,30 +30,10 @@ const PRIVATE_WINDOW_SKIP_FLAGS: &[&str] = &["--private", "--settle"];
 
 #[derive(Default)]
 pub(crate) struct FindZoomState {
-    pub(crate) find_open: bool,
-    pub(crate) find_query: String,
-    pub(crate) find_current: u32,
-    pub(crate) find_total: Option<u32>,
-    pub(crate) find_edit: TextEdit,
     pub(crate) zoom_by_view: HashMap<ViewId, f64>,
-    pub(crate) context_menu: Option<solene_engine::ContextMenuRequested>,
     pub(crate) autocomplete_request: Option<RequestId>,
     pub(crate) autocomplete_entries: Vec<solene_engine::AutocompleteEntry>,
     pub(crate) last_search_config: Option<(String, bool)>,
-}
-
-/// The count shown at the right of the find bar.
-pub(crate) fn find_count_text(state: &FindZoomState) -> String {
-    if !state.find_open || state.find_query.trim().is_empty() {
-        return String::new();
-    }
-    match state.find_total {
-        Some(total) if total > 0 => {
-            let current = (state.find_current + 1).min(total).max(1);
-            format!("{current} of {total}")
-        }
-        _ => "No results".to_string(),
-    }
 }
 
 pub(crate) fn zoom_percent_label(zoom: f64) -> Option<u32> {
@@ -181,129 +160,6 @@ fn reap_child(mut child: std::process::Child) {
 }
 
 impl State {
-    pub(crate) fn open_find_bar(&mut self) {
-        self.find_zoom.find_open = true;
-        self.find_zoom.find_query = self.find_zoom.find_edit.text.clone();
-        self.pending_focus = Some("find-input".to_string());
-    }
-
-    pub(crate) fn on_find_input_changed(&mut self) {
-        let query = self.find_zoom.find_edit.text.clone();
-        self.find_zoom.find_query = query.clone();
-        self.find_zoom.find_current = 0;
-        self.find_zoom.find_total = None;
-        let Some(view_id) = self.active_view() else {
-            self.find_zoom.find_total = if query.trim().is_empty() {
-                None
-            } else {
-                Some(0)
-            };
-            return;
-        };
-        let request_id = self.next_request();
-        if query.trim().is_empty() {
-            self.send_untracked(EngineCommand::FindEnd {
-                request_id,
-                view_id,
-            });
-        } else {
-            self.send_untracked(EngineCommand::FindInPage {
-                request_id,
-                view_id,
-                query,
-            });
-        }
-    }
-
-    fn find_step(&mut self, forward: bool) {
-        if !self.find_zoom.find_open {
-            self.open_find_bar();
-            return;
-        }
-        if self.find_zoom.find_query.trim().is_empty() {
-            return;
-        }
-        let Some(view_id) = self.active_view() else {
-            return;
-        };
-        let request_id = self.next_request();
-        let command = if forward {
-            EngineCommand::FindNext {
-                request_id,
-                view_id,
-            }
-        } else {
-            EngineCommand::FindPrevious {
-                request_id,
-                view_id,
-            }
-        };
-        self.send_untracked(command);
-    }
-
-    pub(crate) fn find_next(&mut self) {
-        self.find_step(true);
-    }
-
-    pub(crate) fn find_previous(&mut self) {
-        self.find_step(false);
-    }
-
-    pub(crate) fn close_find(&mut self) {
-        if !self.find_zoom.find_open {
-            return;
-        }
-        if let Some(view_id) = self.active_view() {
-            let request_id = self.next_request();
-            self.send_untracked(EngineCommand::FindEnd {
-                request_id,
-                view_id,
-            });
-        }
-        self.find_zoom.find_open = false;
-        self.find_zoom.find_query.clear();
-        self.find_zoom.find_current = 0;
-        self.find_zoom.find_total = None;
-        self.find_zoom.find_edit = TextEdit::default();
-        let focus_was_in_find = self
-            .focused_key
-            .as_deref()
-            .is_some_and(|key| key.starts_with("find-"))
-            || self.pending_focus.as_deref() == Some("find-input");
-        if focus_was_in_find {
-            self.pending_focus = Some("page-surface".to_string());
-        }
-    }
-
-    fn send_zoom(&mut self, command: fn(RequestId, ViewId) -> EngineCommand) {
-        let Some(view_id) = self.active_view() else {
-            return;
-        };
-        let request_id = self.next_request();
-        self.send_untracked(command(request_id, view_id));
-    }
-
-    pub(crate) fn zoom_in(&mut self) {
-        self.send_zoom(|request_id, view_id| EngineCommand::ZoomIn {
-            request_id,
-            view_id,
-        });
-    }
-
-    pub(crate) fn zoom_out(&mut self) {
-        self.send_zoom(|request_id, view_id| EngineCommand::ZoomOut {
-            request_id,
-            view_id,
-        });
-    }
-
-    pub(crate) fn zoom_reset(&mut self) {
-        self.send_zoom(|request_id, view_id| EngineCommand::ZoomReset {
-            request_id,
-            view_id,
-        });
-    }
-
     pub(crate) fn active_zoom(&self) -> f64 {
         self.active_view()
             .and_then(|view_id| self.find_zoom.zoom_by_view.get(&view_id).copied())
@@ -344,32 +200,26 @@ impl State {
     }
 
     pub(crate) fn open_private_window(&mut self) {
+        self.open_private_window_at(None);
+    }
+
+    /// `url` goes through the environment: a command line is public.
+    pub(crate) fn open_private_window_at(&mut self, url: Option<&str>) {
         let Ok(executable) = std::env::current_exe() else {
             eprintln!("solene: failed to locate the Solene executable for a private window");
             return;
         };
         let current_args: Vec<String> = std::env::args().skip(1).collect();
         let args = private_window_args(&current_args);
-        match Command::new(executable).args(args).spawn() {
+        let mut command = Command::new(executable);
+        command.args(args).env_remove("SOLENE_URL");
+        if let Some(url) = url.filter(|url| is_http_or_https(url)) {
+            command.env("SOLENE_URL", url);
+        }
+        match command.spawn() {
             Ok(child) => reap_child(child),
             Err(error) => eprintln!("solene: failed to open a private window: {error}"),
         }
-    }
-
-    pub(crate) fn on_find_in_page_result(
-        &mut self,
-        view_id: ViewId,
-        current_match: u32,
-        total_matches: Option<u32>,
-    ) -> bool {
-        if self.active_view() != Some(view_id) {
-            return false;
-        }
-        let changed = self.find_zoom.find_current != current_match
-            || self.find_zoom.find_total != total_matches;
-        self.find_zoom.find_current = current_match;
-        self.find_zoom.find_total = total_matches;
-        changed
     }
 
     pub(crate) fn on_zoom_changed(&mut self, view_id: ViewId, zoom: f64) -> bool {
@@ -385,72 +235,6 @@ impl State {
             self.find_zoom.zoom_by_view.insert(view_id, zoom);
         }
         changed
-    }
-
-    pub(crate) fn on_context_menu_requested(
-        &mut self,
-        request: solene_engine::ContextMenuRequested,
-    ) -> bool {
-        self.menu = None;
-        self.close_suggestions();
-        let keys = crate::view::menu_item_keys(self, &request);
-        self.find_zoom.context_menu = Some(request);
-        if let Some(first) = keys.first() {
-            self.pending_focus = Some(first.clone());
-        }
-        true
-    }
-
-    pub(crate) fn move_context_menu_focus(&mut self, delta: isize) -> bool {
-        let Some(request) = self.find_zoom.context_menu.as_ref() else {
-            return false;
-        };
-        let keys = crate::view::menu_item_keys(self, request);
-        if keys.is_empty() {
-            return false;
-        }
-        let current = self
-            .focused_key
-            .as_deref()
-            .or(self.pending_focus.as_deref())
-            .and_then(|key| keys.iter().position(|candidate| candidate == key));
-        let next = match current {
-            Some(index) => ((index as isize + delta).rem_euclid(keys.len() as isize)) as usize,
-            None if delta < 0 => keys.len() - 1,
-            None => 0,
-        };
-        self.pending_focus = Some(keys[next].clone());
-        true
-    }
-
-    pub(crate) fn close_context_menu(&mut self) {
-        let was_open = self.find_zoom.context_menu.take().is_some();
-        let focus_was_in_menu = self
-            .focused_key
-            .as_deref()
-            .is_some_and(|key| key.starts_with("ctx-"));
-        if was_open || focus_was_in_menu {
-            self.pending_focus = Some("page-surface".to_string());
-        }
-    }
-
-    pub(crate) fn context_menu_action(&mut self, view_id: ViewId, action: ContextMenuAction) {
-        let request_id = self.next_request();
-        self.send_untracked(EngineCommand::ContextMenuAction {
-            request_id,
-            view_id,
-            action,
-        });
-    }
-
-    pub(crate) fn extension_context_menu_click(&mut self, view_id: ViewId, item_id: u64) {
-        let request_id = self.next_request();
-        self.send_untracked(EngineCommand::ExtensionContextMenuClick {
-            request_id,
-            view_id,
-            item_id,
-            modifiers: 0,
-        });
     }
 
     pub(crate) fn context_download(&mut self, view_id: ViewId, url: String, prompt_for_path: bool) {
@@ -613,178 +397,6 @@ mod tests {
 
     fn take_commands(commands: &CommandLog) -> Vec<EngineCommand> {
         std::mem::take(&mut *commands.lock().unwrap())
-    }
-
-    fn with_active_view(state: &mut State, view_id: ViewId) {
-        let tab = state.browser.active_tab_id().unwrap();
-        if let Some(tab) = state.browser.tab_mut(tab) {
-            tab.url = "https://example.com/".to_string();
-            tab.navigation.load = LoadState::Loaded;
-        }
-        state.browser.set_view(tab, Some(view_id));
-        state.sync_view_state();
-    }
-
-    #[test]
-    fn find_bar_opens_focuses_and_sends_queries() {
-        let (mut state, commands, _events) = fake_state();
-        with_active_view(&mut state, ViewId::new(5));
-        let _ = take_commands(&commands);
-
-        state.open_find_bar();
-        assert!(state.find_zoom.find_open);
-        assert_eq!(state.pending_focus.as_deref(), Some("find-input"));
-
-        state.find_zoom.find_edit.text = "needle".to_string();
-        state.on_find_input_changed();
-        let sent = take_commands(&commands);
-        assert!(matches!(
-            sent.as_slice(),
-            [EngineCommand::FindInPage { view_id, query, .. }]
-                if *view_id == ViewId::new(5) && query == "needle"
-        ));
-        assert_eq!(state.find_zoom.find_query, "needle");
-
-        state.find_next();
-        let sent = take_commands(&commands);
-        assert!(matches!(
-            sent.as_slice(),
-            [EngineCommand::FindNext { view_id, .. }] if *view_id == ViewId::new(5)
-        ));
-        state.find_previous();
-        let sent = take_commands(&commands);
-        assert!(matches!(
-            sent.as_slice(),
-            [EngineCommand::FindPrevious { view_id, .. }] if *view_id == ViewId::new(5)
-        ));
-
-        state.find_zoom.find_edit.text.clear();
-        state.on_find_input_changed();
-        let sent = take_commands(&commands);
-        assert!(matches!(
-            sent.as_slice(),
-            [EngineCommand::FindEnd { view_id, .. }] if *view_id == ViewId::new(5)
-        ));
-
-        state.find_zoom.find_edit.text = "again".to_string();
-        state.on_find_input_changed();
-        let _ = take_commands(&commands);
-        state.close_find();
-        assert!(!state.find_zoom.find_open);
-        assert!(state.find_zoom.find_query.is_empty());
-        let sent = take_commands(&commands);
-        assert!(matches!(
-            sent.as_slice(),
-            [EngineCommand::FindEnd { view_id, .. }] if *view_id == ViewId::new(5)
-        ));
-    }
-
-    #[test]
-    fn find_result_counts_only_for_the_active_view() {
-        let (mut state, _commands, _events) = fake_state();
-        with_active_view(&mut state, ViewId::new(5));
-        state.open_find_bar();
-        state.find_zoom.find_edit.text = "wiki".to_string();
-        state.on_find_input_changed();
-        assert_eq!(find_count_text(&state.find_zoom), "No results");
-
-        assert!(!state.on_find_in_page_result(ViewId::new(9), 1, Some(4)));
-        assert_eq!(state.find_zoom.find_total, None);
-
-        assert!(state.on_find_in_page_result(ViewId::new(5), 0, Some(3)));
-        assert_eq!(find_count_text(&state.find_zoom), "1 of 3");
-        assert!(state.on_find_in_page_result(ViewId::new(5), 2, Some(3)));
-        assert_eq!(find_count_text(&state.find_zoom), "3 of 3");
-        assert!(state.on_find_in_page_result(ViewId::new(5), 0, None));
-        assert_eq!(find_count_text(&state.find_zoom), "No results");
-        assert!(!state.on_find_in_page_result(ViewId::new(5), 0, None));
-    }
-
-    #[test]
-    fn find_next_opens_the_bar_when_closed() {
-        let (mut state, commands, _events) = fake_state();
-        with_active_view(&mut state, ViewId::new(5));
-        let _ = take_commands(&commands);
-        state.find_next();
-        assert!(state.find_zoom.find_open);
-        assert_eq!(state.pending_focus.as_deref(), Some("find-input"));
-        assert!(take_commands(&commands).is_empty());
-    }
-
-    #[test]
-    fn zoom_commands_target_active_view_and_track_changes() {
-        let (mut state, commands, _events) = fake_state();
-        state.zoom_in();
-        assert!(take_commands(&commands).is_empty());
-
-        with_active_view(&mut state, ViewId::new(5));
-        let _ = take_commands(&commands);
-        state.zoom_in();
-        state.zoom_out();
-        state.zoom_reset();
-        let sent = take_commands(&commands);
-        assert!(matches!(
-            sent.as_slice(),
-            [
-                EngineCommand::ZoomIn { view_id: a, .. },
-                EngineCommand::ZoomOut { view_id: b, .. },
-                EngineCommand::ZoomReset { view_id: c, .. },
-            ] if *a == ViewId::new(5) && *b == ViewId::new(5) && *c == ViewId::new(5)
-        ));
-        assert_eq!(state.active_zoom_percent(), None);
-        assert!(state.on_zoom_changed(ViewId::new(5), 1.1));
-        assert_eq!(state.active_zoom_percent(), Some(110));
-        assert!(!state.on_zoom_changed(ViewId::new(5), 1.1));
-        assert!(state.on_zoom_changed(ViewId::new(5), 1.0));
-        assert_eq!(state.active_zoom_percent(), None);
-    }
-
-    #[test]
-    fn context_menu_requests_store_and_close() {
-        let (mut state, commands, _events) = fake_state();
-        let request = solene_engine::ContextMenuRequested {
-            view_id: ViewId::new(4),
-            kind: solene_engine::ContextMenuKind::Page,
-            x: 10,
-            y: 20,
-            is_editable: false,
-            link_url: None,
-            page_url: Some("https://example.com/".to_string()),
-            selected_text: None,
-            image_can_be_copied: false,
-            image_mime_type: None,
-            has_media: false,
-            extension_menus_json: None,
-        };
-        assert!(state.on_context_menu_requested(request.clone()));
-        assert_eq!(state.find_zoom.context_menu, Some(request));
-        state.context_menu_action(ViewId::new(4), ContextMenuAction::SelectAll);
-        let sent = take_commands(&commands);
-        assert!(matches!(
-            sent.as_slice(),
-            [EngineCommand::ContextMenuAction {
-                view_id,
-                action: ContextMenuAction::SelectAll,
-                ..
-            }] if *view_id == ViewId::new(4)
-        ));
-        state.context_download(
-            ViewId::new(4),
-            "https://example.com/a.bin".to_string(),
-            true,
-        );
-        let sent = take_commands(&commands);
-        assert!(matches!(
-            sent.as_slice(),
-            [EngineCommand::DownloadUrl {
-                view_id,
-                url,
-                prompt_for_path: true,
-                ..
-            }] if *view_id == ViewId::new(4) && url == "https://example.com/a.bin"
-        ));
-        state.close_context_menu();
-        assert!(state.find_zoom.context_menu.is_none());
     }
 
     #[test]

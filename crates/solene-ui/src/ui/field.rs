@@ -52,6 +52,18 @@ impl<'a> Field<'a> {
         self.build_with(t, None, None, slot, changed, key)
     }
 
+    /// [`Field::build`] with something small at the end, such as a count.
+    pub(crate) fn build_trail(
+        self,
+        t: &ThemeTokens,
+        trail: El,
+        slot: impl Fn(&mut State) -> &mut TextEdit + 'static,
+        changed: impl Fn(&mut State, &mut Tx) + 'static,
+        key: impl Fn(&mut State, &KeyEvent, &mut Tx) -> bool + 'static,
+    ) -> El {
+        self.build_with(t, None, Some(trail), slot, changed, key)
+    }
+
     fn build_with(
         self,
         t: &ThemeTokens,

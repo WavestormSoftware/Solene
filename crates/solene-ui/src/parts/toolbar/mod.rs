@@ -43,12 +43,6 @@ const ADDRESS_MENU: &str = "address-menu";
 /// Actions that no part carries out yet. Their menu items and buttons stay
 /// away. Take a name out of this list once its part handles it.
 pub(crate) const NOT_YET: &[&str] = &[
-    "page.print",
-    "page.screenshot",
-    "page.reader",
-    "page.save",
-    "page.source",
-    "page.devtools",
     "tasks.open",
     "passwords.open",
     "shortcuts.open",

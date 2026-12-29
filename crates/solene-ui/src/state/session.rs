@@ -119,12 +119,13 @@ impl State {
         }
     }
 
-    fn session_window(&self) -> SessionWindow {
+    pub(crate) fn session_window(&self) -> SessionWindow {
         let tabs: Vec<_> = self
             .browser
             .tabs
             .iter()
-            .filter(|tab| !tab.private)
+            // The source of a page is only kept in memory.
+            .filter(|tab| !tab.private && !tab.url.starts_with("solene://source"))
             .collect();
         SessionWindow {
             id: u64::from(self.window_id),

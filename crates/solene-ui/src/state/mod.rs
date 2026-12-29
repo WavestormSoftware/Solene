@@ -682,14 +682,6 @@ impl State {
                     return false;
                 }
                 let prompts_changed = self.prune_view_prompts(view_id);
-                if self
-                    .find_zoom
-                    .context_menu
-                    .as_ref()
-                    .is_some_and(|menu| menu.view_id == view_id)
-                {
-                    self.find_zoom.context_menu = None;
-                }
                 let Some(tab_id) = self.tab_for_view(view_id) else {
                     return prompts_changed;
                 };
@@ -771,14 +763,6 @@ impl State {
             EngineEvent::Crashed { view_id, reason } => {
                 let pruned = self.prune_view_dialogs(view_id);
                 let prompts = self.prune_view_prompts(view_id);
-                if self
-                    .find_zoom
-                    .context_menu
-                    .as_ref()
-                    .is_some_and(|menu| menu.view_id == view_id)
-                {
-                    self.find_zoom.context_menu = None;
-                }
                 self.pages.remove(&view_id);
                 self.surfaces.remove(&view_id);
                 self.gpu.fallback_views.remove(&view_id);
@@ -802,14 +786,6 @@ impl State {
                 self.surfaces.remove(&view_id);
                 self.gpu.fallback_views.remove(&view_id);
                 self.find_zoom.zoom_by_view.remove(&view_id);
-                if self
-                    .find_zoom
-                    .context_menu
-                    .as_ref()
-                    .is_some_and(|menu| menu.view_id == view_id)
-                {
-                    self.find_zoom.context_menu = None;
-                }
                 self.view_visible.remove(&view_id);
                 self.view_focus.remove(&view_id);
                 self.view_viewports.remove(&view_id);
@@ -874,13 +850,9 @@ impl State {
             EngineEvent::ClipboardReadRequested { read_id, view_id } => {
                 self.on_clipboard_read_requested(read_id, view_id)
             }
-            EngineEvent::FindInPageResult {
-                view_id,
-                current_match,
-                total_matches,
-            } => self.on_find_in_page_result(view_id, current_match, total_matches),
+            // `parts::tools` has seen these.
+            EngineEvent::FindInPageResult { .. } | EngineEvent::ContextMenuRequested(_) => false,
             EngineEvent::ZoomChanged { view_id, zoom } => self.on_zoom_changed(view_id, zoom),
-            EngineEvent::ContextMenuRequested(request) => self.on_context_menu_requested(request),
             EngineEvent::PermissionRequested(request) => self.on_permission_requested(request),
             EngineEvent::PermissionCancelled {
                 permission_id,

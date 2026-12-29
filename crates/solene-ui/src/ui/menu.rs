@@ -31,6 +31,8 @@ pub(crate) struct Item {
     pub danger: bool,
     /// The name isn't ours: never put it in capitals.
     pub plain: bool,
+    /// The item is a tick box. Tells screen readers; the icon is the caller's.
+    pub ticked: Option<bool>,
 }
 
 impl Item {
@@ -73,6 +75,10 @@ impl Item {
     /// A page title or another name that isn't ours.
     pub(crate) fn plain(mut self) -> Self {
         self.plain = true;
+        self
+    }
+    pub(crate) fn ticked(mut self, ticked: bool) -> Self {
+        self.ticked = Some(ticked);
         self
     }
     pub(crate) fn danger(mut self) -> Self {
@@ -202,6 +208,9 @@ impl<'t> Menu<'t> {
             !item.off,
         )
         .on_press(on(press));
+        if let Some(ticked) = item.ticked {
+            base = base.checked(ticked);
+        }
         if let Some(mark) = mark {
             base = base.child(mark);
         }

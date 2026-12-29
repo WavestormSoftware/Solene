@@ -1,13 +1,10 @@
 //! Root view composition.
 
 mod basics;
-mod context_menu;
 pub(crate) mod diagnostics;
-pub(crate) use context_menu::menu_item_keys;
 pub(crate) mod downloads;
 pub(crate) mod extension_popup;
 pub(crate) mod extensions;
-mod find;
 pub(crate) mod history;
 mod palette;
 mod prompts;
@@ -108,8 +105,6 @@ fn overlays(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
         .h_full()
         .overlay_target(crate::ui::ROOT);
     let old = [
-        find::find_bar(s, t, cx, win_w),
-        context_menu::overlay(s, t, cx),
         extension_popup::popup_scrim(s, t),
         extension_popup::popup_panel(s, t),
         extensions::notice(s, t, win_w),
