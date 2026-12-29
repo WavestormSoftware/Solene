@@ -410,6 +410,16 @@ int main(int argc, char** argv)
         { "/media", Response { .body = "<!doctype html><title>Media</title><audio id=a src=/tone.wav loop></audio><button style='position:fixed;inset:0' onclick=\"a.play();"
                                       "navigator.mediaSession.metadata=new MediaMetadata({title:'Song',artist:'Band'});navigator.mediaSession.setActionHandler('nexttrack',()=>document.title='next')\">play</button>"
                                       "<script>a.onvolumechange=()=>document.title='volume:'+a.volume; a.onpause=()=>document.title='paused'</script>" } },
+        { "/video", Response { .body = "<!doctype html><title>Video</title><button style='position:fixed;inset:0' onclick=\"v.requestPictureInPicture().catch(e=>document.title='refused '+e)\">pop out</button>"
+                                      "<video id=v muted loop onloadeddata=\"v.play().then(()=>document.title='ready')\""
+                                      " src='data:video/webm;base64,GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAJ4EU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHYTbuMU6uEElTDZ1OsggE0TbuMU6uEHFO7a1OsggJi7A"
+                                      "EAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsirXsYMPQkBNgI1M"
+                                      "YXZmNjMuMTYuMTAwV0GNTGF2ZjYzLjE2LjEwMESJiECPQAAAAAAAFlSua9euAQAAAAAAAE7XgQFzxYiEH2uaHVK6IJyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhAvrwgDgkLCBQLqBJJqBAlWwhF"
+                                      "W5gQFV7oEA7AEAAAAAAAACAAASVMNn/HNzoGPAgGfImkWjh0VOQ09ERVJEh41MYXZmNjMuMTYuMTAwc3PWY8CLY8WIhB9rmh1SuiBnyKFFo4dFTkNPREVSRIeUTGF2YzYzLjI0LjEwMCBsaWJ2cHhn"
+                                      "yKFFo4hEVVJBVElPTkSHkzAwOjAwOjAxLjAwMDAwMDAwMAAfQ7Z1QKfngQCjwoEAAICQAwCdASpAACQAAEcIhYWIhYSIAgICdaoD+AP6Agc7eeLPMx5eAP79bvP/45k3MMT/jm3/8WE8DijI//FRAK"
+                                      "OWgQDIANEBAAEQEAAYABhYL/QACIwAAKOWgQGQANEBAAEQEAAYABhYL/QACIwAAKOWgQJYANEBAAEQEAAYABhYL/QACIwAAKOWgQMgANEBAAEQEAAYABhYL/QACIwAABxTu2uRu4+zgQC3iveBAfGC"
+                                      "AbXwgQM='></video>"
+                                      "<script>v.addEventListener('enterpictureinpicture',()=>document.title='out');v.addEventListener('leavepictureinpicture',()=>setTimeout(()=>document.title='back '+v.paused,100))</script>" } },
         { "/tone.wav", { .headers = "Content-Type: audio/wav\r\n", .body = tone() } },
         { "/colors", Response { .body = "<!doctype html><title>Colors</title><style>body{margin:0;background:#00f}div{height:300px;background:#f00}</style><div></div>" } },
         { "/icon.svg", { .headers = "Content-Type: image/svg+xml\r\n", .body = "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><rect width='16' height='16' fill='red'/></svg>" } },

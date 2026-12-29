@@ -6,6 +6,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <set>
 #include <unistd.h>
 
 #include <atomic>
@@ -281,6 +282,15 @@ private:
         run_ok("mouse input", commands::MouseInput { .view_id = view_id, .event = event });
     }
 
+public:
+    // Frames are not kept, only that there was one.
+    void expect_picture(u64 view_id)
+    {
+        std::unique_lock lock(m_mutex);
+        check(m_condition.wait_for(lock, std::chrono::seconds(20), [&] { return m_painted.contains(view_id); }), "no picture of a view");
+    }
+
+private:
     static void on_event(void* user_data, uint8_t const* message, size_t length, int const*, size_t, void const*, size_t)
     {
         auto& self = *static_cast<Host*>(user_data);
@@ -289,6 +299,11 @@ private:
         auto event = decoded.release_value();
         if (auto const* frame = event.get_pointer<events::FrameReady>()) {
             solene_bridge_release_frame(self.m_bridge, frame->view_id, frame->frame_id);
+            {
+                std::lock_guard lock(self.m_mutex);
+                self.m_painted.insert(frame->view_id);
+            }
+            self.m_condition.notify_all();
             return;
         }
         {
@@ -304,6 +319,7 @@ private:
     std::condition_variable m_condition;
     std::vector<protocol::Event> m_events;
     size_t m_mark { 0 };
+    std::set<u64> m_painted;
 };
 
 // A port that takes connections and says something that is no TLS, or that takes none at all.

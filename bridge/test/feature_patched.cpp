@@ -53,6 +53,33 @@ void check_media(Host& host, Server& server)
     host.run_ok("close", commands::CloseView { .view_id = view });
 }
 
+// The window belongs to the host, the video in it to a page of its own.
+void check_video_window(Host& host, Server& server)
+{
+    auto view = host.open(server.url("/video"));
+    auto open = [&](std::string const& before) {
+        host.title(view, before);
+        host.mark();
+        host.click(view, 100, 100);
+        auto video = host.expect<events::VideoWindowOpened>("the window of the video", [&](auto const& event) { return event.view_id == view && event.width > event.height && event.height > 0; }).video;
+        host.expect_picture(video);
+        host.title(view, "out");
+        return video;
+    };
+    auto gone = [&](u64 video) { host.expect<events::ViewClosed>("the window going", [&](auto const& event) { return event.view_id == video; }); };
+
+    auto video = open("ready");
+    host.run_ok("back to the tab", commands::CloseVideoWindow { .view_id = video, .keep_playing = true });
+    gone(video);
+    video = open("back false");
+    // Closed as any view is, which stops the video.
+    host.run_ok("closing it", commands::CloseView { .view_id = video });
+    gone(video);
+    video = open("back true");
+    host.run_ok("closing the tab", commands::CloseView { .view_id = view });
+    gone(video);
+}
+
 void check_submitted_login(Host& host, Server& server)
 {
     host.run_ok("reporting logins", commands::SetPreferences { .preferences = { .javascript = true, .default_zoom = 1.0, .report_logins = true } });
@@ -97,7 +124,8 @@ void check_submitted_login(Host& host, Server& server)
 
     auto request = host.run_ok("view history", commands::GetViewHistory { .view_id = view });
     auto history = host.expect<events::ViewHistory>("the history", [&](auto const& event) { return event.request_id == request; });
-    check(!history.entries.is_empty() && history.entries[0].title == "Login"sv, "an earlier page has no title in the history");
+    // The page renames itself to what is typed, so the first visit ended with another title than the last.
+    check(history.entries.size() == 6 && history.entries[0].title == "me:secret"sv && history.entries[4].title == "Login"sv, "an earlier page has no title in the history");
     host.run_ok("close", commands::CloseView { .view_id = view });
 }
 
@@ -140,6 +168,7 @@ void check_patched_engine(Host& host, Server& server, std::string const& directo
 {
     check_proxy(host, server);
     check_media(host, server);
+    check_video_window(host, server);
     check_submitted_login(host, server);
     check_pictures(host, server, directory);
 }
