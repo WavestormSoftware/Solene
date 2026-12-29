@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod adblock;
+pub mod desktop;
 pub mod omnibox;
 pub mod sun;
 pub mod tabs;
