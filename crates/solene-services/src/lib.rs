@@ -2,6 +2,7 @@
 //!
 //! Modules that depend on something remote describe the request and accept the
 //! bytes, so the engine does the fetching and the user's proxy applies.
+#![forbid(unsafe_code)]
 
 pub mod omnibox;
 mod url;
