@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
+measure = ["solene-ui/measure"]
 default = ["mock"]
 mock = ["solene-engine/mock"]
 real = ["solene-engine/real"]

@@ -5,6 +5,8 @@ edition = "2024"
 publish = false
 
 [features]
+# Writes every frame to the file in RUNE_FRAME_LOG.
+measure = ["rune/frame-profile"]
 default = []
 hot = ["rune/hot"]
 
