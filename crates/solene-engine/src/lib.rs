@@ -6,6 +6,22 @@ mod protocol;
 mod protocol_tests;
 pub mod wire;
 
+/// Which engine this is, from `engine/pin.toml` and `engine/patches`.
+pub mod build {
+    pub const NAME: &str = "Ladybird";
+    pub const VERSION: &str = env!("SOLENE_ENGINE_VERSION");
+    pub const COMMIT: &str = env!("SOLENE_ENGINE_COMMIT");
+    /// Without it, only pictures of pages are shown.
+    pub const IS_REAL: bool = cfg!(feature = "real");
+
+    /// What Solene changes in the engine, one per patch: `print to pdf`.
+    pub fn patches() -> impl Iterator<Item = String> {
+        env!("SOLENE_ENGINE_PATCHES")
+            .split(',')
+            .filter_map(|name| Some(name.split_once('-')?.1.replace('-', " ")))
+    }
+}
+
 pub use protocol::*;
 
 #[cfg(feature = "mock")]
