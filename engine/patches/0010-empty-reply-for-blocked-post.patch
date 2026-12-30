@@ -1,0 +1,53 @@
+diff --git a/Libraries/LibFetch/Fetch/Fetching/Fetching.cpp b/Libraries/LibFetch/Fetch/Fetching/Fetching.cpp
+index 1af94bac..e12d791d 100644
+--- a/Libraries/LibFetch/Fetch/Fetching/Fetching.cpp
++++ b/Libraries/LibFetch/Fetch/Fetching/Fetching.cpp
+@@ -1432,13 +1432,18 @@ void remove_blocked_query_parameters(Infrastructure::FetchParams const& fetch_pa
+ 
+ static RefPtr<Infrastructure::Response> content_blocker_replacement(Infrastructure::Request const& request, ContentBlocker::Result const& result)
+ {
+-    if (!result.redirect.has_value() || result.redirect->scheme() != "data"sv || !request.method().is_one_of("GET"sv, "HEAD"sv))
++    if (!result.redirect.has_value() || result.redirect->scheme() != "data"sv || !request.method().is_one_of("GET"sv, "HEAD"sv, "POST"sv))
+         return {};
+ 
+     auto data = Infrastructure::process_data_url(*result.redirect);
+     if (data.is_error())
+         return {};
+ 
++    // NB: What a page posts to a tracker gets an answer without content at most. Nothing was stored, but some pages wait
++    //     for the answer before they go on.
++    if (request.method() == "POST"sv && !data.value().body.is_empty())
++        return {};
++
+     auto response = Infrastructure::Response::create();
+     response->set_url_list(request.url_list());
+     response->set_method(request.method());
+diff --git a/Tests/LibWeb/Text/expected/content-blocker-redirect.txt b/Tests/LibWeb/Text/expected/content-blocker-redirect.txt
+index 100b8201..7efaeaed 100644
+--- a/Tests/LibWeb/Text/expected/content-blocker-redirect.txt
++++ b/Tests/LibWeb/Text/expected/content-blocker-redirect.txt
+@@ -19,6 +19,8 @@ POST: blocked
+ PUT: blocked
+ DELETE: blocked
+ OPTIONS: blocked
++POST without content: 200
++PUT without content: blocked
+ cached
+ metrics requests: 1
+ script: load
+diff --git a/Tests/LibWeb/Text/input/content-blocker-redirect.html b/Tests/LibWeb/Text/input/content-blocker-redirect.html
+index aea15053..e6595f26 100644
+--- a/Tests/LibWeb/Text/input/content-blocker-redirect.html
++++ b/Tests/LibWeb/Text/input/content-blocker-redirect.html
+@@ -75,6 +75,11 @@
+                 const result = await fetch(cached, { method }).catch(() => null);
+                 println(`${method}: ${result ? (await result.arrayBuffer()).byteLength : "blocked"}`);
+             }
++            internals.setContentBlockers("/cached-metrics$xhr,redirect=nooptext");
++            for (const method of ["POST", "PUT"]) {
++                const result = await fetch(cached, { method, body: "x" }).catch(() => null);
++                println(`${method} without content: ${result ? result.status : "blocked"}`);
++            }
+             internals.setContentBlockers("");
+             println(await (await fetch(cached)).text());
+             println(`metrics requests: ${await (await fetch(server.recordedRequestCountURL(cached))).text()}`);
