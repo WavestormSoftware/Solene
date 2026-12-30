@@ -1383,6 +1383,7 @@ impl State {
     }
 
     pub(crate) fn extension_remove(&mut self, extension_id: &str) {
+        crate::parts::extras::forget_extension(self, extension_id);
         let request_id = self.next_request();
         self.send_untracked(EngineCommand::ExtensionRemove {
             request_id,

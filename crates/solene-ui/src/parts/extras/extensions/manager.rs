@@ -10,16 +10,16 @@ use crate::theme::ThemeTokens;
 use crate::ui::{self, IconButton, MEDIUM, REGULAR, STRONG, Tone, size, sp};
 
 /// What extensions cannot do yet, in the words of somebody who tried one.
-const LIMITS: &str = "Extensions are new in Solene, and some misbehave. Those with only a \
-background service worker (Manifest V3, as in many Chrome builds) are refused; try the Firefox \
-build. Extensions need a signature, unless you allow others.";
+const LIMITS: &str = "Extensions are new in Solene, and some misbehave. If one comes from both \
+stores, the addons.mozilla.org version usually works better. Ad blockers from the Chrome Web \
+Store can't block yet. Extensions need the signature of a store, unless you allow others.";
 
 pub(super) fn choose_file(_: &mut State, tx: &mut Tx) {
     let options = rune::FileDialogOptions {
         title: "Choose an extension".into(),
         ..Default::default()
     }
-    .filter("Extensions", &["xpi"]);
+    .filter("Extensions", &["xpi", "crx"]);
     tx.open_file(
         options,
         answer(
@@ -401,7 +401,7 @@ pub(crate) fn page(s: &State, t: &ThemeTokens) -> El {
                 t,
                 &icons::PUZZLE,
                 "No extensions yet",
-                "Install one from an .xpi file.",
+                "Add one from a store, or from a file.",
                 None,
             )
             .key("extensions-empty"),
@@ -411,6 +411,32 @@ pub(crate) fn page(s: &State, t: &ThemeTokens) -> El {
         body.child(ui::group(t, all.map(|(at, one)| card(s, t, at, one))).key("extensions-list"))
     };
     body = body.children(super::defaults::missing(s, t));
+    let store = |key: &str, name: &str, note: &str, address: &'static str| {
+        let open = ui::button(t, key.to_string(), "Open", Tone::Normal, move |s, _| {
+            s.open_url_in_new_tab(address)
+        });
+        ui::setting_row(t, name, note, open)
+    };
+    body = body.child(
+        ui::group(
+            t,
+            [
+                store(
+                    "ext-store-mozilla",
+                    "addons.mozilla.org",
+                    "Open the page of an extension and press Add to Solene.",
+                    "https://addons.mozilla.org/firefox/extensions/",
+                ),
+                store(
+                    "ext-store-chrome",
+                    "Chrome Web Store",
+                    "Works the same way. Not every extension runs in Solene.",
+                    "https://chromewebstore.google.com/category/extensions",
+                ),
+            ],
+        )
+        .key("extensions-stores"),
+    );
     let unsigned = ui::switch(
         t,
         "ext-allow-unsigned",

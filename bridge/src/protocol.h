@@ -997,7 +997,7 @@ struct ExtensionsList {
 };
 
 // `unattended` is for a package Solene chose itself. It is added without a
-// question if Mozilla signed it, and the reply tells whether that worked. An
+// question if its store signed it, and the reply tells whether that worked. An
 // update that wants more than before still asks.
 struct ExtensionInstall {
     static constexpr u16 TAG = 45;

@@ -17,6 +17,9 @@ impl State {
         change: DownloadChange,
         download: DownloadEntry,
     ) -> bool {
+        if crate::parts::extras::take_download(self, change, &download) {
+            return false;
+        }
         match change {
             DownloadChange::Added | DownloadChange::Updated => {
                 let changed = self.downloads.entries.get(&download.id) != Some(&download);
