@@ -38,6 +38,7 @@ const NEVER: &[&str] = &[
     "moz-extension",
     "resource",
     "solene",
+    "solene-extension",
     "vbscript",
     "view-source",
     "ws",

@@ -18,6 +18,7 @@ use solene_engine::{
     EngineReply, FrameData, KeyEventType, KeyInput, MouseButton, MouseButtons, MouseEventType,
     MouseInput, PixelFormat, ScrollGesturePhase, TextInputEvent, ViewportSize,
 };
+use solene_services::extension_url;
 
 use crate::input_map;
 use solene_store::Store;
@@ -707,7 +708,10 @@ impl State {
                 };
                 self.on_page_moved(tab_id, view_id, Some(url), None)
             }
-            EngineEvent::TitleChanged { view_id, title } => self.on_page_title(view_id, title),
+            EngineEvent::TitleChanged { view_id, title } => {
+                // A page without a title has its address for one.
+                self.on_page_title(view_id, extension_url::shown_in(&title))
+            }
             EngineEvent::LoadProgress { view_id, progress } => {
                 let Some(tab_id) = self.tab_for_view(view_id) else {
                     return false;

@@ -3,6 +3,7 @@
 use rune::{ClipboardContent, Key, KeyEvent, Tx};
 use solene_core::Place;
 use solene_engine::{EngineCommand, EngineEvent};
+use solene_services::extension_url;
 use solene_services::omnibox::{self, SuggestionKind, Target};
 
 use super::ADDRESS_MENU;
@@ -270,7 +271,7 @@ impl State {
         self.browser
             .active_tab()
             .filter(|tab| !tab.is_new_tab())
-            .map(|tab| tab.url.clone())
+            .map(|tab| extension_url::shown(&tab.url).into_owned())
             .unwrap_or_default()
     }
 

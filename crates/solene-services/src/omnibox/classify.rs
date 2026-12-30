@@ -3,7 +3,7 @@
 use super::bangs::{find_bang, search_engine};
 use super::punycode::host_to_ascii;
 use super::{calc, tld, units};
-use crate::url;
+use crate::{extension_url, url};
 use solene_core::SearchConfig;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -144,7 +144,7 @@ fn with_scheme(text: &str) -> Option<String> {
         _ => {
             let rest = after.strip_prefix("//")?;
             (!rest.is_empty() && !rest.contains(char::is_whitespace))
-                .then(|| format!("{scheme}://{rest}"))
+                .then(|| extension_url::inner(&format!("{scheme}://{rest}")).into_owned())
         }
     }
 }

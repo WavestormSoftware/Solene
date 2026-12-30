@@ -224,7 +224,7 @@ fn with_menu(
 }
 
 fn copy_item<'t>(menu: Menu<'t>, key: &str, url: &str) -> Menu<'t> {
-    let url = url.to_string();
+    let url = solene_services::extension_url::shown(url).into_owned();
     menu.item(
         Item::new(format!("{key}-copy"), "Copy address").icon(&icons::LINK),
         move |s, tx| {

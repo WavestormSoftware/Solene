@@ -7,6 +7,7 @@
 pub mod adblock;
 pub mod addons;
 pub mod desktop;
+pub mod extension_url;
 pub mod filenames;
 pub mod omnibox;
 pub mod password;
