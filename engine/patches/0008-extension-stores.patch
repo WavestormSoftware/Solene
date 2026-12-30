@@ -1,0 +1,1076 @@
+diff --git a/Libraries/LibWeb/WebExtensions/ExtensionAPI.js b/Libraries/LibWeb/WebExtensions/ExtensionAPI.js
+index 6e68842d..ff2846f8 100644
+--- a/Libraries/LibWeb/WebExtensions/ExtensionAPI.js
++++ b/Libraries/LibWeb/WebExtensions/ExtensionAPI.js
+@@ -1469,6 +1469,7 @@
+             return;
+         }
+         if (text === "runtime.onInstalled") {
++            if (isServiceWorker) dispatchInstallation();
+             dispatchEvent(onInstalled, JSONParse(json));
+             return;
+         }
+@@ -2410,6 +2411,16 @@
+             };
+         }
+ 
++        // https://developer.chrome.com/docs/extensions/reference/api/offscreen
++        if (hasPermission("offscreen")) {
++            api.offscreen = {
++                createDocument: stubFunction(takesCallbacks, args => createOffscreenDocument(args[0])),
++                closeDocument: stubFunction(takesCallbacks, closeOffscreenDocument),
++                hasDocument: stubFunction(takesCallbacks, () => offscreenFrame !== null),
++                Reason: offscreenReasons(),
++            };
++        }
++
+         // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/notifications
+         // INTEROP: No notification is shown, so each one closes at once, as in a browser on a system that shows none:
+         //          onClosed fires for it once the call resolved, and it is never one of the notifications that are
+@@ -3326,14 +3337,33 @@
+         // NB: The types are those of Web::WebExtensions::ExtensionViewType.
+         const contextTypes = [null, "TAB", "POPUP", "BACKGROUND", "SIDE_PANEL"];
+         const documentOrigin = new URLConstructor(bootstrap.baseURL).origin;
+-        const described = views(0, -1, -1, true);
+         const contexts = [];
++        const add = context => {
++            let matches = incognito === undefined || incognito === null || incognito === context.incognito;
++            for (let i = 0; matches && i < filters.length; ++i)
++                matches = call(ArrayPrototypeIncludes, filters[i][1], context[filters[i][0]]);
++            if (matches) call(ArrayPrototypePush, contexts, context);
++        };
++        if (offscreenFrame !== null) {
++            add({
++                contextId: "offscreen",
++                contextType: "OFFSCREEN_DOCUMENT",
++                documentId: "offscreen",
++                documentOrigin,
++                documentUrl: offscreenFrame.src,
++                frameId: 0,
++                incognito: bootstrap.incognito === true,
++                tabId: -1,
++                windowId: -1,
++            });
++        }
++        const described = views(0, -1, -1, true);
+         for (let i = 0; i < described.length; ++i) {
+             const view = described[i];
+             const contextType = contextTypes[view[1]];
+             const documentId = view[3];
+             if (contextType === null) continue;
+-            const context = {
++            add({
+                 contextId: documentId,
+                 contextType,
+                 documentId,
+@@ -3343,11 +3373,7 @@
+                 incognito: bootstrap.incognito === true,
+                 tabId: view[2],
+                 windowId: view[4],
+-            };
+-            let matches = incognito === undefined || incognito === null || incognito === context.incognito;
+-            for (let j = 0; matches && j < filters.length; ++j)
+-                matches = call(ArrayPrototypeIncludes, filters[j][1], context[filters[j][0]]);
+-            if (matches) call(ArrayPrototypePush, contexts, context);
++            });
+         }
+         return contexts;
+     }
+@@ -3384,6 +3410,118 @@
+         },
+     };
+ 
++    // The document of chrome.offscreen, which a service worker opens for what only a page can do. The background is a
++    // page here, so the document is a frame of it.
++    let offscreenFrame = null;
++
++    function offscreenReasons() {
++        const names = [
++            "TESTING",
++            "AUDIO_PLAYBACK",
++            "IFRAME_SCRIPTING",
++            "DOM_SCRAPING",
++            "BLOBS",
++            "DOM_PARSER",
++            "USER_MEDIA",
++            "DISPLAY_MEDIA",
++            "WEB_RTC",
++            "CLIPBOARD",
++            "LOCAL_STORAGE",
++            "WORKERS",
++            "BATTERY_STATUS",
++            "MATCH_MEDIA",
++            "GEOLOCATION",
++        ];
++        const reasons = {};
++        for (let i = 0; i < names.length; ++i) reasons[names[i]] = names[i];
++        return reasons;
++    }
++
++    function createOffscreenDocument(options) {
++        if (options === null || typeof options !== "object" || typeof options.url !== "string")
++            throw new TypeErrorConstructor("offscreen.createDocument() takes an object with a URL");
++        const url = new URLConstructor(options.url, bootstrap.baseURL).href;
++        if (!call(StringPrototypeStartsWith, url, bootstrap.baseURL))
++            throw new ErrorConstructor("The document is not one of the extension");
++        if (offscreenFrame !== null) throw new ErrorConstructor("Only a single offscreen document may be created.");
++        const frame = globalObject.document.createElement("iframe");
++        offscreenFrame = frame;
++        return new PromiseConstructor(resolve => {
++            frame.addEventListener("load", () => resolve(), { once: true });
++            frame.src = url;
++            globalObject.document.documentElement.append(frame);
++        });
++    }
++
++    function closeOffscreenDocument() {
++        if (offscreenFrame === null) throw new ErrorConstructor("No current offscreen document.");
++        offscreenFrame.remove();
++        offscreenFrame = null;
++    }
++
++    // Whether this is the background page of an extension that has a service worker instead of one. Its script runs here,
++    // with the functions of a worker that a page lacks, and the browser never stops it.
++    // INTEROP: The page has a document and a window, which the script does not expect but can see.
++    // NB: The document is not the active one of its window yet, so location still tells of the one before it.
++    function isServiceWorkerPage() {
++        const background = bootstrap.manifest.background;
++        return (
++            !isContentScript &&
++            background !== null &&
++            typeof background === "object" &&
++            typeof background.service_worker === "string" &&
++            background.page === undefined &&
++            background.scripts === undefined &&
++            new URLConstructor(globalObject.document.URL).pathname === "/_generated_background_page.html"
++        );
++    }
++
++    const isServiceWorker = isServiceWorkerPage();
++    if (isServiceWorker) {
++        const define = (name, value) =>
++            ObjectDefineProperty(globalObject, name, { value, writable: true, configurable: true });
++        const resolved = value => new PromiseConstructor(resolve => resolve(value));
++        const scriptURL = new URLConstructor(bootstrap.manifest.background.service_worker, bootstrap.baseURL).href;
++        const worker = { scriptURL, state: "activated" };
++
++        // NB: The Hub put the scripts that the worker names in the page before it, so they ran already.
++        define("importScripts", (...urls) => {
++            const scripts = globalObject.document.scripts;
++            for (let i = 0; i < urls.length; ++i) {
++                const url = new URLConstructor(urls[i], scriptURL).href;
++                let ran = false;
++                for (let j = 0; !ran && j < scripts.length; ++j) ran = scripts[j].src === url;
++                if (!ran) throw new ErrorConstructor(`importScripts() can't load ${url}`);
++            }
++        });
++        define("skipWaiting", () => resolved(undefined));
++        define("serviceWorker", worker);
++        define("registration", {
++            active: worker,
++            installing: null,
++            waiting: null,
++            scope: bootstrap.baseURL,
++            update: () => resolved(undefined),
++            unregister: () => resolved(false),
++        });
++        // NB: A worker of an extension controls none of its pages.
++        define("clients", {
++            claim: () => resolved(undefined),
++            get: () => resolved(undefined),
++            matchAll: () => resolved([]),
++        });
++    }
++
++    // A worker gets these once, as it is installed or updated, and not each time that it starts.
++    function dispatchInstallation() {
++        const types = ["install", "activate"];
++        for (let i = 0; i < types.length; ++i) {
++            const event = new globalObject.Event(types[i]);
++            event.waitUntil = nothing;
++            globalObject.dispatchEvent(event);
++        }
++    }
++
+     const builtAPIs = [];
+     function memberNamesOf(api) {
+         const members = new MapConstructor();
+diff --git a/Libraries/LibWebView/Rust/src/web_extensions/crx.rs b/Libraries/LibWebView/Rust/src/web_extensions/crx.rs
+new file mode 100644
+index 00000000..0c10661a
+--- /dev/null
++++ b/Libraries/LibWebView/Rust/src/web_extensions/crx.rs
+@@ -0,0 +1,272 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++//! Packages of the Chrome Web Store: a ZIP archive behind a header that holds its signatures.
++//!
++//! The header starts with "Cr24", the version of the format, which is 3, and the length of the protocol buffer after
++//! them, all in little endian. The archive follows it. Each proof of the protocol buffer is a public key with a
++//! signature over the ID, which the signed data holds, and the archive. The extension's own key gives the ID, which is
++//! the start of its SHA-256, and the store adds a proof with its key to what it hands out.
++//! https://chromium.googlesource.com/chromium/src/+/main/components/crx_file/crx3.proto
++
++use libcrypto_rust::{
++    KeyAlgorithm, KeyMaterial, RsaSignaturePadding, ShaHashKind, ec_verify, parse_subject_public_key_info, rsa_verify,
++    sha_digest,
++};
++
++use super::registry::LoadError;
++
++const MAGIC: &[u8] = b"Cr24";
++const FIXED_LENGTH: usize = 12;
++const MAX_HEADER_LENGTH: usize = 1024 * 1024;
++const SIGNED_PREFIX: &[u8] = b"CRX3 SignedData\0";
++const ID_LENGTH: usize = 16;
++
++/// The end of the IDs of the extensions of the store, after the 32 letters that the store has for them.
++pub const ID_SUFFIX: &str = "@chromewebstore";
++
++// The SHA-256 of the store's public key, which is in every package that it hands out.
++const STORE_KEY: [u8; 32] = [
++    0x61, 0xf7, 0xf2, 0xa6, 0xbf, 0xcf, 0x74, 0xcd, 0x0b, 0xc1, 0xfe, 0x24, 0x97, 0xcc, 0x9b, 0x04, 0x25, 0x4c, 0x65,
++    0x8f, 0x79, 0xf2, 0x14, 0x53, 0x92, 0x86, 0x7e, 0xa8, 0x36, 0x63, 0x67, 0xcf,
++];
++
++// The numbers of the fields of the messages.
++const RSA_PROOFS: u64 = 2;
++const ECDSA_PROOFS: u64 = 3;
++const SIGNED_DATA: u64 = 10000;
++const PROOF_KEY: u64 = 1;
++const PROOF_SIGNATURE: u64 = 2;
++const SIGNED_DATA_ID: u64 = 1;
++
++fn u32_at(bytes: &[u8], offset: usize) -> Option<usize> {
++    let bytes = bytes.get(offset..offset + 4)?;
++    Some(u32::from_le_bytes(bytes.try_into().ok()?) as usize)
++}
++
++/// Whether the package claims to be of the store.
++pub fn is_crx(bytes: &[u8]) -> bool {
++    bytes.starts_with(MAGIC)
++}
++
++/// Where the ZIP archive of the package starts, or nothing if the header is not one.
++pub fn archive_start(bytes: &[u8]) -> Option<usize> {
++    if !is_crx(bytes) || u32_at(bytes, 4)? != 3 {
++        return None;
++    }
++    let length = u32_at(bytes, 8).filter(|length| *length <= MAX_HEADER_LENGTH)?;
++    Some(FIXED_LENGTH + length).filter(|start| *start <= bytes.len())
++}
++
++fn varint(bytes: &mut &[u8]) -> Option<u64> {
++    let mut value = 0u64;
++    for shift in (0..64).step_by(7) {
++        let (&byte, rest) = bytes.split_first()?;
++        *bytes = rest;
++        value |= u64::from(byte & 0x7f).checked_shl(shift)?;
++        if byte & 0x80 == 0 {
++            return Some(value);
++        }
++    }
++    None
++}
++
++// The fields of a message that holds nothing but bytes, as all of the header does.
++fn fields(mut bytes: &[u8]) -> Option<Vec<(u64, &[u8])>> {
++    const LENGTH_DELIMITED: u64 = 2;
++    let mut fields = Vec::new();
++    while !bytes.is_empty() {
++        let tag = varint(&mut bytes)?;
++        if tag & 7 != LENGTH_DELIMITED {
++            return None;
++        }
++        let length = usize::try_from(varint(&mut bytes)?).ok()?;
++        let (value, rest) = bytes.split_at_checked(length)?;
++        fields.push((tag >> 3, value));
++        bytes = rest;
++    }
++    Some(fields)
++}
++
++// The only field with the number, as a second one could mean something else to another reader.
++fn only<'a>(fields: &[(u64, &'a [u8])], number: u64) -> Option<&'a [u8]> {
++    let mut values = fields.iter().filter(|(field, _)| *field == number);
++    let (_, value) = values.next()?;
++    values.next().is_none().then_some(value)
++}
++
++fn sha256(bytes: &[u8]) -> Option<Vec<u8>> {
++    sha_digest(ShaHashKind::Sha256, bytes).ok()
++}
++
++// The two numbers of an ECDSA signature in DER, each as 32 bytes after the other.
++fn raw_p256_signature(der: &[u8]) -> Option<[u8; 64]> {
++    fn integer<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
++        let (&[tag, length], rest) = bytes.split_first_chunk::<2>()?;
++        if tag != 0x02 {
++            return None;
++        }
++        let (value, rest) = rest.split_at_checked(usize::from(length))?;
++        *bytes = rest;
++        let value = value.strip_prefix(&[0]).unwrap_or(value);
++        (value.len() <= 32).then_some(value)
++    }
++    let (&[tag, length], mut rest) = der.split_first_chunk::<2>()?;
++    if tag != 0x30 || usize::from(length) != rest.len() {
++        return None;
++    }
++    let (r, s) = (integer(&mut rest)?, integer(&mut rest)?);
++    if !rest.is_empty() {
++        return None;
++    }
++    let mut raw = [0; 64];
++    raw[32 - r.len()..32].copy_from_slice(r);
++    raw[64 - s.len()..].copy_from_slice(s);
++    Some(raw)
++}
++
++fn proof_holds(kind: u64, key: &[u8], signature: &[u8], message: &[u8]) -> Option<bool> {
++    let (info, is_all) = parse_subject_public_key_info(key).ok()?;
++    // NB: Verifying with a key of another algorithm than the function is for stops the process.
++    let is_expected = match kind {
++        RSA_PROOFS => matches!(info.algorithm(), Some(KeyAlgorithm::Rsa)),
++        _ => matches!(info.algorithm(), Some(KeyAlgorithm::Ec)),
++    };
++    if !is_expected {
++        return None;
++    }
++    let KeyMaterial::Key(key) = info.into_material() else {
++        return None;
++    };
++    if !is_all {
++        return None;
++    }
++    match kind {
++        RSA_PROOFS => rsa_verify(
++            ShaHashKind::Sha256,
++            &key,
++            RsaSignaturePadding::Pkcs1,
++            message,
++            signature,
++        )
++        .ok(),
++        _ => ec_verify(&key, &sha256(message)?, &raw_p256_signature(signature)?).ok(),
++    }
++}
++
++// The ID that the package is signed for, if the extension's key and the key with the SHA-256 both signed it.
++fn verified_id(bytes: &[u8], store_key: &[u8]) -> Option<String> {
++    let start = archive_start(bytes)?;
++    let header = fields(&bytes[FIXED_LENGTH..start])?;
++    let signed_data = only(&header, SIGNED_DATA)?;
++    let id = only(&fields(signed_data)?, SIGNED_DATA_ID).filter(|id| id.len() == ID_LENGTH)?;
++
++    let mut message = Vec::with_capacity(SIGNED_PREFIX.len() + 4 + signed_data.len() + bytes.len() - start);
++    message.extend_from_slice(SIGNED_PREFIX);
++    message.extend_from_slice(&u32::try_from(signed_data.len()).ok()?.to_le_bytes());
++    message.extend_from_slice(signed_data);
++    message.extend_from_slice(&bytes[start..]);
++
++    let (mut by_extension, mut by_store) = (false, false);
++    for (kind, proof) in header {
++        if !matches!(kind, RSA_PROOFS | ECDSA_PROOFS) {
++            continue;
++        }
++        let proof = fields(proof)?;
++        let (key, signature) = (only(&proof, PROOF_KEY)?, only(&proof, PROOF_SIGNATURE)?);
++        let digest = sha256(key)?;
++        let (is_extension, is_store) = (digest.starts_with(id), digest == store_key);
++        if !is_extension && !is_store {
++            continue;
++        }
++        if !proof_holds(kind, key, signature, &message)? {
++            return None;
++        }
++        by_extension |= is_extension;
++        by_store |= is_store;
++    }
++    if !by_extension || !by_store {
++        return None;
++    }
++    // NB: The store writes the ID with the letters a to p in place of the hexadecimal digits.
++    let letter = |digit: u8| char::from(b'a' + digit);
++    let letters: String = id
++        .iter()
++        .flat_map(|byte| [letter(byte >> 4), letter(byte & 15)])
++        .collect();
++    Some(letters + ID_SUFFIX)
++}
++
++/// The ID of the extension that the store signed the package for. A package that only claims to be of the store never
++/// turns into an unsigned one that the user can approve.
++pub(super) fn verify(bytes: &[u8]) -> Result<String, LoadError> {
++    verified_id(bytes, &STORE_KEY).ok_or(LoadError::InvalidSignature)
++}
++
++#[cfg(test)]
++mod tests {
++    use base64::{Engine, engine::general_purpose::STANDARD};
++
++    use super::*;
++
++    // Signed with an RSA key of 2048 bits and a P-256 key that were made for it and thrown away.
++    const PACKAGE: &str = "Q3IyNAMAAADuAgAAEqwECqYCMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1m8cXzt/Pecpvh19H4B4jErzhWw/RbO1Cq3UrIhc\
++        NHwvVMpQbaESbgD5YLFriovMvuoShlTkT+cyUkqwuxgcBI8+l1eb3lmyYdR+oOrYuJX/96vZPy83aMAuz3OIcKkrIMbXzd6izsGRrZZ6TPQm\
++        Hvy94tOYEyBKKGH2pOeItieyy34SG+tml6ZI6e7yjJZ7xnNjuUhshTpCmbsTYYadXyqIkWPgK6BlQR032V+KTaH/LPiwoP5mIdTs+S1ZTSzm\
++        /lwDMiDcErP2ahyzD3PutiUHSDBlzruvt+G4tnUz7kHePk+dNoRmC/AGvSry0060fQWZPJLMUOY905zUq0xbHQIDAQABEoAClNG0hMimkBbk\
++        fHYNPmOeXMKmrfN/xyiP1uW+QsnnGSKa2wVmF3v1K55LJQDtlOBMJ+EUL1Vqh6OFdSJYXbiBShrzDFgmmN0pA4NRF3L9t6MUcsCEND0Zq8Qb\
++        DFy3rBIXcASUatZnwx90+XnXlhrg03rkr2KIM9DIz07JjQ+owGujVMzuoBGuhFvnHNN0gh/6S5o2L7mFqZaQWNifHy4ICLi1Sbs4ZdjtW1uV\
++        oYRZQw+SlmJv5gZdmBgFKJDhGuCCokphLJB7ayPEM9CBWfyHcHdi8caFJ2mGj4vZOZp3ymU3IIiVlOUSlSb4q8YWt8uT3yGwSQhBgorBHgUL\
++        mvDONxqmAQpbMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEx2a6TbfZAp47rAIOaH8YyrrctiMozCbaQCAmm93JR1K/kEpbTu0goEEFWeNI\
++        vfeAp3WDgsM7EjXz0pYcY8UsERJHMEUCIF7Y+46MkezAUGaLlh1Nz0BKg985L9+RMqr8Tkq7QZfmAiEAmIcRsfAU0guTZMroiUtO7eyXCw+b\
++        ivu9+3qSth2nU+GC8QQSChCPgvzpFebiP2CDM4jZpQuCUEsDBBQAAAAAAAAAIVyc1UsqNgAAADYAAAANAAAAbWFuaWZlc3QuanNvbnsgIm1h\
++        bmlmZXN0X3ZlcnNpb24iOiAzLCAibmFtZSI6ICJUIiwgInZlcnNpb24iOiAiMSIgfVBLAQIUAxQAAAAAAAAAIVyc1UsqNgAAADYAAAANAAAA\
++        AAAAAAAAAACAAQAAAABtYW5pZmVzdC5qc29uUEsFBgAAAAABAAEAOwAAAGEAAAAAAA==";
++    const ID: &str = "ipicpmojbfogocdpgaidddiinjkfalic@chromewebstore";
++
++    // The second key of the package, in the place of the store's.
++    fn key_of_the_package(bytes: &[u8]) -> Vec<u8> {
++        let header = fields(&bytes[FIXED_LENGTH..archive_start(bytes).unwrap()]).unwrap();
++        let proof = fields(only(&header, ECDSA_PROOFS).unwrap()).unwrap();
++        sha256(only(&proof, PROOF_KEY).unwrap()).unwrap()
++    }
++
++    #[test]
++    fn the_signed_id_is_the_one_of_the_extension() {
++        let bytes = STANDARD.decode(PACKAGE).unwrap();
++        assert_eq!(verified_id(&bytes, &key_of_the_package(&bytes)).as_deref(), Some(ID));
++        assert!(super::super::manifest::is_valid_extension_id(ID));
++    }
++
++    #[test]
++    fn a_package_that_the_store_did_not_sign_is_refused() {
++        let bytes = STANDARD.decode(PACKAGE).unwrap();
++        assert_eq!(verify(&bytes), Err(LoadError::InvalidSignature));
++    }
++
++    #[test]
++    fn a_key_of_another_algorithm_proves_nothing() {
++        let bytes = STANDARD.decode(PACKAGE).unwrap();
++        let header = fields(&bytes[FIXED_LENGTH..archive_start(&bytes).unwrap()]).unwrap();
++        for (kind, other) in [(RSA_PROOFS, ECDSA_PROOFS), (ECDSA_PROOFS, RSA_PROOFS)] {
++            let proof = fields(only(&header, kind).unwrap()).unwrap();
++            let (key, signature) = (only(&proof, PROOF_KEY).unwrap(), only(&proof, PROOF_SIGNATURE).unwrap());
++            assert_eq!(proof_holds(other, key, signature, b"message"), None);
++        }
++    }
++
++    #[test]
++    fn every_byte_counts() {
++        let bytes = STANDARD.decode(PACKAGE).unwrap();
++        let key = key_of_the_package(&bytes);
++        for index in 0..bytes.len() {
++            let mut changed = bytes.clone();
++            changed[index] ^= 1;
++            assert_eq!(verified_id(&changed, &key), None, "{index}");
++            assert_eq!(verified_id(&bytes[..index], &key), None, "{index}");
++        }
++    }
++}
+diff --git a/Libraries/LibWebView/Rust/src/web_extensions/installed.rs b/Libraries/LibWebView/Rust/src/web_extensions/installed.rs
+index b698c450..b5565b6b 100644
+--- a/Libraries/LibWebView/Rust/src/web_extensions/installed.rs
++++ b/Libraries/LibWebView/Rust/src/web_extensions/installed.rs
+@@ -254,17 +254,17 @@ impl InstallPrompt {
+             intro: intro.to_owned(),
+             kept_intro: (!self.kept_groups.is_empty()).then(|| "Already allowed".to_owned()),
+             notice: if self.is_reapproval && !self.signed {
+-                "This unsigned extension can access its saved data. Ladybird can’t verify who made it."
++                "This unsigned extension can access its saved data. Solene can’t verify who made it."
+             } else if self.is_reapproval {
+-                "Mozilla signed this extension. It can access its saved data."
++                "Signed by its store. It can access its saved data."
+             } else if self.verified_id.as_ref().is_some_and(|signer| signer != &self.id) {
+-                "Mozilla signed this extension. This update can access the extension’s saved data."
++                "Signed by its store. This update can access the extension’s saved data."
+             } else if self.signed {
+-                "Mozilla signed this extension."
++                "Signed by its store."
+             } else if self.installed_version.is_some() {
+                 "This unsigned update will inherit the extension’s permissions and can access its saved data."
+             } else {
+-                "Ladybird can’t verify who made this unsigned extension."
++                "Solene can’t verify who made this unsigned extension."
+             },
+         }
+     }
+diff --git a/Libraries/LibWebView/Rust/src/web_extensions/manifest.rs b/Libraries/LibWebView/Rust/src/web_extensions/manifest.rs
+index b865c2eb..24bf4d56 100644
+--- a/Libraries/LibWebView/Rust/src/web_extensions/manifest.rs
++++ b/Libraries/LibWebView/Rust/src/web_extensions/manifest.rs
+@@ -6,7 +6,7 @@
+ 
+ //! The manifest.json of a WebExtension, Manifest V2 or V3. Manifest V3 is read as the format of extensions that run as
+ //! the ones of moz-extension: URLs do: the background is a page, made from `background.scripts` if it names no page,
+-//! and never a service worker.
++//! and a service worker without either is a script of such a page.
+ //!
+ //! https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json
+ 
+@@ -833,7 +833,7 @@ impl Manifest {
+             short_name: reader.string("short_name")?,
+             version: reader.required_string("version")?,
+             description: reader.string("description")?,
+-            author: reader.string("author")?,
++            author: read_author(&reader)?,
+             default_locale: default_locale(object)?,
+             icons: reader.icon_sizes("icons")?.unwrap_or_default(),
+             background: read_background(&reader, manifest_version, &mut warnings)?,
+@@ -1086,6 +1086,16 @@ fn read_background(
+             is_module,
+             persistent,
+         })),
++        // A service worker runs as a script of a background page, with what a worker has and a page lacks. See the end of
++        // LibWeb/WebExtensions/ExtensionAPI.js.
++        (None, None) if has_service_worker && manifest_version >= 3 => {
++            let worker = background.required_string("service_worker")?;
++            Ok(Some(Background::Scripts {
++                scripts: vec![worker],
++                is_module,
++                persistent,
++            }))
++        }
+         (None, None) if has_service_worker => Err(ManifestError::new(
+             background.key_path("service_worker"),
+             "Background service workers are not supported: the background needs \"scripts\" or \"page\"",
+@@ -1094,6 +1104,26 @@ fn read_background(
+     }
+ }
+ 
++/// The service worker that is the background, if it is one that runs. Only its first script imports others.
++pub fn background_worker(object: &Map<String, Value>) -> Option<&str> {
++    let background = object.get("background")?.as_object()?;
++    if background.contains_key("page") || background.contains_key("scripts") {
++        return None;
++    }
++    background.get("service_worker")?.as_str()
++}
++
++// INTEROP: The other browsers also take an object that holds an email address.
++fn read_author(reader: &Reader<'_>) -> Result<Option<String>> {
++    match reader.value("author") {
++        Some(Value::Object(_)) => match reader.object("author")? {
++            Some(author) => author.string("email"),
++            None => Ok(None),
++        },
++        _ => reader.string("author"),
++    }
++}
++
+ fn read_icon(reader: &Reader<'_>, key: &str) -> Result<Option<Icon>> {
+     match reader.value(key) {
+         None => Ok(None),
+@@ -2170,9 +2200,24 @@ mod tests {
+         assert!(matches!(manifest.background, Some(Background::Scripts { .. })));
+         assert_eq!(manifest.warnings.len(), 1);
+ 
+-        let error = manifest_v3(r#""background": { "service_worker": "worker.js" }"#).unwrap_err();
++        let manifest = manifest_v3(r#""background": { "service_worker": "worker.js", "type": "module" }"#).unwrap();
++        assert_eq!(
++            manifest.background,
++            Some(Background::Scripts {
++                scripts: vec!["worker.js".to_owned()],
++                is_module: true,
++                persistent: false,
++            })
++        );
++        let error = manifest_v3(r#""background": { "service_worker": ["worker.js"] }"#).unwrap_err();
+         assert_eq!(error.key, "background.service_worker");
+-        assert!(error.message.contains("service workers are not supported"), "{error}");
++    }
++
++    #[test]
++    fn an_author_may_be_an_object() {
++        let manifest = manifest_v3(r#""author": { "email": "a@example.com" }"#).unwrap();
++        assert_eq!(manifest.author.as_deref(), Some("a@example.com"));
++        assert!(manifest_v3(r#""author": 1"#).is_err());
+     }
+ 
+     #[test]
+diff --git a/Libraries/LibWebView/Rust/src/web_extensions/mod.rs b/Libraries/LibWebView/Rust/src/web_extensions/mod.rs
+index 6e4ba946..75fcbfd7 100644
+--- a/Libraries/LibWebView/Rust/src/web_extensions/mod.rs
++++ b/Libraries/LibWebView/Rust/src/web_extensions/mod.rs
+@@ -14,6 +14,7 @@ pub mod browser_settings;
+ pub mod commands;
+ pub mod content_scripts;
+ pub mod cookies;
++mod crx;
+ pub mod dns;
+ pub mod downloads;
+ pub mod extension_files;
+@@ -51,6 +52,7 @@ pub mod web_navigation;
+ pub mod web_request;
+ pub mod window_model;
+ pub mod windows;
++mod worker_imports;
+ pub mod zip_archive;
+ 
+ /// The URL that the text is, if it is one.
+diff --git a/Libraries/LibWebView/Rust/src/web_extensions/permission_text.rs b/Libraries/LibWebView/Rust/src/web_extensions/permission_text.rs
+index 2c787ab8..6d28c4c0 100644
+--- a/Libraries/LibWebView/Rust/src/web_extensions/permission_text.rs
++++ b/Libraries/LibWebView/Rust/src/web_extensions/permission_text.rs
+@@ -26,7 +26,7 @@ pub enum PermissionGroupKind {
+     Sensitive,
+     /// What does little harm, such as storing its own data.
+     Other,
+-    /// The permissions that the browser has no words for, by their names.
++    /// The permissions that the browser has no feature for, by their names if it has no words for them.
+     Unknown,
+ }
+ 
+@@ -38,7 +38,7 @@ impl PermissionGroupKind {
+             Self::Sites => "Websites",
+             Self::Sensitive => "Browser and data",
+             Self::Other => "Other",
+-            Self::Unknown => "Not recognized by Ladybird",
++            Self::Unknown => "Does not work in Solene yet",
+         }
+     }
+ }
+@@ -149,6 +149,8 @@ impl Grants {
+ enum Rank {
+     Sensitive,
+     Other,
++    /// The browser has no feature for it yet.
++    Missing,
+ }
+ 
+ // What each permission lets an extension do. A permission that is not here is shown by its name.
+@@ -166,16 +168,12 @@ const FEATURES: &[(&str, Rank, &str)] = &[
+     ("clipboardWrite", Rank::Other, "Write to your clipboard"),
+     ("contextMenus", Rank::Other, "Add menu items"),
+     ("cookies", Rank::Sensitive, "Read and change cookies"),
+-    ("declarativeNetRequest", Rank::Sensitive, "Block content on websites"),
+-    (
+-        "declarativeNetRequestFeedback",
+-        Rank::Sensitive,
+-        "See what websites load",
+-    ),
++    ("declarativeNetRequest", Rank::Missing, "Block content on websites"),
++    ("declarativeNetRequestFeedback", Rank::Missing, "See what websites load"),
+     (
+         "declarativeNetRequestWithHostAccess",
+-        Rank::Sensitive,
+-        "See, block, and change what websites load",
++        Rank::Missing,
++        "Block content on websites",
+     ),
+     ("dns", Rank::Sensitive, "Look up the addresses of websites"),
+     ("downloads", Rank::Sensitive, "Download files and manage your downloads"),
+@@ -191,10 +189,11 @@ const FEATURES: &[(&str, Rank, &str)] = &[
+     ),
+     ("notifications", Rank::Other, "Show notifications"),
+     ("privacy", Rank::Sensitive, "Change your privacy settings"),
+-    ("proxy", Rank::Sensitive, "Change how Ladybird connects to the internet"),
++    ("proxy", Rank::Sensitive, "Change how Solene connects to the internet"),
+     ("scripting", Rank::Sensitive, "Run scripts on websites"),
+     ("search", Rank::Other, "Run web searches"),
+     ("sessions", Rank::Sensitive, "See and reopen recently closed tabs"),
++    ("sidePanel", Rank::Other, "Show a side panel"),
+     ("storage", Rank::Other, "Save its own data"),
+     ("tabs", Rank::Sensitive, "See your open tabs"),
+     ("topSites", Rank::Sensitive, "See your most visited sites"),
+@@ -248,7 +247,7 @@ pub(crate) fn is_data_collection_permission(kind: &str, is_optional: bool) -> bo
+ 
+ // The permissions that the browser knows of, which let an extension do nothing that needs telling the user of.
+ // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/permissions
+-const SILENT_PERMISSIONS: &[&str] = &["publicSuffix"];
++const SILENT_PERMISSIONS: &[&str] = &["offscreen", "publicSuffix"];
+ 
+ const ALL_WEBSITES_LINE: &str = "Read and change every website you visit, including what you type";
+ 
+@@ -380,6 +379,7 @@ pub fn describe_grants(grants: &Grants) -> Vec<PermissionGroup> {
+     let permissions: HashSet<&str> = grants.permissions.iter().map(String::as_str).collect();
+     let mut sensitive = Lines::default();
+     let mut other = Lines::default();
++    let mut unknown = Lines::default();
+     for (name, rank, text) in FEATURES {
+         if !permissions.contains(name) || (*name == "webRequest" && permissions.contains("webRequestBlocking")) {
+             continue;
+@@ -387,6 +387,7 @@ pub fn describe_grants(grants: &Grants) -> Vec<PermissionGroup> {
+         let lines = match rank {
+             Rank::Sensitive => &mut sensitive,
+             Rank::Other => &mut other,
++            Rank::Missing => &mut unknown,
+         };
+         lines.add((*text).to_owned());
+     }
+@@ -395,12 +396,12 @@ pub fn describe_grants(grants: &Grants) -> Vec<PermissionGroup> {
+             let lines = match rank {
+                 Rank::Sensitive => &mut sensitive,
+                 Rank::Other => &mut other,
++                Rank::Missing => &mut unknown,
+             };
+             lines.add(format!("Share {noun} with the developer"));
+         }
+     }
+     // NB: Each permission that the browser has no words for is shown in full, so that none is hidden.
+-    let mut unknown = Lines::default();
+     for permission in &grants.permissions {
+         if !FEATURES.iter().any(|(name, _, _)| name == permission) && !SILENT_PERMISSIONS.contains(&permission.as_str())
+         {
+@@ -527,12 +528,13 @@ mod tests {
+ 
+     #[test]
+     fn every_known_permission_has_words() {
+-        for (name, _, text) in FEATURES {
++        for (name, rank, text) in FEATURES {
+             assert!(!text.is_empty(), "{name}");
+             let groups = describe_permissions(&manifest(&format!(
+                 r#"{{ "manifest_version": 2, "name": "T", "version": "1", "permissions": ["{name}"] }}"#
+             )));
+-            assert!(lines_of(&groups, PermissionGroupKind::Unknown).is_empty(), "{name}");
++            let works = lines_of(&groups, PermissionGroupKind::Unknown).is_empty();
++            assert_eq!(works, *rank != Rank::Missing, "{name}");
+             assert_eq!(groups.iter().map(|group| group.lines.len()).sum::<usize>(), 1, "{name}");
+         }
+         for name in [
+diff --git a/Libraries/LibWebView/Rust/src/web_extensions/registry.rs b/Libraries/LibWebView/Rust/src/web_extensions/registry.rs
+index 3fea5daa..9f834579 100644
+--- a/Libraries/LibWebView/Rust/src/web_extensions/registry.rs
++++ b/Libraries/LibWebView/Rust/src/web_extensions/registry.rs
+@@ -16,6 +16,7 @@ use liburl_rust::url::{ExtensionFlavor, is_double_dot_path_segment, is_single_do
+ use serde_json::{Map, Value};
+ 
+ use super::browser_settings;
++use super::crx;
+ use super::extension_files::{ExtensionFiles, FileReader, OpenError, ResolvedFile};
+ use super::extension_uuids::{ExtensionUuids, UuidError, generate_uuid, is_valid_uuid};
+ use super::installed::{self, InstallPrompt, InstalledExtension, InstalledExtensions};
+@@ -29,6 +30,7 @@ use super::storage;
+ use super::toolbar_pins::ToolbarPins;
+ use super::ui_text;
+ use super::web_accessible_resources::{Requester, WebAccessibleResources};
++use super::worker_imports;
+ use super::zip_archive::{self, ArchiveError};
+ 
+ /// The path of the page that an extension whose background is a list of scripts gets, which loads those scripts.
+@@ -210,7 +212,7 @@ impl InstallError {
+     /// What the user is told of the error, as LoadError::user_message() gives it.
+     pub fn user_message(&self) -> &'static str {
+         match self {
+-            Self::NotOwner => "Another copy of Ladybird is using this profile.",
++            Self::NotOwner => "Another copy of Solene is using this profile.",
+             Self::ReviewExisting => "Review or remove the existing copy in about:extensions first.",
+             Self::MultipleCopies => "This package conflicts with an installed extension.",
+             Self::NotAFile => "Choose a file, not a folder.",
+@@ -522,15 +524,35 @@ impl ExtensionInput {
+                 message: "The manifest is not UTF-8".to_owned(),
+             })
+         })?;
+-        let object = manifest::parse_json(&manifest_text).map_err(LoadError::InvalidManifest)?;
++        let mut object = manifest::parse_json(&manifest_text).map_err(LoadError::InvalidManifest)?;
++        let store_id = match &files {
++            ExtensionFiles::Archive(archive) if crx::is_crx(archive.bytes()) => Some(crx::verify(archive.bytes())?),
++            _ => None,
++        };
++        // NB: The store's signature names the extension, whatever its manifest tells other browsers.
++        if let Some(id) = &store_id {
++            object.insert(
++                "browser_specific_settings".to_owned(),
++                serde_json::json!({ "gecko": { "id": id } }),
++            );
++        }
+ 
+         // The ID is needed before the messages are, as @@extension_id names the UUID that the ID has.
+         // NB: This is the ID that the UUID is stored under, so it is checked here, before anything is stored for it.
+         let declared_id = manifest::declared_id(&object).map_err(LoadError::InvalidManifest)?;
++        let is_store_package = store_id.is_some();
+         let signer = match &files {
++            ExtensionFiles::Archive(_) if store_id.is_some() => store_id,
+             ExtensionFiles::Archive(archive) => signature::verify(archive, declared_id.as_deref(), known_ids)?,
+             ExtensionFiles::Directory(_) => None,
+         };
++        let claims_store_id = [&declared_id, &signer]
++            .into_iter()
++            .flatten()
++            .any(|id| id.ends_with(crx::ID_SUFFIX));
++        if claims_store_id && !is_store_package {
++            return Err(LoadError::InvalidSignature);
++        }
+         let signed = signer.is_some();
+         let id = match undeclared_id {
+             // An unsigned archive needs an install prompt, even when the user has opted in.
+@@ -855,8 +877,17 @@ impl Extension {
+         };
+         let mut page = String::from("<!DOCTYPE html>\n<html>\n<head><meta charset=\"utf-8\"></head>\n<body>\n");
+         // NB: Each script was read when the extension loaded, so each has a path.
+-        for path in scripts.iter().filter_map(|script| url_path_of(script)) {
+-            let source = html_escape_attribute(&path);
++        let paths: Vec<_> = scripts.iter().filter_map(|script| url_path_of(script)).collect();
++        // A page cannot stop to run another script, so what a service worker imports runs before it.
++        let imported = match (manifest::background_worker(&self.manifest_json), paths.first()) {
++            (Some(_), Some(worker)) if !is_module => worker_imports::imported_paths(worker, &|path| {
++                let file = self.files.resolve(path).ok()?;
++                String::from_utf8(file.reader.read_at_most(resource_path::MAX_RESOURCE_LENGTH).ok()?).ok()
++            }),
++            _ => Vec::new(),
++        };
++        for path in imported.iter().chain(&paths) {
++            let source = html_escape_attribute(path);
+             if *is_module {
+                 page.push_str(&format!("<script type=\"module\" src=\"{source}\"></script>\n"));
+             } else {
+@@ -1721,7 +1752,7 @@ impl ExtensionRegistry {
+                 {
+                     ("Review this extension to retry replacing the folder copy.", review)
+                 } else {
+-                    ("Turn this extension off and on, or restart Ladybird to load it.", false)
++                    ("Turn this extension off and on, or restart Solene to load it.", false)
+                 }
+             }
+             LoadError::NeedsApproval { signer: Some(signer) }
+diff --git a/Libraries/LibWebView/Rust/src/web_extensions/worker_imports.rs b/Libraries/LibWebView/Rust/src/web_extensions/worker_imports.rs
+new file mode 100644
+index 00000000..1ba9833a
+--- /dev/null
++++ b/Libraries/LibWebView/Rust/src/web_extensions/worker_imports.rs
+@@ -0,0 +1,147 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++//! The scripts that the service worker of an extension imports, for a background page, which cannot stop to load them.
++//!
++//! Only the files that a call of importScripts() names itself are found, which is how extensions use it. Any other call
++//! throws in the page. See the end of LibWeb/WebExtensions/ExtensionAPI.js.
++
++use super::registry::url_path_of;
++
++const FUNCTION: &str = "importScripts";
++const MAX_IMPORTS: usize = 256;
++
++/// The paths of the scripts that the worker with the path imports, and of those that they import, in the order that they
++/// run in, all before the worker. Reading gives the text of the script with a path, if there is one.
++pub fn imported_paths(worker: &str, read: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
++    let directory = worker.rsplit_once('/').map_or("", |(directory, _)| directory);
++    let mut seen = vec![worker.to_owned()];
++    let mut paths = Vec::new();
++    if let Some(text) = read(worker) {
++        visit(&text, directory, read, &mut seen, &mut paths);
++    }
++    paths
++}
++
++// NB: A path that an imported script imports is relative to the worker too.
++fn visit(
++    text: &str,
++    directory: &str,
++    read: &dyn Fn(&str) -> Option<String>,
++    seen: &mut Vec<String>,
++    paths: &mut Vec<String>,
++) {
++    for name in imported_names(text) {
++        let path = match name {
++            Name::OfRoot(name) => url_path_of(name),
++            Name::Relative(name) if name.starts_with('/') => url_path_of(name),
++            Name::Relative(name) => url_path_of(&format!("{directory}/{name}")),
++        };
++        let Some(path) = path.filter(|path| !seen.contains(path) && seen.len() < MAX_IMPORTS) else {
++            continue;
++        };
++        seen.push(path.clone());
++        // NB: A file that is missing fails in the page, where the extension may catch it.
++        if let Some(text) = read(&path) {
++            visit(&text, directory, read, seen, paths);
++            paths.push(path);
++        }
++    }
++}
++
++#[derive(Debug, Eq, PartialEq)]
++enum Name<'a> {
++    Relative(&'a str),
++    /// What runtime.getURL() was given.
++    OfRoot(&'a str),
++}
++
++fn imported_names(text: &str) -> Vec<Name<'_>> {
++    let mut names = Vec::new();
++    for (index, _) in text.match_indices(FUNCTION) {
++        let before = &text[..index];
++        let is_part_of_a_word = before.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$'));
++        let line = before.rsplit('\n').next().unwrap_or(before);
++        if is_part_of_a_word || line.trim_start().starts_with("//") {
++            continue;
++        }
++        let Some(mut rest) = text[index + FUNCTION.len()..].trim_start().strip_prefix('(') else {
++            continue;
++        };
++        while let Some((name, after)) = argument(rest.trim_start()) {
++            names.push(name);
++            let Some(after) = after.trim_start().strip_prefix(',') else {
++                break;
++            };
++            rest = after;
++        }
++    }
++    names
++}
++
++fn argument(text: &str) -> Option<(Name<'_>, &str)> {
++    for function in ["chrome.runtime.getURL(", "browser.runtime.getURL("] {
++        if let Some(rest) = text.strip_prefix(function) {
++            let (name, rest) = string(rest.trim_start())?;
++            return Some((Name::OfRoot(name), rest.trim_start().strip_prefix(')')?));
++        }
++    }
++    let (name, rest) = string(text)?;
++    Some((Name::Relative(name), rest))
++}
++
++// A string that is nothing but a file name, so without escapes and without a scheme.
++fn string(text: &str) -> Option<(&str, &str)> {
++    let quote = text.chars().next().filter(|quote| matches!(quote, '"' | '\'' | '`'))?;
++    let (name, rest) = text[1..].split_once(quote)?;
++    let is_plain = !name.is_empty() && !name.contains(['\\', '\n', ':']) && !name.contains("${");
++    is_plain.then_some((name, rest))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn imports(files: &[(&str, &str)]) -> Vec<String> {
++        imported_paths(files[0].0, &|path| {
++            let file = files.iter().find(|(name, _)| *name == path)?;
++            Some(file.1.to_owned())
++        })
++    }
++
++    #[test]
++    fn imports_run_before_what_imports_them() {
++        assert_eq!(
++            imports(&[
++                (
++                    "/js/worker.js",
++                    "importScripts('a.js', \"../b.js\"); self.importScripts( `/c.js` )"
++                ),
++                ("/js/a.js", "try { importScripts('lib/d.js') } catch {}"),
++                ("/js/lib/d.js", "importScripts('a.js', 'worker.js')"),
++                ("/b.js", ""),
++                ("/c.js", ""),
++            ]),
++            ["/js/lib/d.js", "/js/a.js", "/b.js", "/c.js"]
++        );
++    }
++
++    #[test]
++    fn only_names_that_are_written_out_are_found() {
++        assert_eq!(
++            imports(&[
++                (
++                    "/worker.js",
++                    "importScripts(chrome.runtime.getURL('a.js'));\n  // importScripts('b.js')\nimportScripts(path + 'b.js');\
++                     myimportScripts('b.js'); importScripts('missing.js', `${b}.js`, 'https://example.com/b.js'); importScripts"
++                ),
++                ("/a.js", ""),
++                ("/b.js", ""),
++            ]),
++            ["/a.js"]
++        );
++    }
++}
+diff --git a/Libraries/LibWebView/Rust/src/web_extensions/zip_archive.rs b/Libraries/LibWebView/Rust/src/web_extensions/zip_archive.rs
+index 2e41ea3d..c14dea4d 100644
+--- a/Libraries/LibWebView/Rust/src/web_extensions/zip_archive.rs
++++ b/Libraries/LibWebView/Rust/src/web_extensions/zip_archive.rs
+@@ -21,6 +21,8 @@ use std::fmt;
+ 
+ use libcompress_rust::{Decompressor, Format};
+ 
++use super::crx;
++
+ /// The longest archive that the browser reads.
+ pub const MAX_ARCHIVE_LENGTH: u64 = 128 * 1024 * 1024;
+ /// The most entries that an archive may have.
+@@ -167,6 +169,8 @@ fn crc32(bytes: &[u8]) -> u32 {
+     })
+ }
+ 
++/// The shortest deflate stream, which holds nothing.
++const EMPTY_DEFLATE_STREAM: &[u8] = &[3, 0];
+ const DATA_DESCRIPTOR_SIGNATURE: u32 = 0x0807_4b50;
+ const DATA_DESCRIPTOR_LENGTH: usize = 12;
+ 
+@@ -222,6 +226,12 @@ impl ZipArchive {
+         if bytes.len() as u64 > MAX_ARCHIVE_LENGTH {
+             return Err(ArchiveError::TooLarge("the archive is longer than the browser reads"));
+         }
++        // NB: The archive of a package of the Chrome Web Store follows a header, and its offsets count from its start.
++        let start = if crx::is_crx(&bytes) {
++            crx::archive_start(&bytes).ok_or(ArchiveError::Invalid("the header before the archive is not one"))?
++        } else {
++            0
++        };
+         let end = find_end_of_central_directory(&bytes)?;
+         let field16 = |offset| u16_at(&bytes, end + offset).ok_or_else(truncated);
+         let field32 = |offset| u32_at(&bytes, end + offset).ok_or_else(truncated);
+@@ -240,7 +250,7 @@ impl ZipArchive {
+         if entry_count > MAX_ENTRY_COUNT {
+             return Err(ArchiveError::TooLarge("the archive has too many entries"));
+         }
+-        let central_directory_offset = central_directory_offset as usize;
++        let central_directory_offset = start + central_directory_offset as usize;
+         if central_directory_offset.checked_add(central_directory_length as usize) != Some(end) {
+             // NB: Zip64 puts a locator record between the central directory and the end record.
+             if end >= ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR_LENGTH
+@@ -309,7 +319,7 @@ impl ZipArchive {
+             let name = std::str::from_utf8(name_bytes).map_err(|_| ArchiveError::Invalid("a name is not UTF-8"))?;
+ 
+             // NB: The data of the entry is found through its local header, which must agree with the central one.
+-            let local_header_offset = local_header_offset as usize;
++            let local_header_offset = start + local_header_offset as usize;
+             if u32_at(&bytes, local_header_offset) != Some(LOCAL_FILE_HEADER_SIGNATURE) {
+                 return Err(ArchiveError::Invalid("a local file header is missing"));
+             }
+@@ -360,7 +370,10 @@ impl ZipArchive {
+                 if !is_valid_name(directory) {
+                     return Err(ArchiveError::Invalid("a name is not a relative path"));
+                 }
+-                if length != 0 || compressed_length != 0 {
++                // NB: The Chrome Web Store compresses the nothing that a directory holds.
++                let data = &bytes[data_offset..data_offset + compressed_length as usize];
++                let is_empty = data.is_empty() || (method == Method::Deflate && data == EMPTY_DEFLATE_STREAM);
++                if length != 0 || !is_empty {
+                     return Err(ArchiveError::Invalid("a directory has contents"));
+                 }
+                 if !directories.insert(directory.to_owned()) {
+@@ -974,6 +987,27 @@ pub(crate) mod tests {
+             error_of(archive_of(&[entry])),
+             ArchiveError::Invalid("a directory has contents")
+         );
++        let mut entry = TestEntry::new("d/", b"", true);
++        entry.trailing_data = b"x".to_vec();
++        assert_eq!(
++            error_of(archive_of(&[entry])),
++            ArchiveError::Invalid("a directory has contents")
++        );
++        let archive = ZipArchive::new(archive_of(&[TestEntry::new("d/", b"", true)])).unwrap();
++        assert_eq!(archive.file_names().count(), 0);
++    }
++
++    #[test]
++    fn the_archive_of_a_store_package_follows_its_header() {
++        let mut bytes = b"Cr24\x03\0\0\0\x05\0\0\0proof".to_vec();
++        bytes.extend(archive_of(&[TestEntry::new("a.js", b"text", true)]));
++        let archive = ZipArchive::new(bytes.clone()).unwrap();
++        assert_eq!(archive.read("a.js").unwrap().unwrap(), b"text");
++        assert_eq!(archive.bytes(), bytes);
++        bytes[8] = 4;
++        assert!(ZipArchive::new(bytes.clone()).is_err());
++        bytes[4] = 2;
++        assert!(ZipArchive::new(bytes).is_err());
+     }
+ 
+     #[test]
