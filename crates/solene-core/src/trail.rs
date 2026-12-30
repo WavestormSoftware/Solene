@@ -16,6 +16,9 @@ enum Stop {
         last: Option<u32>,
         url: String,
         title: String,
+        /// A page was there once, so the stop is not only a download.
+        #[serde(default)]
+        arrived: bool,
     },
     Internal {
         url: String,
@@ -78,6 +81,7 @@ impl Trail {
                 last: None,
                 url: url.into(),
                 title: title.into(),
+                arrived: false,
             }],
             at: 0,
             position: 0,
@@ -140,7 +144,18 @@ impl Trail {
             last: None,
             url: new_url.to_string(),
             title: new_title.to_string(),
+            arrived: false,
         });
+    }
+
+    /// The web view finished loading a page.
+    pub fn arrived(&mut self, page: &str) {
+        let at = self.view_stop();
+        if page != "about:blank"
+            && let Some(Stop::Web { arrived, .. }) = at.map(|at| &mut self.stops[at])
+        {
+            *arrived = true;
+        }
     }
 
     fn push(&mut self, stop: Stop) {
@@ -387,7 +402,7 @@ impl Trail {
     /// Whether the page was asked for but never arrived, because `file` is a
     /// download. A new web view starts with an empty page of its own.
     pub fn is_empty_page(&self, file: &str) -> bool {
-        matches!(&self.stops[self.at], Stop::Web { first, url, .. }
+        matches!(&self.stops[self.at], Stop::Web { first, url, arrived: false, .. }
             if first.is_none() || (*first == Some(self.position) && (url == "about:blank" || url == file)))
     }
 
@@ -450,6 +465,15 @@ mod tests {
         trail.open_web("https://a.example/", "A");
         trail.moved(1, 2);
         assert!(trail.take_back(FILE).is_none());
+
+        // A link on the first page, which stays where it is.
+        let mut trail = start();
+        trail.open_web("https://a.example/", "A");
+        trail.moved(0, 1);
+        trail.arrived("about:blank");
+        trail.arrived("https://a.example/");
+        trail.set_page(FILE, "");
+        assert!(!trail.is_empty_page(FILE) && trail.take_back(FILE).is_none());
     }
 
     fn url(step: Option<Step>) -> (String, i32) {
