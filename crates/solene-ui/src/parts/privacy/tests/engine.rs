@@ -404,7 +404,10 @@ fn own_lists_and_rules_reach_the_engine() {
         EngineCommand::SetBlockRules { rules, .. } => Some(rules.as_str()),
         _ => None,
     });
-    assert_eq!(sent, Some("||mine.example^"));
+    // The first line is Solene's own repair of a page.
+    let (repair, rules) = sent.and_then(|rules| rules.split_once('\n')).unwrap();
+    assert!(repair.contains("redirect=nooptext"), "{repair}");
+    assert_eq!(rules, "||mine.example^");
 }
 
 #[test]

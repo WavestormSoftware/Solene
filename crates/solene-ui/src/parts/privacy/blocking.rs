@@ -172,9 +172,11 @@ pub(crate) fn is_on(s: &State) -> bool {
     s.config.text("privacy.adblock") != "off" && !rests(s)
 }
 
-/// Turning scripts off for a site is a filter rule too.
+/// Turning scripts off for a site is a filter rule too, and so is the repair
+/// that is needed beside uBlock Origin.
 pub(super) fn is_needed(s: &State) -> bool {
     is_on(s)
+        || rests(s)
         || !s
             .parts
             .privacy
@@ -717,6 +719,13 @@ pub(crate) fn set_my_rules(s: &mut State, text: String) -> Vec<RuleError> {
     errors
 }
 
+/// Google's question about cookies takes no answer while this request fails,
+/// and every blocker stops it. An empty reply from the engine itself lets the
+/// page go on and tells Google nothing. The question comes before many of
+/// Google's pages in Europe.
+const REPAIR: &str = "||play.google.com/log?$xmlhttprequest,redirect=nooptext,\
+    domain=consent.google.com|consent.youtube.com";
+
 fn rules(blocking: &Blocking, on: bool) -> String {
     let mut lines: Vec<String> = Vec::new();
     if on {
@@ -739,9 +748,13 @@ fn rules(blocking: &Blocking, on: bool) -> String {
 
 fn send_rules(s: &mut State) {
     let on = is_on(s);
+    let repairs = on || rests(s);
     let rules = {
         let blocking = &mut s.parts.privacy.shared.borrow_mut().blocking;
-        let rules = rules(blocking, on);
+        let mut rules = rules(blocking, on);
+        if repairs {
+            rules = format!("{REPAIR}\n{rules}");
+        }
         if blocking.sent_rules.as_ref() == Some(&rules) {
             return;
         }
@@ -890,6 +903,7 @@ mod tests {
         };
         let text = rules(&blocking, true);
         assert_eq!(check_rules(&text), []);
+        assert_eq!(check_rules(REPAIR), []);
         assert!(text.starts_with("||ads.example^\n|https://example.org^$csp="));
         assert_eq!(text.lines().count(), 5);
         assert!(!rules(&blocking, false).contains("ads.example"));
