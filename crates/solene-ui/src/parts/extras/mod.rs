@@ -17,8 +17,8 @@ use crate::state::{SceneEntry, State};
 use crate::theme::ThemeTokens;
 
 pub(crate) use extensions::{
-    badge_colors, end_quiet, forget as forget_extension, has_strip, is_quiet, sidebar_on_left,
-    sidebar_panel, strip, take_download,
+    badge_colors, declined as extension_declined, end_quiet, forget as forget_extension, has_strip,
+    is_quiet, is_taken, sidebar_on_left, sidebar_panel, strip, take_download,
 };
 pub(crate) use palette::is_open as palette_is_open;
 

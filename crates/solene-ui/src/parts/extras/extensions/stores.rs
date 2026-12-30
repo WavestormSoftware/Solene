@@ -36,9 +36,14 @@ fn current<'a>(s: &'a mut State, page: &StorePage) -> Option<&'a mut Offer> {
     offer.filter(|offer| offer.page == *page)
 }
 
-fn is_here(s: &State, addon: &Addon) -> bool {
+fn version_here<'a>(s: &'a State, addon: &Addon) -> Option<&'a str> {
     let mut all = s.extensions.installed.iter();
-    all.any(|extension| extension.id == addon.id && !extension.removed)
+    let here = all.find(|extension| extension.id == addon.id && !extension.removed)?;
+    Some(&here.version)
+}
+
+fn is_current(s: &State, (addon, listing): &(Addon, Listing)) -> bool {
+    version_here(s, addon).is_some_and(|here| !addons::is_newer(&listing.version, here))
 }
 
 pub(super) fn poll(s: &mut State) {
@@ -137,6 +142,12 @@ fn prepare(s: &mut State) {
 }
 
 fn add(s: &mut State) {
+    let found = s.parts.extras.extensions.offer.as_ref();
+    let found = found.and_then(|offer| offer.found.as_ref());
+    if found.is_some_and(|found| is_current(s, found)) {
+        s.notify(Notice::new("This extension is already in Solene").icon(&icons::PUZZLE));
+        return;
+    }
     let Some(offer) = s.parts.extras.extensions.offer.as_mut() else {
         return;
     };
@@ -160,7 +171,7 @@ fn add(s: &mut State) {
                     offer.adding = false;
                 }
                 if let Ok(path) = &kept {
-                    super::defaults::offer(s, &addon, path.clone());
+                    super::defaults::offer(s, &addon, path.clone(), true);
                 }
                 install(s, kept);
             },
@@ -201,6 +212,11 @@ fn install(s: &mut State, kept: Result<PathBuf, String>) {
     }
 }
 
+/// Whether a download became an extension instead of a file.
+pub(crate) fn is_taken(s: &State, id: u64) -> bool {
+    with(s, |all| all.taken_downloads.contains(&id))
+}
+
 /// A package that somebody clicks on addons.mozilla.org is meant to be added,
 /// not to lie in a folder. Says whether this download is one, now or before.
 pub(crate) fn take_download(s: &mut State, change: DownloadChange, one: &DownloadEntry) -> bool {
@@ -213,15 +229,12 @@ pub(crate) fn take_download(s: &mut State, change: DownloadChange, one: &Downloa
         }
         return true;
     }
-    if change != DownloadChange::Added || one.is_private {
+    if change != DownloadChange::Added || one.is_private || s.private_window {
         return false;
     }
-    // The tab has the address of the package until the engine knows that it is
-    // a file.
-    let on_store = s.browser.active_tab().is_some_and(|tab| {
-        tab.url == one.url
-            || StorePage::of(&tab.url).is_some_and(|page| page.store == Store::Mozilla)
-    });
+    // Every window hears of it. The one whose tab went to the package has it:
+    // the tab keeps that address until the engine knows that it is a file.
+    let on_store = s.browser.tabs.iter().any(|tab| tab.url == one.url);
     if !on_store || !addons::is_package(&one.url) || !with(s, |all| all.is_open()) {
         return false;
     }
@@ -234,8 +247,14 @@ pub(crate) fn take_download(s: &mut State, change: DownloadChange, one: &Downloa
         add(s);
     } else {
         // An older version, chosen by hand. It stays as it is.
-        fetch(s, one.url.clone(), MAX_PACKAGE_BYTES, |s, answer| {
-            keep(s, answer, addons::keep_chosen, install);
+        let addon = newest.map(|(addon, _)| addon.clone());
+        fetch(s, one.url.clone(), MAX_PACKAGE_BYTES, move |s, answer| {
+            keep(s, answer, addons::keep_chosen, move |s, kept| {
+                if let (Ok(path), Some(addon)) = (&kept, &addon) {
+                    super::defaults::offer(s, addon, path.clone(), false);
+                }
+                install(s, kept);
+            });
         });
     }
     true
@@ -257,7 +276,8 @@ fn name(s: &State, addon: &Addon) -> String {
 pub(crate) fn strip(s: &State, t: &ThemeTokens, width: f32) -> Option<El> {
     let offer = s.parts.extras.extensions.offer.as_ref()?;
     let (addon, listing) = offer.found.as_ref()?;
-    let here = is_here(s, addon);
+    let here = version_here(s, addon).is_some();
+    let current = is_current(s, offer.found.as_ref()?);
     let name = name(s, addon);
     let text = if here {
         format!("{name} is in Solene")
@@ -265,12 +285,16 @@ pub(crate) fn strip(s: &State, t: &ThemeTokens, width: f32) -> Option<El> {
         name
     };
     let coming = offer.adding || s.extensions.install_pending;
-    let control = if here {
+    let control = if current {
         ui::button(t, "store-manage", "Manage", Tone::Quiet, |s, _| {
             s.open_extensions_page()
         })
     } else {
-        let label = if coming { "Adding…" } else { "Add to Solene" };
+        let label = match (coming, here) {
+            (true, _) => "Adding…",
+            (false, true) => "Update",
+            (false, false) => "Add to Solene",
+        };
         ui::button_if(t, "store-add", label, Tone::Primary, !coming, |s, _| add(s))
     };
     let version = (width >= 640.0).then(|| {
@@ -412,6 +436,10 @@ mod tests {
         super::super::defaults::poll(&mut s);
         assert_eq!(saved()["dark@example"].name, "Dark");
         assert!(!path.exists());
+        // The daily look at the extensions of Solene.
+        take_commands(&log);
+        add(&mut s);
+        assert_eq!(fetched(&log), None, "it is here");
         s.extension_remove("dark@example");
         assert!(saved().is_empty());
         // Another page has nothing to add.
@@ -419,6 +447,24 @@ mod tests {
         s.browser.tab_mut(tab).unwrap().url = "https://example.org/".into();
         poll(&mut s);
         assert!(!has_strip(&s));
+    }
+
+    #[test]
+    fn a_no_changes_nothing_about_an_extension_that_is_here() {
+        let (mut s, log, dir) = on_page("no");
+        let json = r#"{"extensions":[{"id":"dark@example","name":"Dark","version":"0.9","enabled":true}]}"#;
+        assert!(s.apply_extensions_state_json(json));
+        add(&mut s);
+        let (request, _) = fetched(&log).unwrap();
+        answer(&mut s, request, b"abc");
+        let path = installed(&log).unwrap();
+        super::super::defaults::poll(&mut s);
+        assert!(path.exists(), "the engine still reads it");
+        super::super::declined(&s);
+        list(&mut s, &["dark@example"]);
+        super::super::defaults::poll(&mut s);
+        assert!(!path.exists());
+        assert!(addons::Saved::load(&dir.0).from_stores.is_empty());
     }
 
     #[test]
@@ -433,7 +479,7 @@ mod tests {
 
     #[test]
     fn a_package_clicked_on_the_store_is_added_and_not_kept_as_a_file() {
-        let (mut s, log, _dir) = on_page("click");
+        let (mut s, log, dir) = on_page("click");
         let entry = |id: u64, url: &str| DownloadEntry {
             id,
             url: url.into(),
@@ -465,6 +511,10 @@ mod tests {
         assert_eq!(url, old, "the version the user chose");
         answer(&mut s, request, b"old one");
         assert!(installed(&log).is_some());
+        list(&mut s, &["dark@example"]);
+        super::super::defaults::poll(&mut s);
+        let saved = addons::Saved::load(&dir.0);
+        assert!(saved.held.contains("dark@example") && saved.from_stores.is_empty());
         // Files from elsewhere are files.
         s.on_download_changed(DownloadChange::Added, entry(8, "https://example.org/x.xpi"));
         assert_eq!(s.downloads.entries.len(), 1);

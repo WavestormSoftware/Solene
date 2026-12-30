@@ -18,10 +18,10 @@ use crate::state::{ExtensionActionInfo, State};
 use crate::theme::ThemeTokens;
 
 pub(super) use defaults::at_start;
-pub(crate) use defaults::{end_quiet, forget, is_quiet};
+pub(crate) use defaults::{declined, end_quiet, forget, is_quiet};
 pub(super) use manager::page;
 pub(crate) use panels::{sidebar_on_left, sidebar_panel};
-pub(crate) use stores::{has_strip, strip, take_download};
+pub(crate) use stores::{has_strip, is_taken, strip, take_download};
 
 #[derive(Default)]
 pub(super) struct Ui {

@@ -18,7 +18,8 @@ impl State {
         download: DownloadEntry,
     ) -> bool {
         if crate::parts::extras::take_download(self, change, &download) {
-            return false;
+            // Another window can have taken it after this one heard of it.
+            return self.downloads.entries.remove(&download.id).is_some();
         }
         match change {
             DownloadChange::Added | DownloadChange::Updated => {

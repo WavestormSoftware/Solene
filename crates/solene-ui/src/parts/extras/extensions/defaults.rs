@@ -57,13 +57,22 @@ pub(super) struct Defaults {
     added: Vec<String>,
     /// The user pressed the button for these. Whether they come in is seen in
     /// the list of the engine.
-    offered: BTreeMap<String, (Addon, PathBuf)>,
+    offered: BTreeMap<String, Offered>,
     /// Downloads of packages that were added instead.
     pub(super) taken_downloads: BTreeSet<u64>,
     quiet_until: Option<Instant>,
     /// Said to be installed. The next list of the engine has to show it.
     unproven: Option<Unproven>,
     problem: Option<String>,
+}
+
+/// A package that the engine asks the user about.
+struct Offered {
+    addon: Addon,
+    path: PathBuf,
+    /// The version that was here before.
+    before: Option<String>,
+    is_newest: bool,
 }
 
 struct Unproven {
@@ -222,7 +231,7 @@ fn work_for(s: &State, addon: &Addon, now: Instant) -> Option<Work> {
             defaults.saved.given.insert(addon.id.to_string());
             defaults.save();
         }
-        if !enabled {
+        if !enabled || defaults.saved.held.contains(&addon.id) {
             return None;
         }
         if let Some(newer) = defaults.waiting.remove(&addon.id)
@@ -457,38 +466,67 @@ fn prove(s: &mut State) {
     done(s, &addon);
 }
 
-/// The user agreed to one from a store: from now on it is kept up to date.
+/// The user agreed to one from a store: from now on it is kept up to date,
+/// unless it is an older version.
 fn take_offered(s: &State) {
-    let mut all = s.extensions.installed.iter().filter(|one| !one.removed);
     with(s, |defaults| {
-        let Some((extension, (mut addon, path))) =
-            all.find_map(|one| Some((one, defaults.offered.remove(&one.id)?)))
+        let new = s.extensions.installed.iter().find(|one| {
+            let offered = defaults.offered.get(&one.id);
+            // The version from before says nothing about the answer.
+            !one.removed
+                && offered.is_some_and(|offered| offered.before.as_ref() != Some(&one.version))
+        });
+        let Some((extension, mut offered)) =
+            new.and_then(|one| Some((one, defaults.offered.remove(&one.id)?)))
         else {
             return;
         };
         // The engine has a copy of its own.
-        let _ = std::fs::remove_file(path);
-        addon.name.clone_from(&extension.name);
-        if !is_default(&addon) {
-            defaults.saved.from_stores.insert(addon.id.clone(), addon);
+        let _ = std::fs::remove_file(offered.path);
+        let id = extension.id.clone();
+        let saved = &mut defaults.saved;
+        if offered.is_newest {
+            saved.held.remove(&id);
+            offered.addon.name.clone_from(&extension.name);
+            if !is_default(&offered.addon) {
+                saved.from_stores.insert(id.clone(), offered.addon);
+            }
+            saved.checked.insert(id, solene_store::now() / 1000);
+        } else {
+            saved.held.insert(id);
         }
-        let clock = solene_store::now() / 1000;
-        defaults.saved.checked.insert(extension.id.clone(), clock);
         defaults.save();
     });
 }
 
-/// The store has this one, and the engine is about to ask the user.
-pub(super) fn offer(s: &State, addon: &Addon, path: PathBuf) {
+/// The engine is about to ask the user about this one.
+pub(super) fn offer(s: &State, addon: &Addon, path: PathBuf, is_newest: bool) {
+    let offered = Offered {
+        addon: addon.clone(),
+        path,
+        before: find(s, addon).map(|extension| extension.version.clone()),
+        is_newest,
+    };
     with(s, |defaults| {
-        let offered = &mut defaults.offered;
-        offered.insert(addon.id.clone(), (addon.clone(), path));
+        defaults.offered.insert(addon.id.clone(), offered);
+    });
+}
+
+/// The user said no.
+pub(crate) fn declined(s: &State) {
+    with(s, |defaults| {
+        for offered in std::mem::take(&mut defaults.offered).into_values() {
+            let _ = std::fs::remove_file(offered.path);
+        }
     });
 }
 
 /// The user removes an extension. Nothing about it stays behind.
 pub(crate) fn forget(s: &State, id: &str) {
     with(s, |defaults| {
+        if defaults.saved.held.remove(id) {
+            defaults.save();
+        }
         let Some(addon) = defaults.saved.from_stores.remove(id) else {
             return;
         };

@@ -338,6 +338,8 @@ pub struct Saved {
     pub given: BTreeSet<String>,
     /// Those the user added from a store, to keep them up to date.
     pub from_stores: BTreeMap<String, Addon>,
+    /// The user chose an older version of these. They stay as they are.
+    pub held: BTreeSet<String>,
     /// When the store was last asked for a newer version, in Unix seconds.
     pub checked: BTreeMap<String, i64>,
     /// The extension that looks after the passwords instead of Solene.

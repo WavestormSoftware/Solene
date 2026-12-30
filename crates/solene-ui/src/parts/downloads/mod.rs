@@ -67,6 +67,9 @@ pub(crate) fn event(s: &mut State, event: &EngineEvent) -> bool {
     if *change == DownloadChange::Removed || download.is_private != s.private_window {
         return false;
     }
+    if crate::parts::extras::is_taken(s, download.id) {
+        return false;
+    }
     let before = s.downloads.entries.get(&download.id).map(|old| old.status);
     if before.is_none() && is_running(download) && *change == DownloadChange::Added {
         let is_file = !crate::parts::extras::take_download(s, *change, download);

@@ -130,8 +130,8 @@ fn graphics(cx: &Cx<Shell>) -> (String, String) {
         return ("The processor".into(), "without a graphics chip".into());
     };
     let way = match format!("{:?}", info.backend).as_str() {
-        "Gl" => "OpenGL".to_string(),
-        name => name.to_string(),
+        "Gl" => "with OpenGL".to_string(),
+        name => format!("with {name}"),
     };
     (info.name.clone(), way)
 }
@@ -187,7 +187,7 @@ fn facts(s: &State, cx: &Cx<Shell>) -> Vec<(&'static str, Vec<Fact>)> {
     let machine = vec![
         fact("System", "", format!("{}, {window}", system())),
         fact("Processor type", "", std::env::consts::ARCH),
-        fact("Graphics", "Draws the window.", format!("{chip}, {way}")),
+        fact("Graphics", &format!("Draws the window, {way}."), chip),
         fact(
             "Pages reach the screen",
             if direct {

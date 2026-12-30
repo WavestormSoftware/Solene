@@ -2,9 +2,10 @@
 // tabs that an extension opens, taking over the passwords, and reaching the page of a content script.
 #include "feature_host.h"
 
-#include <array>
 #include <filesystem>
 #include <fstream>
+#include <utility>
+#include <vector>
 
 namespace solene::feature_test {
 
@@ -43,6 +44,28 @@ const tell = message => browser.runtime.sendMessage(message).catch(() => setTime
 addEventListener("mousedown", event => tell(["take", "give", "open"][Math.floor(event.clientY / 100)]), true);
 )";
 
+// As the Chrome Web Store has them: the background is a worker that loads the rest of itself.
+constexpr auto WORKER_ID = "solene-worker@example.org";
+
+constexpr auto WORKER_MANIFEST = R"({
+  "manifest_version": 3, "name": "Solene worker", "version": "1",
+  "browser_specific_settings": { "gecko": { "id": "solene-worker@example.org" } },
+  "action": { "default_title": "nothing yet" },
+  "background": { "service_worker": "worker.js" }
+})";
+
+constexpr auto WORKER = R"(
+importScripts("part.js");
+const seen = [];
+self.addEventListener("install", () => { seen.push("install"); self.skipWaiting(); });
+self.addEventListener("activate", event => { seen.push("activate"); event.waitUntil(self.clients.claim()); });
+chrome.runtime.onInstalled.addListener(({ reason }) => {
+    setInterval(() => chrome.action.setTitle({ title: [word, reason, ...seen].join(" ") }), 200);
+});
+)";
+
+using Files = std::vector<std::pair<std::string_view, std::string_view>>;
+
 uint32_t crc32(std::string_view data)
 {
     uint32_t crc = ~0u;
@@ -55,14 +78,8 @@ uint32_t crc32(std::string_view data)
 }
 
 // A zip file that compresses nothing.
-void write_package(std::string const& path)
+void write_package(std::string const& path, Files const& files)
 {
-    std::array files {
-        std::pair<std::string_view, std::string_view> { "manifest.json", MANIFEST },
-        std::pair<std::string_view, std::string_view> { "background.js", BACKGROUND },
-        std::pair<std::string_view, std::string_view> { "content.js", CONTENT },
-        std::pair<std::string_view, std::string_view> { "options.html", "<!doctype html><title>Options</title>" },
-    };
     auto number = [](std::string& out, uint32_t value, int bytes) {
         for (int i = 0; i < bytes; ++i)
             out.push_back(static_cast<char>(value >> (8 * i)));
@@ -121,7 +138,7 @@ void wait_for_state(Host& host, std::string const& what, std::string const& part
 void check_extensions(Host& host, Server& server, std::string const& directory)
 {
     auto path = directory + "/test.xpi";
-    write_package(path);
+    write_package(path, { { "manifest.json", MANIFEST }, { "background.js", BACKGROUND }, { "content.js", CONTENT }, { "options.html", "<!doctype html><title>Options</title>" } });
     host.mark();
     check(host.run(commands::ExtensionInstall { .path = text(path), .unattended = true }).has_value(), "an unsigned extension was added without a question");
     check(host.count<events::ExtensionInstallPrompt>() == 0, "it still asked");
@@ -170,6 +187,15 @@ void check_extensions(Host& host, Server& server, std::string const& directory)
 
     host.run_ok("removing it", commands::ExtensionRemove { .extension_id = text(EXTENSION_ID) });
     wait_for_state(host, "it is gone", "\"extensions\":[]");
+
+    write_package(path, { { "manifest.json", WORKER_MANIFEST }, { "worker.js", WORKER }, { "part.js", "const word = 'loaded';" } });
+    host.mark();
+    host.run_ok("the install of a worker", commands::ExtensionInstall { .path = text(path), .unattended = false });
+    prompt = host.expect<events::ExtensionInstallPrompt>("the question about the worker");
+    host.run_ok("yes", commands::AnswerExtensionInstall { .prompt_id = prompt.prompt_id, .accept = true });
+    wait_for_state(host, "the worker runs", "loaded install install activate");
+    host.run_ok("removing the worker", commands::ExtensionRemove { .extension_id = text(WORKER_ID) });
+    wait_for_state(host, "the worker is gone", "\"extensions\":[]");
     host.run_ok("close", commands::CloseView { .view_id = view });
 }
 
