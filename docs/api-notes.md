@@ -907,6 +907,8 @@ Ladybird `839165a3e293f736395ac4268ce3c5ea1f489e99`, SDK headers under
   everything people see and type.
 - When a link turns out to be a file, the tab keeps the address of the file for a
   moment after `DownloadChanged` `Added`.
+- The pages of the Chrome Web Store call `history.back()` or `forward()` when they
+  get the focus. During a load that cancels it. See `focus_waits` in `state/mod.rs`.
 - `consent.google.com` waits for a POST to `play.google.com/log?format=…`.
   EasyPrivacy blocks it with `/log?format=`, and the page then refuses every answer.
   The content blocker runs before `webRequest` (`LibFetch/Fetch/Fetching/Fetching.cpp`,

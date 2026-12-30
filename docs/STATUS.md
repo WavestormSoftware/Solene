@@ -6,8 +6,8 @@ Last updated: 30 December 2026, branch `main`. Older detail: `docs/history.md`.
 
 | Component | Version |
 |---|---|
-| Ladybird | `2026.52.0`, `839165a3e293f736395ac4268ce3c5ea1f489e99`, seven patches |
-| Engine key | `756751f77831e5035860f8cffaa184d16b43666cabdf4697a6f11cba9dc9199b`, built by CI |
+| Ladybird | `2026.52.0`, `839165a3e293f736395ac4268ce3c5ea1f489e99`, ten patches |
+| Engine key | `e1fc6cf56574feb274ba7a0cb7d60a50ad1fd3a9123f5f9441964d5e6220b1e9`, built by CI |
 | Rune | `dev`, `46d482a99c575cacd11a435662526dd2b35d618f` |
 
 ## Where we are
@@ -19,6 +19,9 @@ it without being asked.
 - Design: `docs/design.md` (Horizon). Work list with outcomes: `docs/ui-audit.md`.
 - All features, how each was tested, and all shortcuts: `docs/features.md`.
 - Engine limits: `docs/engine-capabilities.md`.
+- Extensions are added from their pages on addons.mozilla.org and the Chrome Web
+  Store. Code: `parts/extras/extensions/stores.rs`. People see `solene-extension://`,
+  the engine keeps `moz-extension://` (`solene-services/src/extension_url.rs`).
 - uBlock Origin and Bitwarden (the Firefox versions) come with Solene. Code:
   `parts/extras/extensions/defaults.rs` and `solene-services/src/addons.rs`.
   Solene's own ad blocker rests while uBlock Origin runs, unless its settings
@@ -40,7 +43,14 @@ it without being asked.
 - **Extension scripts** get only plain values from `wrappedJSObject`, no objects
   or functions. An extension that needs those doesn't work fully.
 - **Windows of extensions** show as tabs.
-- **Extensions** with only a background service worker are refused.
+- **Extensions of the Chrome Web Store.** Dark Reader, Vimium, Google Translate
+  and React Developer Tools were tried and work. MetaMask is added, but its button
+  opens nothing. Rule-based blocking (`declarativeNetRequest`) is missing, so ad
+  blockers from there don't block. `importScripts` needs literal file names.
+- **Extension stores** offer nothing in private windows. Daily updates of
+  extensions from the stores are only covered by unit tests.
+- **A page can cancel a load** by stepping back in its history while the next page
+  is on its way. Solene no longer provokes it by giving the old page the focus.
 - **Printing** has no preview and ignores `@page`. PDF headers leave out titles
   in non-Latin letters.
 - **Dark pages** and **JavaScript off** work around the engine: a script, and a
