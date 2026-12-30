@@ -36,6 +36,8 @@ pub(crate) const SIDEBAR_COLLAPSED: f32 = 44.0;
 const SIDEBAR_FOLD: f32 = 110.0;
 /// How soon an edit of the settings file shows.
 const CONFIG_POLL_INTERVAL: f64 = 1.0;
+/// The progress the bridge reports when the new page takes over (`bridge/src/view.cpp`).
+const PAGE_IS_THERE: f32 = 0.5;
 const DRAIN_BATCH_LIMIT: usize = 512;
 const DRAIN_EVENT_BUDGET: usize = 1024;
 mod actions;
@@ -215,6 +217,9 @@ pub(crate) struct State {
     render_waker: Option<Waker>,
     view_visible: HashMap<ViewId, bool>,
     view_focus: HashMap<ViewId, bool>,
+    /// This view gets the focus once the page it was sent to is there. The page
+    /// before it could answer the focus with a step back, which ends the load.
+    focus_waits: Option<ViewId>,
     view_viewports: HashMap<ViewId, ViewportSize>,
     view_cursors: HashMap<ViewId, Cursor>,
     view_ime: HashMap<ViewId, PageImeState>,
@@ -394,6 +399,7 @@ impl State {
             render_waker: None,
             view_visible: HashMap::new(),
             view_focus: HashMap::new(),
+            focus_waits: None,
             view_viewports: HashMap::new(),
             view_cursors: HashMap::new(),
             view_ime: HashMap::new(),
@@ -525,6 +531,7 @@ impl State {
                 && self.page_focused
                 && active_view == Some(view_id);
             let had_focus = self.view_focus.get(&view_id).copied().unwrap_or(false);
+            let want_focus = want_focus && (had_focus || self.focus_waits != Some(view_id));
             if had_focus != want_focus {
                 self.send_set_focus(view_id, want_focus);
             }
@@ -1116,7 +1123,22 @@ impl State {
             }
         }
         changed |= self.extensions_refresh_after_events();
+        self.end_focus_wait();
         changed
+    }
+
+    fn end_focus_wait(&mut self) {
+        let Some(view_id) = self.focus_waits else {
+            return;
+        };
+        let tab = self.tab_for_view(view_id);
+        let load = tab.and_then(|tab| Some(&self.browser.tab(tab)?.navigation.load));
+        let is_on_its_way = matches!(load, Some(LoadState::Loading { progress })
+            if progress.unwrap_or(0.0) < PAGE_IS_THERE);
+        if !is_on_its_way {
+            self.focus_waits = None;
+            self.sync_view_state();
+        }
     }
 
     pub(crate) fn tab_for_view(&self, view_id: ViewId) -> Option<TabId> {

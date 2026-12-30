@@ -249,6 +249,10 @@ impl State {
     }
 
     pub(crate) fn update_page_button(&mut self, button: MouseButton, down: bool) {
+        if down && self.focus_waits.take().is_some() {
+            // The user works in the page that is still there.
+            self.sync_view_state();
+        }
         match button {
             MouseButton::Primary => self.page_buttons.primary = down,
             MouseButton::Middle => self.page_buttons.middle = down,
