@@ -15,8 +15,39 @@ permissions:
   contents: write
 
 jobs:
+  # An SDK that was built and uploaded from a computer needs no second build.
+  check:
+    name: Look for a finished SDK
+    runs-on: ubuntu-latest
+    outputs:
+      published: ${{ steps.look.outputs.published }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare with the release
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          asset="solene-engine-$(engine/build-sdk.sh key)-linux-x86_64.tar.zst"
+          names="$(gh release view engine-sdk --json assets --jq '.assets[].name' || true)"
+          published=false
+          if grep -Fxq "$asset" <<< "$names" && grep -Fxq "$asset.sha256" <<< "$names"; then
+            published=true
+          fi
+          echo "$asset published: $published"
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+
   deps:
     name: Engine dependencies
+    needs: check
+    if: needs.check.outputs.published != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 360
     container:

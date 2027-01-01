@@ -1,108 +1,28 @@
-diff --git a/Libraries/LibWeb/Bindings/Rust/src/web_extensions/extension_api.rs b/Libraries/LibWeb/Bindings/Rust/src/web_extensions/extension_api.rs
-index 95d9f67b..3341a9df 100644
---- a/Libraries/LibWeb/Bindings/Rust/src/web_extensions/extension_api.rs
-+++ b/Libraries/LibWeb/Bindings/Rust/src/web_extensions/extension_api.rs
-@@ -26,6 +26,8 @@ use crate::bindings::dom_node::DomNode;
- use crate::bindings::environment_settings_object::current_settings_object;
- use crate::bindings::realm_data::{realm_data, weak_map_in};
- use crate::bindings::world::with_call_context;
-+use crate::bindings::world_realms::window_of_realm;
-+use crate::bindings::wrapper::main_world_wrapper;
- use crate::html::exception_reporting::report_the_exception;
- use crate::html::scripts::javascript_state_of;
- use crate::html::structured_serialize::{serialize_storage_record, structured_deserialize_for_storage};
-@@ -617,6 +619,9 @@ pub unsafe extern "C" fn web_extensions_run_surface_script(
-         if is_content_script {
-             let sites = weak_map_in(vm, realm, &realm_data(vm, realm).extension_request_sites);
-             arguments.push(Value::from_object(sites.upcast::<Object>()));
-+            // SAFETY: The global object of the realm keeps the Window that it wraps alive.
-+            let page_global = window_of_realm(realm).and_then(|window| unsafe { main_world_wrapper(window) });
-+            arguments.push(page_global.map_or(Value::UNDEFINED, Value::from_object));
+diff --git a/Libraries/LibWeb/Rust/src/html/script.rs b/Libraries/LibWeb/Rust/src/html/script.rs
+--- a/Libraries/LibWeb/Rust/src/html/script.rs
++++ b/Libraries/LibWeb/Rust/src/html/script.rs
+@@ -1481,7 +1481,12 @@ pub(crate) fn prepare_script(main_thread: &mut MainThread<'_>, element: NodeRef)
+     //     Security Policy? algorithm returns "Blocked" when given el, cspType, and source text, then return [CSP]
+     if !has_source_attribute(main_thread, element) {
+         let source_text = core.script_text.borrow().clone();
+-        if hooks::inline_behavior_is_blocked(main_thread, element, InlineType::Script, source_text.raw_identity()) {
++        // INTEROP: The policies of a page do not govern the inline scripts that the content script of an extension
++        //          inserts, as in other browsers, whose isolated worlds have a policy of their own.
++        // SAFETY: The service only reads the running execution context.
++        if !unsafe { web_html_script_element_running_script_is_of_other_world() }
++            && hooks::inline_behavior_is_blocked(main_thread, element, InlineType::Script, source_text.raw_identity())
++        {
+             return;
          }
-         call(vm, function, Value::UNDEFINED, &arguments.values())
-     });
-diff --git a/Libraries/LibWeb/HTML/HTMLScriptElement.cpp b/Libraries/LibWeb/HTML/HTMLScriptElement.cpp
-index d9de8e95..b3561a4e 100644
---- a/Libraries/LibWeb/HTML/HTMLScriptElement.cpp
-+++ b/Libraries/LibWeb/HTML/HTMLScriptElement.cpp
-@@ -59,6 +59,10 @@ bool RustFFI::web_html_script_element_running_script_is_of_other_world()
- 
- bool RustFFI::web_html_script_element_inline_behavior_is_blocked_by_csp(Node* element, size_t source_text)
- {
-+    // INTEROP: The policies of a page do not govern the inline scripts that the content script of an extension inserts, as
-+    //          in other browsers, whose isolated worlds have a policy of their own.
-+    if (web_bindings_running_script_is_of_other_world())
-+        return false;
-     using ContentSecurityPolicy::Directives::Directive;
-     auto source = Utf16String::from_raw(source_text);
-     return ContentSecurityPolicy::should_elements_inline_type_behavior_be_blocked_by_content_security_policy(as<Element>(*element), Directive::InlineType::Script, source.utf16_view()) == Directive::Result::Blocked;
-diff --git a/Libraries/LibWeb/WebExtensions/ExtensionAPI.js b/Libraries/LibWeb/WebExtensions/ExtensionAPI.js
-index 42d1bfd3..6e68842d 100644
---- a/Libraries/LibWeb/WebExtensions/ExtensionAPI.js
-+++ b/Libraries/LibWeb/WebExtensions/ExtensionAPI.js
-@@ -25,7 +25,8 @@
-     controlFilter,
-     encodeMessage,
-     decodeMessage,
--    requestSites
-+    requestSites,
-+    pageGlobal
- ) {
-     "use strict";
- 
-@@ -63,7 +64,10 @@
-     const RegExpConstructor = RegExp;
-     const RegExpPrototypeExec = RegExp.prototype.exec;
-     const ReflectApply = Reflect.apply;
-+    const ProxyConstructor = Proxy;
-     const ReflectDeleteProperty = Reflect.deleteProperty;
-+    const ReflectGet = Reflect.get;
-+    const ReflectHas = Reflect.has;
-     const ReflectSet = Reflect.set;
-     const StringConstructor = String;
-     const StringPrototypeCharCodeAt = String.prototype.charCodeAt;
-@@ -3406,6 +3410,44 @@
-         });
      }
- 
-+    // The global object that the scripts of the page see, with what they added to it and changed.
-+    // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Sharing_objects_with_page_scripts
-+    // NB: Only primitive values pass, in both directions. Nothing wraps the objects of one world for another, so a page
-+    //     that got an object or a function of this world could run code in it with the constructor of its constructor.
-+    if (isContentScript && pageGlobal !== undefined) {
-+        // NB: The type of document.all is "undefined", but it is an object.
-+        const isPrimitive = (value) =>
-+            value === undefined ||
-+            value === null ||
-+            (typeof value !== "undefined" && typeof value !== "object" && typeof value !== "function");
-+        // NB: A getter or setter of the page may throw one of its objects, which does not pass either.
-+        const attempt = (operation, fallback) => {
-+            try {
-+                return operation();
-+            } catch {
-+                return fallback;
-+            }
-+        };
-+        const handler = {
-+            __proto__: null,
-+            get: (_, key) => {
-+                const value = attempt(() => ReflectGet(pageGlobal, key), undefined);
-+                return isPrimitive(value) ? value : undefined;
-+            },
-+            set: (_, key, value) => isPrimitive(value) && attempt(() => ReflectSet(pageGlobal, key, value), false),
-+            has: (_, key) => attempt(() => ReflectHas(pageGlobal, key), false),
-+            deleteProperty: (_, key) => attempt(() => ReflectDeleteProperty(pageGlobal, key), false),
-+            defineProperty: () => false,
-+            setPrototypeOf: () => false,
-+            preventExtensions: () => false,
-+        };
-+        ObjectDefineProperty(globalObject, "wrappedJSObject", {
-+            value: new ProxyConstructor(ObjectCreate(null), handler),
-+            writable: true,
-+            configurable: true,
-+        });
-+    }
-+
-     // The permissions of the extension changed, and the API is now built from the bootstrap. A namespace that the page
-     // may now use appears, and one that it may no longer use goes away, as other browsers do. The same goes for the
-     // members of a namespace that stays, and a function that throws that a permission is missing is replaced as the
+diff --git a/Tests/LibWeb/Text/expected/WrapperWorld/string-compilation-under-page-csp.txt b/Tests/LibWeb/Text/expected/WrapperWorld/string-compilation-under-page-csp.txt
+--- a/Tests/LibWeb/Text/expected/WrapperWorld/string-compilation-under-page-csp.txt
++++ b/Tests/LibWeb/Text/expected/WrapperWorld/string-compilation-under-page-csp.txt
+@@ -15,6 +15,6 @@ extension WebAssembly.compile(): resolved to object
+ extension WebAssembly.instantiate(): resolved to object
+ extension WebAssembly.compileStreaming(): resolved to object
+ extension WebAssembly.instantiateStreaming(): resolved to object
+-inline script that the extension inserted ran: false
++inline script that the extension inserted ran: true
+ inline event handler that the extension set ran: false
+ main string timer ran: false

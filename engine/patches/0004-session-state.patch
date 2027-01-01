@@ -1,22 +1,42 @@
+diff --git a/Libraries/LibWeb/Bindings/Rust/src/html/history_step_application.rs b/Libraries/LibWeb/Bindings/Rust/src/html/history_step_application.rs
+--- a/Libraries/LibWeb/Bindings/Rust/src/html/history_step_application.rs
++++ b/Libraries/LibWeb/Bindings/Rust/src/html/history_step_application.rs
+@@ -49,6 +49,8 @@ unsafe extern "C" {
+         suppress_scrolling: bool,
+     );
+     #[expect(improper_ctypes, reason = "C++ reads the entry through its own declaration")]
++    fn web_dom_document_restore_user_state(document: *mut c_void, entry: *const SessionHistoryEntry);
++    #[expect(improper_ctypes, reason = "C++ reads the entry through its own declaration")]
+     fn web_dom_document_schedule_persisted_state_restoration_retry(
+         document: *mut c_void,
+         entry: *const SessionHistoryEntry,
+@@ -253,6 +255,9 @@ pub(crate) fn update_document_for_history_step_application(
+ 
+             // 2. Restore persisted state given entry.
+             restore_persisted_state(document, &entry, scrolling_blocked_in_new_document);
++            // NB: Only a new document has lost what the user entered into it.
++            // SAFETY: The Document and the entry are live.
++            unsafe { web_dom_document_restore_user_state(document.as_ptr(), Rc::as_ptr(&entry)) };
+             if !scrolling_blocked_in_new_document {
+                 // SAFETY: The Document and the entry are live.
+                 unsafe {
 diff --git a/Libraries/LibWeb/CMakeLists.txt b/Libraries/LibWeb/CMakeLists.txt
-index 7130ad92..d19d3216 100644
 --- a/Libraries/LibWeb/CMakeLists.txt
 +++ b/Libraries/LibWeb/CMakeLists.txt
-@@ -281,6 +281,7 @@ set(SOURCES
+@@ -206,6 +206,7 @@ set(SOURCES
+     HTML/NavigatorBeacon.cpp
      HTML/Numbers.cpp
      HTML/OffscreenCanvas.cpp
-     HTML/PageTransitionEvent.cpp
 +    HTML/PersistedUserState.cpp
      HTML/Parser/HTMLEncodingDetection.cpp
      HTML/Parser/HTMLParser.cpp
      HTML/Parser/IncrementalDocumentParser.cpp
 diff --git a/Libraries/LibWeb/DOM/Document.cpp b/Libraries/LibWeb/DOM/Document.cpp
-index 7bacc02e..35361176 100644
 --- a/Libraries/LibWeb/DOM/Document.cpp
 +++ b/Libraries/LibWeb/DOM/Document.cpp
-@@ -4535,13 +4535,20 @@ void Document::update_rendering_for_readiness()
-         set_rendering_pending(*this, RenderingPendingReason::NeedsRenderingUpdate, 1);
-         page().client().request_frame_for(*this);
+@@ -2508,13 +2508,20 @@ void Document::update_rendering_for_readiness()
+         if (hidden())
+             CSS::web_css_font_computer_did_change_environment(font_computer());
      }
 +
 +    if (readiness() == HTML::DocumentReadyState::Interactive) {
@@ -35,85 +55,32 @@ index 7bacc02e..35361176 100644
 +    }
      if (navigable && navigable->is_traversable()) {
          if (!is_decoded_svg()) {
-             HTML::HTMLLinkElement::load_fallback_favicon_if_needed(*this);
-@@ -7236,6 +7243,7 @@ void Document::update_for_history_step_application(NonnullRefPtr<HTML::SessionHi
-                 navigable->restore_persisted_state_from_session_history_entry(*entry, scrolling_blocked_in_new_document);
-                 if (!scrolling_blocked_in_new_document)
-                     navigable->schedule_persisted_state_restoration_retry(*entry);
-+                navigable->restore_user_state_from_session_history_entry(*entry);
-             }
+             HTML::load_fallback_favicon_if_needed(*this);
+@@ -5231,6 +5238,7 @@ extern "C" {
+ // Called by Bindings/Rust/src/html/history_step_application.rs.
+ void web_dom_document_restore_persisted_state(Document*, HTML::SessionHistoryEntry*, bool suppress_scrolling);
+ void web_dom_document_schedule_persisted_state_restoration_retry(Document*, HTML::SessionHistoryEntry*);
++void web_dom_document_restore_user_state(Document*, HTML::SessionHistoryEntry*);
+ void web_dom_run_content_blocker_scriptlets(Document*);
+ void web_dom_document_invoke_webdriver_bidi_navigation_committed(Document*);
+ void web_dom_document_is_ready_for_webdriver_bidi_scripts(Document*);
+@@ -5247,6 +5255,12 @@ void web_dom_document_schedule_persisted_state_restoration_retry(Document* docum
+         navigable->schedule_persisted_state_restoration_retry(*entry);
+ }
  
-             // 3. Initialize the navigation API entries for a new document given navigation, entriesForNavigationAPI, and entry.
-diff --git a/Libraries/LibWeb/HTML/FormAssociatedElement.h b/Libraries/LibWeb/HTML/FormAssociatedElement.h
-index b67ddf7e..3e7d4b5b 100644
---- a/Libraries/LibWeb/HTML/FormAssociatedElement.h
-+++ b/Libraries/LibWeb/HTML/FormAssociatedElement.h
-@@ -100,6 +100,9 @@ public:
-     // https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#dom-textarea/input-setselectionrange
-     WebIDL::ExceptionOr<void> set_selection_range(Optional<WebIDL::UnsignedLong> start, Optional<WebIDL::UnsignedLong> end, Optional<Utf16String> const& direction);
- 
-+    // https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#concept-fe-dirty
-+    bool has_dirty_value() const { return has_text_control_flag(DOM::RustFFI::TEXT_CONTROL_DIRTY_VALUE); }
++void web_dom_document_restore_user_state(Document* document, HTML::SessionHistoryEntry* entry)
++{
++    if (auto navigable = document->navigable())
++        navigable->restore_user_state_from_session_history_entry(*entry);
++}
 +
-     // https://w3c.github.io/selection-api/#dfn-has-scheduled-selectionchange-event
-     bool has_scheduled_selectionchange_event() const { return has_text_control_flag(DOM::RustFFI::TEXT_CONTROL_HAS_SCHEDULED_SELECTIONCHANGE_EVENT); }
-     void set_scheduled_selectionchange_event(bool value) { set_text_control_flag(DOM::RustFFI::TEXT_CONTROL_HAS_SCHEDULED_SELECTIONCHANGE_EVENT, value); }
-diff --git a/Libraries/LibWeb/HTML/HTMLInputElement.cpp b/Libraries/LibWeb/HTML/HTMLInputElement.cpp
-index edcead16..4edff730 100644
---- a/Libraries/LibWeb/HTML/HTMLInputElement.cpp
-+++ b/Libraries/LibWeb/HTML/HTMLInputElement.cpp
-@@ -869,6 +869,8 @@ bool HTMLInputElement::input_type_changed(TypeAttributeState new_state)
-         else
-             web_rust_image_client_unregister(this, &state->image_provider_core.registered_image_data);
-     }
-+    if (old_state == TypeAttributeState::Password)
-+        ensure_type_specific_state().has_been_password = true;
-     // NB: Which box the element gets depends on its state.
-     set_needs_layout_tree_update(true, DOM::SetNeedsLayoutTreeUpdateReason::HTMLInputElementTypeAttribute);
-     // NB: Whether the element is a devolvable widget depends on its state too.
-diff --git a/Libraries/LibWeb/HTML/HTMLInputElement.h b/Libraries/LibWeb/HTML/HTMLInputElement.h
-index 2bf36cd9..6b3c1ef0 100644
---- a/Libraries/LibWeb/HTML/HTMLInputElement.h
-+++ b/Libraries/LibWeb/HTML/HTMLInputElement.h
-@@ -97,6 +97,12 @@ public:
-     bool shows_placeholder() const;
- 
-     bool checked() const { return has_text_control_flag(DOM::RustFFI::INPUT_CHECKED); }
-+    // https://html.spec.whatwg.org/multipage/input.html#concept-input-checked-dirty-flag
-+    bool has_dirty_checkedness() const { return has_text_control_flag(DOM::RustFFI::INPUT_DIRTY_CHECKEDNESS); }
-+    void restore_checkedness(bool checked) { DOM::RustFFI::rust_html_input_set_checked(this, checked); }
-+
-+    // Whether this is, or ever was, a password input.
-+    bool has_been_password() const { return type_state() == TypeAttributeState::Password || (m_type_specific_state && m_type_specific_state->has_been_password); }
- 
-     bool indeterminate() const;
- 
-@@ -255,6 +261,8 @@ private:
-         GC::Ptr<FileAPI::FileList> selected_files;
- 
-         u32 next_suggestion_id { 0 };
-+
-+        bool has_been_password { false };
-     };
-     TypeSpecificState& ensure_type_specific_state();
-     OwnPtr<TypeSpecificState> m_type_specific_state;
-diff --git a/Libraries/LibWeb/HTML/HTMLTextAreaElement.h b/Libraries/LibWeb/HTML/HTMLTextAreaElement.h
-index 12e72cee..b06a4ea1 100644
---- a/Libraries/LibWeb/HTML/HTMLTextAreaElement.h
-+++ b/Libraries/LibWeb/HTML/HTMLTextAreaElement.h
-@@ -43,6 +43,7 @@ public:
- 
-     // NB: libweb_rust keeps the raw value and the API value, see Rust/src/html/text_area.rs.
-     Utf16String value() const { return api_value(); }
-+    void restore_value(Utf16String value) { DOM::RustFFI::rust_html_text_area_set_value(this, move(value).into_raw()); }
- 
-     // https://html.spec.whatwg.org/multipage/form-elements.html#the-textarea-element:concept-fe-api-value-3
-     Utf16String api_value() const;
+ void web_dom_run_content_blocker_scriptlets(Document* document)
+ {
+     document->run_content_blocker_scriptlets();
 diff --git a/Libraries/LibWeb/HTML/HistoryExecutor.cpp b/Libraries/LibWeb/HTML/HistoryExecutor.cpp
-index d18c03e1..b19b8749 100644
 --- a/Libraries/LibWeb/HTML/HistoryExecutor.cpp
 +++ b/Libraries/LibWeb/HTML/HistoryExecutor.cpp
-@@ -757,7 +757,9 @@ Optional<HistoryExecutor::DequeuedChangingNavigableContinuation> HistoryExecutor
+@@ -758,7 +758,9 @@ Optional<HistoryExecutor::DequeuedChangingNavigableContinuation> HistoryExecutor
  
              activated_navigable_state = navigable->hosted_state();
          }
@@ -124,7 +91,7 @@ index d18c03e1..b19b8749 100644
              ? create_session_history_entry_persisted_state(*previous_entry)
              : Optional<SessionHistoryEntryPersistedState> {};
  
-@@ -846,6 +848,11 @@ void HistoryExecutor::unload_displayed_document_and_apply_ui_changing_navigable_
+@@ -847,6 +849,11 @@ void HistoryExecutor::unload_displayed_document_and_apply_ui_changing_navigable_
          GC::create_function(heap(), GC::captures(GC::Ref { *dequeued->continuation->displayed_document }, dequeued->continuation, dequeued->after_potential_unloads), [](auto& displayed_document, auto& continuation, auto& after_potential_unloads) {
              // FIXME: 1. If firePageSwapSteps is given, then run firePageSwapSteps.
  
@@ -137,10 +104,9 @@ index d18c03e1..b19b8749 100644
              // NB: A reused Window takes over the unload times when its new Document is created.
              if (auto pending_document = continuation->pending_target_document) {
 diff --git a/Libraries/LibWeb/HTML/LocalNavigable.cpp b/Libraries/LibWeb/HTML/LocalNavigable.cpp
-index 601c359a..a9536fcc 100644
 --- a/Libraries/LibWeb/HTML/LocalNavigable.cpp
 +++ b/Libraries/LibWeb/HTML/LocalNavigable.cpp
-@@ -70,6 +70,7 @@
+@@ -67,6 +67,7 @@
  #include <LibWeb/HTML/NavigationParams.h>
  #include <LibWeb/HTML/NavigationParamsDescriptor.h>
  #include <LibWeb/HTML/Parser/HTMLParser.h>
@@ -148,7 +114,7 @@ index 601c359a..a9536fcc 100644
  #include <LibWeb/HTML/PolicyContainerFromFetchResponse.h>
  #include <LibWeb/HTML/RemoteNavigable.h>
  #include <LibWeb/HTML/Scripting/Agent.h>
-@@ -160,6 +161,8 @@ void apply_history_entry_updates(SessionHistoryEntry& entry, HistoryEntryUpdates
+@@ -188,6 +189,8 @@ void apply_history_entry_updates(SessionHistoryEntry& entry, HistoryEntryUpdates
          state.set_request_referrer(*updates.request_referrer);
      if (updates.clear_navigable_target_name)
          state.set_navigable_target_name({});
@@ -157,7 +123,7 @@ index 601c359a..a9536fcc 100644
  }
  
  GC::WeakHashSet<LocalNavigable>& all_local_navigables()
-@@ -625,6 +628,9 @@ void LocalNavigable::activate_history_entry(NonnullRefPtr<SessionHistoryEntry> e
+@@ -602,6 +605,9 @@ void LocalNavigable::activate_history_entry(NonnullRefPtr<SessionHistoryEntry> e
  
      // 1. Save persisted state to the navigable's active session history entry.
      save_persisted_state_to_active_session_history_entry();
@@ -167,7 +133,7 @@ index 601c359a..a9536fcc 100644
  
      // 2. Let newDocument be entry's document.
      auto new_document = document;
-@@ -773,7 +779,31 @@ void LocalNavigable::save_persisted_state_to_active_session_history_entry()
+@@ -754,7 +760,31 @@ void LocalNavigable::save_persisted_state_to_active_session_history_entry()
      scroll_position_data.viewport_scroll_position = viewport_scroll_offset();
      entry->set_scroll_position_data(move(scroll_position_data));
  
@@ -200,7 +166,7 @@ index 601c359a..a9536fcc 100644
  }
  
  // https://html.spec.whatwg.org/multipage/browsing-the-web.html#restore-persisted-user-state
-@@ -793,8 +823,45 @@ void LocalNavigable::restore_persisted_state_from_session_history_entry(SessionH
+@@ -774,8 +804,45 @@ void LocalNavigable::restore_persisted_state_from_session_history_entry(SessionH
          }
      }
  
@@ -249,18 +215,17 @@ index 601c359a..a9536fcc 100644
  
  void LocalNavigable::schedule_persisted_state_restoration_retry(SessionHistoryEntry const& entry)
 diff --git a/Libraries/LibWeb/HTML/LocalNavigable.h b/Libraries/LibWeb/HTML/LocalNavigable.h
-index 0bf372ad..3e9b4796 100644
 --- a/Libraries/LibWeb/HTML/LocalNavigable.h
 +++ b/Libraries/LibWeb/HTML/LocalNavigable.h
-@@ -56,6 +56,7 @@
+@@ -51,6 +51,7 @@
  #include <LibWebCommon/HTML/PostedMessageDescriptor.h>
  #include <LibWebCommon/HTML/ReplicatedNavigableState.h>
  #include <LibWebCommon/HTML/SandboxingFlagSet.h>
 +#include <LibWebCommon/HTML/SessionHistoryEntryUserState.h>
  #include <LibWebCommon/HTML/UserAgentInitiated.h>
  #include <LibWebCommon/HTML/VisibilityState.h>
- #include <LibWebCommon/HTML/WindowType.h>
-@@ -190,6 +191,15 @@ public:
+ #include <LibWebCommon/PixelUnits.h>
+@@ -177,6 +178,15 @@ public:
      void restore_pending_persisted_state_for_completed_document(GC::Ref<DOM::Document>);
      void restore_scroll_position_data(SessionHistoryEntry const&);
  
@@ -276,7 +241,7 @@ index 0bf372ad..3e9b4796 100644
      virtual Utf16String const& target_name() const override;
  
      [[nodiscard]] bool is_focused() const;
-@@ -560,6 +570,13 @@ private:
+@@ -471,6 +481,13 @@ private:
      };
      Optional<PendingPersistedStateRestoration> m_pending_persisted_state_restoration;
  
@@ -289,13 +254,12 @@ index 0bf372ad..3e9b4796 100644
 +
      Web::EventHandler m_event_handler;
  
-     Vector<NavigationParkedForPopulation> m_navigations_parked_for_population;
+     bool m_is_svg_page { false };
 diff --git a/Libraries/LibWeb/HTML/PersistedUserState.cpp b/Libraries/LibWeb/HTML/PersistedUserState.cpp
 new file mode 100644
-index 00000000..3090b646
 --- /dev/null
 +++ b/Libraries/LibWeb/HTML/PersistedUserState.cpp
-@@ -0,0 +1,342 @@
+@@ -0,0 +1,339 @@
 +/*
 + * Copyright (c) 2026-present, the Ladybird developers.
 + *
@@ -310,7 +274,10 @@ index 00000000..3090b646
 +#include <LibWeb/DOM/Element.h>
 +#include <LibWeb/DOM/RustFFI.h>
 +#include <LibWeb/DOM/ShadowRoot.h>
++#include <LibWeb/DOM/ShadowRoot.h>
 +#include <LibWeb/HTML/AttributeNames.h>
++#include <LibWeb/HTML/FormAssociatedTextControlElement.h>
++#include <LibWeb/HTML/HTMLElement.h>
 +#include <LibWeb/HTML/HTMLFormElement.h>
 +#include <LibWeb/HTML/HTMLInputElement.h>
 +#include <LibWeb/HTML/HTMLOptionElement.h>
@@ -331,7 +298,7 @@ index 00000000..3090b646
 +static void for_each_element(DOM::Node& root, Callback callback)
 +{
 +    (void)root.for_each_shadow_including_descendant([&](DOM::Node& node) -> TraversalDecision {
-+        if (auto* shadow_root = as_if<DOM::ShadowRoot>(node); shadow_root && shadow_root->is_user_agent_internal())
++        if (auto* shadow_root = as_if<DOM::ShadowRoot>(node); shadow_root && DOM::is_user_agent_internal(*shadow_root))
 +            return TraversalDecision::SkipChildrenAndContinue;
 +        if (auto* element = as_if<DOM::Element>(node))
 +            callback(*element);
@@ -347,6 +314,11 @@ index 00000000..3090b646
 +            options.append(*option);
 +    });
 +    return options;
++}
++
++static bool option_selectedness(HTMLOptionElement const& option)
++{
++    return option.class_state() & DOM::RustFFI::OPTION_SELECTEDNESS;
 +}
 +
 +static bool has_dirty_option(GC::RootVector<GC::Ref<HTMLOptionElement>> const& options)
@@ -368,31 +340,31 @@ index 00000000..3090b646
 +    if (!input)
 +        return {};
 +
-+    switch (input->type_state()) {
-+    case HTMLInputElement::TypeAttributeState::Text:
-+    case HTMLInputElement::TypeAttributeState::Search:
-+    case HTMLInputElement::TypeAttributeState::Telephone:
-+    case HTMLInputElement::TypeAttributeState::URL:
-+    case HTMLInputElement::TypeAttributeState::Email:
-+    case HTMLInputElement::TypeAttributeState::Date:
-+    case HTMLInputElement::TypeAttributeState::Month:
-+    case HTMLInputElement::TypeAttributeState::Week:
-+    case HTMLInputElement::TypeAttributeState::Time:
-+    case HTMLInputElement::TypeAttributeState::LocalDateAndTime:
-+    case HTMLInputElement::TypeAttributeState::Number:
-+    case HTMLInputElement::TypeAttributeState::Range:
-+    case HTMLInputElement::TypeAttributeState::Color:
++    switch (input_type_state(*input)) {
++    case InputTypeState::Text:
++    case InputTypeState::Search:
++    case InputTypeState::Telephone:
++    case InputTypeState::URL:
++    case InputTypeState::Email:
++    case InputTypeState::Date:
++    case InputTypeState::Month:
++    case InputTypeState::Week:
++    case InputTypeState::Time:
++    case InputTypeState::LocalDateAndTime:
++    case InputTypeState::Number:
++    case InputTypeState::Range:
++    case InputTypeState::Color:
 +        return FormControlKind::Value;
-+    case HTMLInputElement::TypeAttributeState::Checkbox:
-+    case HTMLInputElement::TypeAttributeState::RadioButton:
++    case InputTypeState::Checkbox:
++    case InputTypeState::RadioButton:
 +        return FormControlKind::Checkedness;
-+    case HTMLInputElement::TypeAttributeState::Hidden:
-+    case HTMLInputElement::TypeAttributeState::Password:
-+    case HTMLInputElement::TypeAttributeState::FileUpload:
-+    case HTMLInputElement::TypeAttributeState::SubmitButton:
-+    case HTMLInputElement::TypeAttributeState::ImageButton:
-+    case HTMLInputElement::TypeAttributeState::ResetButton:
-+    case HTMLInputElement::TypeAttributeState::Button:
++    case InputTypeState::Hidden:
++    case InputTypeState::Password:
++    case InputTypeState::FileUpload:
++    case InputTypeState::SubmitButton:
++    case InputTypeState::ImageButton:
++    case InputTypeState::ResetButton:
++    case InputTypeState::Button:
 +        return {};
 +    }
 +    VERIFY_NOT_REACHED();
@@ -412,11 +384,11 @@ index 00000000..3090b646
 +static bool is_sensitive(HTMLElement& control)
 +{
 +    // NB: A page may show a password by changing the type of its input.
-+    if (auto const* input = as_if<HTMLInputElement>(control); input && input->has_been_password())
++    if (auto const* input = as_if<HTMLInputElement>(control); input && DOM::RustFFI::rust_html_input_has_been_password(input))
 +        return true;
 +    if (control.has_attribute(AttributeNames::autocomplete))
 +        return autocomplete_marks_as_sensitive(control);
-+    auto const* form = control.form();
++    auto const* form = form_owner(control);
 +    return form && autocomplete_marks_as_sensitive(*form);
 +}
 +
@@ -442,7 +414,7 @@ index 00000000..3090b646
 +            key = Utf16String::formatted("{}/{}", element.local_name(), name);
 +            break;
 +        case FormControlKind::Checkedness:
-+            key = Utf16String::formatted("{}/{}/{}", as<HTMLInputElement>(element).type(), name, element.get_attribute_value(AttributeNames::value));
++            key = Utf16String::formatted("{}/{}/{}", input_type_keyword(as<HTMLInputElement>(element)), name, element.get_attribute_value(AttributeNames::value));
 +            break;
 +        case FormControlKind::SelectedOptions:
 +            // NB: The options are known by their index, which says nothing in a list of another length.
@@ -479,20 +451,13 @@ index 00000000..3090b646
 +{
 +    switch (state.kind) {
 +    case FormControlKind::Value: {
-+        if (auto const* text_area = as_if<HTMLTextAreaElement>(element)) {
-+            if (!text_area->has_dirty_value())
-+                return false;
-+            state.value = text_area->value();
-+            return true;
-+        }
-+        auto const& input = as<HTMLInputElement>(element);
-+        if (!input.has_dirty_value())
++        if (!DOM::RustFFI::rust_html_text_control_has_dirty_value(&element))
 +            return false;
-+        state.value = input.value();
-+        return state.value != input.default_value();
++        state.value = text_control_relevant_value(as<FormAssociatedTextControlElement>(element));
++        return is<HTMLTextAreaElement>(element) || state.value != element.get_attribute_value(AttributeNames::value);
 +    }
 +    case FormControlKind::Checkedness:
-+        state.checked = as<HTMLInputElement>(element).checked();
++        state.checked = DOM::RustFFI::rust_html_input_is_checked(&element);
 +        return state.checked != element.has_attribute(AttributeNames::checked);
 +    case FormControlKind::SelectedOptions: {
 +        auto options = options_of(as<HTMLSelectElement>(element));
@@ -544,16 +509,12 @@ index 00000000..3090b646
 +{
 +    switch (state.kind) {
 +    case FormControlKind::Value:
-+        if (auto* text_area = as_if<HTMLTextAreaElement>(element)) {
-+            if (!text_area->has_dirty_value())
-+                text_area->restore_value(state.value);
-+        } else if (auto& input = as<HTMLInputElement>(element); !input.has_dirty_value()) {
-+            (void)input.set_value(state.value);
-+        }
++        if (!DOM::RustFFI::rust_html_text_control_has_dirty_value(&element))
++            DOM::RustFFI::rust_html_text_control_restore_value(&element, Utf16String { state.value }.into_raw());
 +        return;
 +    case FormControlKind::Checkedness:
-+        if (auto& input = as<HTMLInputElement>(element); !input.has_dirty_checkedness())
-+            input.restore_checkedness(state.checked);
++        if (!DOM::RustFFI::rust_html_input_has_dirty_checkedness(&element))
++            DOM::RustFFI::rust_html_input_restore_checkedness(&element, state.checked);
 +        return;
 +    case FormControlKind::SelectedOptions: {
 +        auto options = options_of(as<HTMLSelectElement>(element));
@@ -562,13 +523,13 @@ index 00000000..3090b646
 +        if (!element.has_attribute(AttributeNames::multiple)) {
 +            // NB: Selecting an option deselects the others.
 +            if (!state.selected_options.is_empty() && state.selected_options.first() < options.size())
-+                option_set_selected(options[state.selected_options.first()], true);
++                DOM::RustFFI::rust_html_option_restore_selectedness(options[state.selected_options.first()].ptr(), true);
 +            return;
 +        }
 +        for (size_t i = 0; i < options.size(); ++i) {
 +            auto selected = state.selected_options.contains_slow(static_cast<u32>(i));
 +            if (option_selectedness(options[i]) != selected)
-+                option_set_selected(options[i], selected);
++                DOM::RustFFI::rust_html_option_restore_selectedness(options[i].ptr(), selected);
 +        }
 +        return;
 +    }
@@ -640,7 +601,6 @@ index 00000000..3090b646
 +}
 diff --git a/Libraries/LibWeb/HTML/PersistedUserState.h b/Libraries/LibWeb/HTML/PersistedUserState.h
 new file mode 100644
-index 00000000..fc59e4aa
 --- /dev/null
 +++ b/Libraries/LibWeb/HTML/PersistedUserState.h
 @@ -0,0 +1,29 @@
@@ -674,10 +634,48 @@ index 00000000..fc59e4aa
 +
 +}
 diff --git a/Libraries/LibWeb/HTML/SessionHistoryEntry.cpp b/Libraries/LibWeb/HTML/SessionHistoryEntry.cpp
-index fc467849..39ec01a9 100644
 --- a/Libraries/LibWeb/HTML/SessionHistoryEntry.cpp
 +++ b/Libraries/LibWeb/HTML/SessionHistoryEntry.cpp
-@@ -124,7 +124,7 @@ SessionHistoryEntryDescriptor create_session_history_entry_descriptor(SessionHis
+@@ -17,7 +17,7 @@ inline constexpr bool AllocatedWithCustomAllocator<Web::HTML::SessionHistoryEntr
+ 
+ namespace Web::HTML {
+ 
+-static_assert(sizeof(SessionHistoryEntry) == 80);
++static_assert(sizeof(SessionHistoryEntry) == 88);
+ static_assert(to_underlying(ScrollRestorationMode::Manual) == 1);
+ 
+ NonnullRefPtr<SessionHistoryEntry> SessionHistoryEntry::create(NonnullRefPtr<DirectiveState> const& directive_state)
+@@ -73,6 +73,29 @@ void SessionHistoryEntry::set_navigation_api_state(StorageSerializationRecord co
+     DOM::RustFFI::rust_html_session_history_entry_set_navigation_api_state(&m_entry, state.data.bytes());
+ }
+ 
++// NB: libweb_rust calls this as it drops an entry, see Rust/src/html/session_history_entry.rs.
++extern "C" void web_html_session_history_entry_delete_user_state(void*);
++extern "C" void web_html_session_history_entry_delete_user_state(void* user_state)
++{
++    delete static_cast<SessionHistoryEntryUserState*>(user_state);
++}
++
++void SessionHistoryEntry::set_user_state(Optional<SessionHistoryEntryUserState> user_state)
++{
++    delete static_cast<SessionHistoryEntryUserState*>(m_entry.user_state);
++    m_entry.user_state = user_state.has_value() ? new SessionHistoryEntryUserState(user_state.release_value()) : nullptr;
++}
++
++Optional<SessionHistoryEntryUserState> SessionHistoryEntry::take_user_state()
++{
++    auto* user_state = static_cast<SessionHistoryEntryUserState*>(exchange(m_entry.user_state, nullptr));
++    if (!user_state)
++        return {};
++    Optional<SessionHistoryEntryUserState> taken = move(*user_state);
++    delete user_state;
++    return taken;
++}
++
+ SessionHistoryDocumentStateDescriptor create_session_history_document_state_descriptor(DocumentState const& document_state)
+ {
+     return {
+@@ -117,7 +140,7 @@ SessionHistoryEntryDescriptor create_session_history_entry_descriptor(SessionHis
      };
  }
  
@@ -686,7 +684,7 @@ index fc467849..39ec01a9 100644
  {
      auto document_state = entry.document_state();
      if (!document_state)
-@@ -133,6 +133,7 @@ Optional<SessionHistoryEntryPersistedState> create_session_history_entry_persist
+@@ -126,6 +149,7 @@ Optional<SessionHistoryEntryPersistedState> create_session_history_entry_persist
      return SessionHistoryEntryPersistedState {
          .entry_identity = session_history_entry_identity(entry),
          .scroll_position_data = entry.scroll_position_data(),
@@ -695,37 +693,19 @@ index fc467849..39ec01a9 100644
  }
  
 diff --git a/Libraries/LibWeb/HTML/SessionHistoryEntry.h b/Libraries/LibWeb/HTML/SessionHistoryEntry.h
-index 5399cfd0..b8115fc6 100644
 --- a/Libraries/LibWeb/HTML/SessionHistoryEntry.h
 +++ b/Libraries/LibWeb/HTML/SessionHistoryEntry.h
-@@ -76,6 +76,15 @@ public:
+@@ -81,6 +81,9 @@ public:
+     [[nodiscard]] SessionHistoryEntryScrollPositionData scroll_position_data() const { return { .viewport_scroll_position = m_entry.viewport_scroll_position }; }
+     void set_scroll_position_data(SessionHistoryEntryScrollPositionData const& scroll_position_data) { m_entry.viewport_scroll_position = scroll_position_data.viewport_scroll_position; }
  
-     [[nodiscard]] SessionHistoryEntryScrollPositionData const& scroll_position_data() const { return m_scroll_position_data; }
-     void set_scroll_position_data(SessionHistoryEntryScrollPositionData scroll_position_data) { m_scroll_position_data = move(scroll_position_data); }
++    void set_user_state(Optional<SessionHistoryEntryUserState>);
++    [[nodiscard]] Optional<SessionHistoryEntryUserState> take_user_state();
 +
-+    void set_user_state(Optional<SessionHistoryEntryUserState> user_state) { m_user_state = move(user_state); }
-+    [[nodiscard]] Optional<SessionHistoryEntryUserState> take_user_state()
-+    {
-+        auto user_state = move(m_user_state);
-+        m_user_state.clear();
-+        return user_state;
-+    }
-+
-     [[nodiscard]] NonnullRefPtr<DirectiveState> const& directive_state() const { return m_directive_state; }
-     void set_directive_state(NonnullRefPtr<DirectiveState> state) { m_directive_state = move(state); }
+     [[nodiscard]] NonnullRefPtr<DirectiveState> directive_state() const { return *m_entry.directive_state; }
+     void set_directive_state(NonnullRefPtr<DirectiveState> state) { m_entry.directive_state = move(state); }
  
-@@ -117,15 +126,16 @@ private:
-     NonnullRefPtr<DirectiveState> m_directive_state;
- 
-     // https://html.spec.whatwg.org/multipage/browsing-the-web.html#she-other
--    // FIXME: persisted user state, which is implementation-defined, initially null
--    // NOTE: This is where we could remember the state of form controls, for example.
-+    // persisted user state, which is implementation-defined, initially null
-+    // NB: This is only set on the way to the UI process, which keeps it, and on the way back to a new document.
-+    Optional<SessionHistoryEntryUserState> m_user_state;
- };
- 
- WEB_API SessionHistoryEntryDescriptor create_session_history_entry_descriptor(SessionHistoryEntry const&);
+@@ -92,7 +95,7 @@ WEB_API SessionHistoryEntryDescriptor create_session_history_entry_descriptor(Se
  
  WEB_API SessionHistoryDocumentStateDescriptor create_session_history_document_state_descriptor(DocumentState const&);
  WEB_API PendingSessionHistoryEntryDescriptor create_pending_session_history_entry_descriptor(SessionHistoryEntry const&);
@@ -734,99 +714,244 @@ index 5399cfd0..b8115fc6 100644
  WEB_API SessionHistoryEntryIdentity session_history_entry_identity(SessionHistoryEntry const&);
  
  // Document states already reconstructed from the UI process's descriptors, so entries that share a document state
+diff --git a/Libraries/LibWeb/Rust/build.rs b/Libraries/LibWeb/Rust/build.rs
+--- a/Libraries/LibWeb/Rust/build.rs
++++ b/Libraries/LibWeb/Rust/build.rs
+@@ -1096,6 +1096,7 @@ pub fn generate_ffi_headers(manifest_dir: &Path, out_dir: &Path) -> Result<(), B
+             manifest_dir.join("src/html/script.rs"),
+             manifest_dir.join("src/html/option.rs"),
+             manifest_dir.join("src/html/options_collection.rs"),
++            manifest_dir.join("src/html/persisted_user_state.rs"),
+             manifest_dir.join("src/html/popover.rs"),
+             manifest_dir.join("src/html/html_canvas_element.rs"),
+             manifest_dir.join("src/html/html_image_element.rs"),
+diff --git a/Libraries/LibWeb/Rust/src/html/input_attributes.rs b/Libraries/LibWeb/Rust/src/html/input_attributes.rs
+--- a/Libraries/LibWeb/Rust/src/html/input_attributes.rs
++++ b/Libraries/LibWeb/Rust/src/html/input_attributes.rs
+@@ -23,6 +23,7 @@ use crate::css::style::input_types::StateFact;
+ use crate::dom::attributes::set_an_attribute_value;
+ use crate::dom::element::as_element;
+ use crate::dom::element_core::ElementCore;
++use crate::dom::element_core::INPUT_TYPE_STATE_PASSWORD;
+ use crate::dom::element_core::INPUT_TYPE_STATE_BUTTON;
+ use crate::dom::element_core::INPUT_TYPE_STATE_CHECKBOX;
+ use crate::dom::element_core::INPUT_TYPE_STATE_COLOR;
+@@ -72,6 +73,7 @@ use crate::html::presentational_hints::attribute_in_no_namespace;
+ use crate::html::presentational_hints::has_attribute;
+ use crate::html::radio_button_group;
+ use crate::html::text_control::INPUT_DIRTY_CHECKEDNESS;
++use crate::html::text_control::INPUT_HAS_BEEN_PASSWORD;
+ use crate::html::text_control::INPUT_PARSER_IS_APPENDING_ATTRIBUTES;
+ use crate::html::text_control::SELECTION_DIRECTION_NONE;
+ use crate::html::text_control::SelectionSource;
+@@ -457,6 +459,9 @@ fn update_rendering_and_behavior_to_type_state(
+         .element_core()
+         .expect("an input element is an element")
+         .set_class_state(new_state);
++    if old_state == INPUT_TYPE_STATE_PASSWORD {
++        text_control_core(&input).set(INPUT_HAS_BEEN_PASSWORD, true);
++    }
+     // NB: Which box the element gets depends on its state.
+     set_needs_layout_tree_update(main_thread, input, LayoutTreeUpdateReason::StyleChange);
+     // NB: Only the Image Button state maps align, border, width, height, hspace and vspace to hints, so entering or
 diff --git a/Libraries/LibWeb/Rust/src/html/input_state.rs b/Libraries/LibWeb/Rust/src/html/input_state.rs
-index 1dc2b585..e8bfa697 100644
 --- a/Libraries/LibWeb/Rust/src/html/input_state.rs
 +++ b/Libraries/LibWeb/Rust/src/html/input_state.rs
-@@ -869,3 +869,16 @@ pub unsafe extern "C" fn rust_html_input_set_value(input: &NodeCell, value: usiz
-     let value = unsafe { ak::Utf16String::from_raw_owned(value) };
-     set_value(&mut main_thread, input, value).is_ok()
- }
+@@ -56,6 +56,7 @@ use crate::html::presentational_hints::has_attribute;
+ use crate::html::radio_button_group;
+ use crate::html::text_control::INPUT_CHECKED;
+ use crate::html::text_control::INPUT_DIRTY_CHECKEDNESS;
++use crate::html::text_control::INPUT_HAS_BEEN_PASSWORD;
+ use crate::html::text_control::INPUT_INDETERMINATE;
+ use crate::html::text_control::INPUT_PICKER_IS_OPEN;
+ use crate::html::text_control::TEXT_CONTROL_DIRTY_VALUE;
+@@ -724,7 +725,8 @@ pub(crate) fn cloning_steps(
+         | TEXT_CONTROL_VALUE_WAS_LAST_CHANGED_BY_USER_EDIT
+         | INPUT_CHECKED
+         | INPUT_DIRTY_CHECKEDNESS
+-        | INPUT_INDETERMINATE;
++        | INPUT_INDETERMINATE
++        | INPUT_HAS_BEEN_PASSWORD;
+     let node_core = text_control_core(&node);
+     let copy_core = text_control_core(&copy);
+     copy_core.replace_value(node_core.value());
+diff --git a/Libraries/LibWeb/Rust/src/html/mod.rs b/Libraries/LibWeb/Rust/src/html/mod.rs
+--- a/Libraries/LibWeb/Rust/src/html/mod.rs
++++ b/Libraries/LibWeb/Rust/src/html/mod.rs
+@@ -113,6 +113,7 @@ pub(crate) mod option;
+ pub(crate) mod options_collection;
+ pub(crate) mod output;
+ pub(crate) mod parser;
++pub mod persisted_user_state;
+ pub mod pickers;
+ pub mod pointer_input;
+ pub(crate) mod popover;
+diff --git a/Libraries/LibWeb/Rust/src/html/persisted_user_state.rs b/Libraries/LibWeb/Rust/src/html/persisted_user_state.rs
+new file mode 100644
+--- /dev/null
++++ b/Libraries/LibWeb/Rust/src/html/persisted_user_state.rs
+@@ -0,0 +1,82 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
 +
-+/// Sets the checkedness of `input`, an input element, to `checked`, as the setter of the checked IDL attribute does,
-+/// for C++.
++//! How C++ reads and restores what the user entered into form controls, see HTML/PersistedUserState.cpp.
++//!
++//! Restoring fires no input or change events.
++
++use crate::dom::element_core::INPUT_TYPE_STATE_PASSWORD;
++use crate::dom::entry_node::EntryNode;
++use crate::dom::node_class::NodeClassId;
++use crate::html::html_text_area_element;
++use crate::html::input_state;
++use crate::html::option;
++use crate::html::radio_button_group;
++use crate::html::text_control::INPUT_DIRTY_CHECKEDNESS;
++use crate::html::text_control::INPUT_HAS_BEEN_PASSWORD;
++use crate::html::text_control::TEXT_CONTROL_DIRTY_VALUE;
++use crate::html::text_control::text_control_core;
++
++/// Whether `input`, an input element, is or ever was a password input.
++#[unsafe(no_mangle)]
++pub extern "C" fn rust_html_input_has_been_password(input: EntryNode<'_>) -> bool {
++    let (_, input) = input.enter();
++    input_state::type_state(input) == INPUT_TYPE_STATE_PASSWORD || text_control_core(&input).has(INPUT_HAS_BEEN_PASSWORD)
++}
++
++/// The dirty value flag of `text_control`, an input or textarea element.
++/// https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#concept-fe-dirty
++#[unsafe(no_mangle)]
++pub extern "C" fn rust_html_text_control_has_dirty_value(text_control: EntryNode<'_>) -> bool {
++    let (_, text_control) = text_control.enter();
++    text_control_core(&text_control).has(TEXT_CONTROL_DIRTY_VALUE)
++}
++
++/// Sets the value of `text_control`, an input or textarea element, to the string whose raw reference `value` passes in,
++/// as the setter of its value IDL attribute does.
 +///
 +/// # Safety
 +///
-+/// The element must be live, and the call must be made on the main thread.
++/// `value` must be a raw reference to a string, which this takes.
 +#[unsafe(no_mangle)]
-+pub unsafe extern "C" fn rust_html_input_set_checked(input: &NodeCell, checked: bool) {
++pub unsafe extern "C" fn rust_html_text_control_restore_value(text_control: EntryNode<'_>, value: usize) {
++    let (mut main_thread, text_control) = text_control.enter();
 +    // SAFETY: Guaranteed by the caller.
-+    let (mut main_thread, input) = unsafe { main_thread_and_node(input) };
++    let value = unsafe { ak::Utf16String::from_raw_owned(value) };
++    if text_control.class_id() == NodeClassId::HTMLTextAreaElement {
++        html_text_area_element::set_value(&mut main_thread, text_control, value);
++    } else {
++        // NB: This only fails for file inputs, whose value is not kept.
++        let _ = input_state::set_value(&mut main_thread, text_control, value);
++    }
++}
++
++/// https://html.spec.whatwg.org/multipage/input.html#concept-input-checked
++#[unsafe(no_mangle)]
++pub extern "C" fn rust_html_input_is_checked(input: EntryNode<'_>) -> bool {
++    let (_, input) = input.enter();
++    radio_button_group::is_checked(input)
++}
++
++/// https://html.spec.whatwg.org/multipage/input.html#concept-input-checked-dirty-flag
++#[unsafe(no_mangle)]
++pub extern "C" fn rust_html_input_has_dirty_checkedness(input: EntryNode<'_>) -> bool {
++    let (_, input) = input.enter();
++    text_control_core(&input).has(INPUT_DIRTY_CHECKEDNESS)
++}
++
++#[unsafe(no_mangle)]
++pub extern "C" fn rust_html_input_restore_checkedness(input: EntryNode<'_>, checked: bool) {
++    let (mut main_thread, input) = input.enter();
 +    radio_button_group::set_checkedness(&mut main_thread, input, checked);
 +}
-diff --git a/Libraries/LibWeb/Rust/src/html/text_area.rs b/Libraries/LibWeb/Rust/src/html/text_area.rs
-index 0386ff32..549b6ce0 100644
---- a/Libraries/LibWeb/Rust/src/html/text_area.rs
-+++ b/Libraries/LibWeb/Rust/src/html/text_area.rs
-@@ -815,3 +815,18 @@ pub unsafe extern "C" fn rust_html_text_area_commit_user_edit(text_area: &NodeCe
-     let (mut main_thread, text_area) = unsafe { main_thread_and_node(text_area) };
-     commit_user_edit(&mut main_thread, text_area);
- }
 +
-+/// Sets the value of `text_area`, a textarea element, to the string whose raw reference `value` passes in, as the
-+/// setter of the value IDL attribute does, for C++.
-+///
-+/// # Safety
-+///
-+/// The element must be live, `value` must be a raw reference to a string, and the call must be made on the main thread.
++/// Sets the selectedness of `option`, an option element, as the setter of its selected IDL attribute does.
 +#[unsafe(no_mangle)]
-+pub unsafe extern "C" fn rust_html_text_area_set_value(text_area: &NodeCell, value: usize) {
-+    // SAFETY: Guaranteed by the caller.
-+    let (mut main_thread, text_area) = unsafe { main_thread_and_node(text_area) };
-+    // SAFETY: The caller passes one reference to the string.
-+    let value = unsafe { ak::Utf16String::from_raw_owned(value) };
-+    set_value(&mut main_thread, text_area, value);
++pub extern "C" fn rust_html_option_restore_selectedness(option: EntryNode<'_>, selected: bool) {
++    let (mut main_thread, option) = option.enter();
++    option::set_selected(&mut main_thread, option, selected);
 +}
+diff --git a/Libraries/LibWeb/Rust/src/html/session_history_entry.rs b/Libraries/LibWeb/Rust/src/html/session_history_entry.rs
+--- a/Libraries/LibWeb/Rust/src/html/session_history_entry.rs
++++ b/Libraries/LibWeb/Rust/src/html/session_history_entry.rs
+@@ -6,6 +6,7 @@
+  */
+ 
+ use core::cell::Cell;
++use core::ffi::c_void;
+ use std::rc::Rc;
+ 
+ use ak::Utf16String;
+@@ -75,12 +76,19 @@ pub struct SessionHistoryEntry {
+ 
+     /// https://wicg.github.io/scroll-to-text-fragment/#she-directive-state
+     directive_state: DirectiveStateField,
+-    // https://html.spec.whatwg.org/multipage/browsing-the-web.html#she-other
+-    // FIXME: persisted user state, which is implementation-defined, initially null
+-    // NOTE: This is where we could remember the state of form controls, for example.
++
++    /// https://html.spec.whatwg.org/multipage/browsing-the-web.html#she-other
++    // persisted user state, which is implementation-defined, initially null
++    // NB: A SessionHistoryEntryUserState that C++ allocates and the entry owns, see HTML/SessionHistoryEntry.cpp.
++    user_state: Cell<*mut c_void>,
+ }
+ 
+-const _: () = assert!(size_of::<SessionHistoryEntry>() == 80);
++const _: () = assert!(size_of::<SessionHistoryEntry>() == 88);
++
++unsafe extern "C" {
++    /// Called in HTML/SessionHistoryEntry.cpp.
++    fn web_html_session_history_entry_delete_user_state(user_state: *mut c_void);
++}
+ 
+ impl Drop for SessionHistoryEntry {
+     fn drop(&mut self) {
+@@ -89,6 +97,11 @@ impl Drop for SessionHistoryEntry {
+             drop(self.navigation_api_key.take());
+             drop(self.navigation_api_id.take());
+         }
++        let user_state = self.user_state.replace(core::ptr::null_mut());
++        if !user_state.is_null() {
++            // SAFETY: The entry owns the state, and nothing uses it any more.
++            unsafe { web_html_session_history_entry_delete_user_state(user_state) };
++        }
+     }
+ }
+ 
+@@ -105,6 +118,7 @@ impl SessionHistoryEntry {
+             scroll_restoration_mode: Cell::new(ScrollRestorationMode::Auto),
+             viewport_scroll_position: OptionalCssPixelPointField::none(),
+             directive_state: DirectiveStateField::new(directive_state),
++            user_state: Cell::new(core::ptr::null_mut()),
+         })
+     }
+ 
+diff --git a/Libraries/LibWeb/Rust/src/html/text_control.rs b/Libraries/LibWeb/Rust/src/html/text_control.rs
+--- a/Libraries/LibWeb/Rust/src/html/text_control.rs
++++ b/Libraries/LibWeb/Rust/src/html/text_control.rs
+@@ -127,6 +127,8 @@ pub const INPUT_HAS_UNCOMMITTED_CHANGES: u16 = 1 << 13;
+ pub const TEXT_AREA_HAS_UNCOMMITTED_USER_EDIT: u16 = 1 << 13;
+ /// Whether the fragment parser is appending the attributes of an input element that it made.
+ pub const INPUT_PARSER_IS_APPENDING_ATTRIBUTES: u16 = 1 << 14;
++/// Whether an input element was a password input before its type changed, as a page does to show the password.
++pub const INPUT_HAS_BEEN_PASSWORD: u16 = 1 << 15;
+ 
+ // The directions of a selection.
+ // https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#selection-direction
 diff --git a/Libraries/LibWebCommon/CMakeLists.txt b/Libraries/LibWebCommon/CMakeLists.txt
-index 1c72dfea..83f693d4 100644
 --- a/Libraries/LibWebCommon/CMakeLists.txt
 +++ b/Libraries/LibWebCommon/CMakeLists.txt
-@@ -56,6 +56,7 @@ set(SOURCES
-     HTML/SerializedPolicyContainer.cpp
+@@ -45,6 +45,7 @@ set(SOURCES
+     HTML/SelectItem.cpp
+     HTML/SerializationRecords.cpp
      HTML/SessionHistoryEntryDescriptor.cpp
-     HTML/SessionHistoryEntryIdentity.cpp
 +    HTML/SessionHistoryEntryUserState.cpp
+     HTML/URLLength.cpp
      HTML/URLRewriting.cpp
-     HTML/WebViewHints.cpp
-     HTML/WorkerAgentTypes.cpp
-diff --git a/Libraries/LibWebCommon/HTML/SessionHistoryEntryDescriptor.cpp b/Libraries/LibWebCommon/HTML/SessionHistoryEntryDescriptor.cpp
-index e88bb545..17416658 100644
---- a/Libraries/LibWebCommon/HTML/SessionHistoryEntryDescriptor.cpp
-+++ b/Libraries/LibWebCommon/HTML/SessionHistoryEntryDescriptor.cpp
-@@ -194,6 +194,7 @@ ErrorOr<void> IPC::encode(Encoder& encoder, Web::HTML::SessionHistoryEntryPersis
- {
-     TRY(encoder.encode(persisted_state.entry_identity));
-     TRY(encoder.encode(persisted_state.scroll_position_data));
-+    TRY(encoder.encode(persisted_state.user_state));
-     return {};
- }
- 
-@@ -203,6 +204,7 @@ ErrorOr<Web::HTML::SessionHistoryEntryPersistedState> IPC::decode(Decoder& decod
-     return Web::HTML::SessionHistoryEntryPersistedState {
-         .entry_identity = TRY(decoder.decode<Web::HTML::SessionHistoryEntryIdentity>()),
-         .scroll_position_data = TRY(decoder.decode<Web::HTML::SessionHistoryEntryScrollPositionData>()),
-+        .user_state = TRY(decoder.decode<Optional<Web::HTML::SessionHistoryEntryUserState>>()),
-     };
- }
- 
-@@ -278,6 +280,7 @@ ErrorOr<void> IPC::encode(Encoder& encoder, Web::HTML::HistoryEntryUpdates const
-     TRY(encoder.encode(updates.history_policy_container));
-     TRY(encoder.encode(updates.request_referrer));
-     TRY(encoder.encode(updates.clear_navigable_target_name));
-+    TRY(encoder.encode(updates.user_state));
-     return {};
- }
- 
-@@ -297,5 +300,6 @@ ErrorOr<Web::HTML::HistoryEntryUpdates> IPC::decode(Decoder& decoder)
-         .history_policy_container = TRY(decoder.decode<Optional<Web::HTML::SerializedPolicyContainer>>()),
-         .request_referrer = TRY(decoder.decode<Optional<Web::Fetch::Infrastructure::RequestReferrerType>>()),
-         .clear_navigable_target_name = TRY(decoder.decode<bool>()),
-+        .user_state = TRY(decoder.decode<Optional<Web::HTML::SessionHistoryEntryUserState>>()),
-     };
- }
+     HTML/XFrameOptions.cpp
 diff --git a/Libraries/LibWebCommon/HTML/SessionHistoryEntryDescriptor.h b/Libraries/LibWebCommon/HTML/SessionHistoryEntryDescriptor.h
-index de533b54..69c7bf30 100644
 --- a/Libraries/LibWebCommon/HTML/SessionHistoryEntryDescriptor.h
 +++ b/Libraries/LibWebCommon/HTML/SessionHistoryEntryDescriptor.h
 @@ -21,6 +21,7 @@
@@ -837,7 +962,7 @@ index de533b54..69c7bf30 100644
  #include <LibWebCommon/HTML/UserAgentInitiated.h>
  #include <LibWebCommon/PixelUnits.h>
  #include <LibWebCommon/ReferrerPolicy/ReferrerPolicy.h>
-@@ -78,6 +79,8 @@ struct SessionHistoryEntryPersistedState {
+@@ -79,6 +80,8 @@ struct SessionHistoryEntryPersistedState {
      // identity instead of relying on its Navigation API key, which replaceState() can share with another entry.
      SessionHistoryEntryIdentity entry_identity;
      SessionHistoryEntryScrollPositionData scroll_position_data;
@@ -846,7 +971,7 @@ index de533b54..69c7bf30 100644
  };
  
  // https://html.spec.whatwg.org/multipage/browsing-the-web.html#session-history-entry
-@@ -93,6 +96,10 @@ struct SessionHistoryEntryDescriptor {
+@@ -94,6 +97,10 @@ struct SessionHistoryEntryDescriptor {
      SessionHistoryEntryScrollPositionData scroll_position_data;
      CrossProcessId directive_state_id;
      Optional<String> directive_state_value;
@@ -857,7 +982,7 @@ index de533b54..69c7bf30 100644
  };
  
  struct PendingSessionHistoryEntryDescriptor {
-@@ -122,6 +129,8 @@ struct HistoryEntryUpdates {
+@@ -123,6 +130,8 @@ struct HistoryEntryUpdates {
      Optional<SerializedPolicyContainer> history_policy_container;
      Optional<Fetch::Infrastructure::RequestReferrerType> request_referrer;
      bool clear_navigable_target_name { false };
@@ -866,9 +991,25 @@ index de533b54..69c7bf30 100644
  };
  
  // https://html.spec.whatwg.org/multipage/browsing-the-web.html#nested-history
+diff --git a/Libraries/LibWebCommon/HTML/SessionHistoryEntryDescriptor.ipc b/Libraries/LibWebCommon/HTML/SessionHistoryEntryDescriptor.ipc
+--- a/Libraries/LibWebCommon/HTML/SessionHistoryEntryDescriptor.ipc
++++ b/Libraries/LibWebCommon/HTML/SessionHistoryEntryDescriptor.ipc
+@@ -40,6 +40,7 @@ struct Web::HTML::SessionHistoryEntryScrollPositionData {
+ struct Web::HTML::SessionHistoryEntryPersistedState {
+     Web::HTML::SessionHistoryEntryIdentity entry_identity;
+     Web::HTML::SessionHistoryEntryScrollPositionData scroll_position_data;
++    Optional<Web::HTML::SessionHistoryEntryUserState> user_state;
+ }
+ 
+ [ExistingCpp]
+@@ -56,4 +57,5 @@ struct Web::HTML::HistoryEntryUpdates {
+     Optional<Web::HTML::SerializedPolicyContainer> history_policy_container;
+     Optional<Web::Fetch::Infrastructure::RequestReferrerType> request_referrer;
+     bool clear_navigable_target_name;
++    Optional<Web::HTML::SessionHistoryEntryUserState> user_state;
+ }
 diff --git a/Libraries/LibWebCommon/HTML/SessionHistoryEntryUserState.cpp b/Libraries/LibWebCommon/HTML/SessionHistoryEntryUserState.cpp
 new file mode 100644
-index 00000000..2fe2ba00
 --- /dev/null
 +++ b/Libraries/LibWebCommon/HTML/SessionHistoryEntryUserState.cpp
 @@ -0,0 +1,96 @@
@@ -970,7 +1111,6 @@ index 00000000..2fe2ba00
 +}
 diff --git a/Libraries/LibWebCommon/HTML/SessionHistoryEntryUserState.h b/Libraries/LibWebCommon/HTML/SessionHistoryEntryUserState.h
 new file mode 100644
-index 00000000..78e47436
 --- /dev/null
 +++ b/Libraries/LibWebCommon/HTML/SessionHistoryEntryUserState.h
 @@ -0,0 +1,92 @@
@@ -1067,10 +1207,9 @@ index 00000000..78e47436
 +
 +}
 diff --git a/Libraries/LibWebView/ApplyHistoryStep.cpp b/Libraries/LibWebView/ApplyHistoryStep.cpp
-index 874ded12..e6f90121 100644
 --- a/Libraries/LibWebView/ApplyHistoryStep.cpp
 +++ b/Libraries/LibWebView/ApplyHistoryStep.cpp
-@@ -210,6 +210,13 @@ void ApplyHistoryStep::after_document_populated(ChangingNavigable& changing_navi
+@@ -212,6 +212,13 @@ void ApplyHistoryStep::after_document_populated(ChangingNavigable& changing_navi
              && target_document.origin() != old_origin) {
              changing_navigable_continuation.history_entry_updates.clear_navigable_target_name = true;
          }
@@ -1085,22 +1224,20 @@ index 874ded12..e6f90121 100644
  
      // 4. Enqueue changingNavigableContinuation on changingNavigableContinuations.
 diff --git a/Libraries/LibWebView/CMakeLists.txt b/Libraries/LibWebView/CMakeLists.txt
-index 05a21790..cb744ff3 100644
 --- a/Libraries/LibWebView/CMakeLists.txt
 +++ b/Libraries/LibWebView/CMakeLists.txt
-@@ -118,6 +118,7 @@ set(SOURCES
+@@ -114,6 +114,7 @@ set(SOURCES
      ServiceWorkerStoredFiles.cpp
      ServiceWorkerStoredValues.cpp
      SessionHistory.cpp
 +    SessionHistorySerialization.cpp
      SessionHistoryTraversalQueue.cpp
      Settings.cpp
-     SiteCompatibility.cpp
+     SharedWorkerScriptFetch.cpp
 diff --git a/Libraries/LibWebView/CanonicalSessionHistoryEntry.cpp b/Libraries/LibWebView/CanonicalSessionHistoryEntry.cpp
-index a7fda632..64ac05dd 100644
 --- a/Libraries/LibWebView/CanonicalSessionHistoryEntry.cpp
 +++ b/Libraries/LibWebView/CanonicalSessionHistoryEntry.cpp
-@@ -112,6 +112,8 @@ static void set_entry_fields_from_descriptor(CanonicalSessionHistoryEntry& entry
+@@ -124,6 +124,8 @@ static void set_entry_fields_from_descriptor(CanonicalSessionHistoryEntry& entry
      entry.scroll_position_data = descriptor.scroll_position_data;
      entry.directive_state_id = descriptor.directive_state_id;
      entry.directive_state_value = descriptor.directive_state_value;
@@ -1109,7 +1246,7 @@ index a7fda632..64ac05dd 100644
  }
  
  static NonnullRefPtr<CanonicalSessionHistoryEntry> create_entry_from_descriptor(Web::HTML::SessionHistoryEntryDescriptor const& descriptor, CanonicalSessionHistoryEntry::DocumentStates& document_states, CanonicalSessionHistoryEntry::UpdateDocumentState update_document_state)
-@@ -188,6 +190,8 @@ Web::HTML::SessionHistoryEntryDescriptor CanonicalSessionHistoryEntry::descripto
+@@ -200,6 +202,8 @@ Web::HTML::SessionHistoryEntryDescriptor CanonicalSessionHistoryEntry::descripto
          .scroll_position_data = scroll_position_data,
          .directive_state_id = directive_state_id,
          .directive_state_value = directive_state_value,
@@ -1119,10 +1256,9 @@ index a7fda632..64ac05dd 100644
  }
  
 diff --git a/Libraries/LibWebView/CanonicalSessionHistoryEntry.h b/Libraries/LibWebView/CanonicalSessionHistoryEntry.h
-index 0902c96a..499f3f40 100644
 --- a/Libraries/LibWebView/CanonicalSessionHistoryEntry.h
 +++ b/Libraries/LibWebView/CanonicalSessionHistoryEntry.h
-@@ -118,6 +118,9 @@ public:
+@@ -123,6 +123,9 @@ public:
      Web::HTML::SessionHistoryEntryScrollPositionData scroll_position_data;
      Web::HTML::CrossProcessId directive_state_id;
      Optional<String> directive_state_value;
@@ -1133,10 +1269,9 @@ index 0902c96a..499f3f40 100644
  private:
      explicit CanonicalSessionHistoryEntry(NonnullRefPtr<CanonicalDocumentState>);
 diff --git a/Libraries/LibWebView/CanonicalTraversable.cpp b/Libraries/LibWebView/CanonicalTraversable.cpp
-index f4dbf702..8801031e 100644
 --- a/Libraries/LibWebView/CanonicalTraversable.cpp
 +++ b/Libraries/LibWebView/CanonicalTraversable.cpp
-@@ -1034,6 +1034,15 @@ bool CanonicalTraversable::update_session_history_entry_persisted_state(Canonica
+@@ -1018,6 +1018,15 @@ bool CanonicalTraversable::update_session_history_entry_persisted_state(Canonica
      if (!entry)
          return false;
      entry->scroll_position_data = persisted_state.scroll_position_data;
@@ -1152,7 +1287,7 @@ index f4dbf702..8801031e 100644
      session_history_changed();
      return true;
  }
-@@ -2108,6 +2117,7 @@ NonnullRefPtr<CanonicalSessionHistoryEntry> CanonicalTraversable::session_histor
+@@ -2104,6 +2113,7 @@ NonnullRefPtr<CanonicalSessionHistoryEntry> CanonicalTraversable::session_histor
      entry->navigation_api_id = same_document_entry.navigation_api_id;
      entry->scroll_restoration_mode = same_document_entry.scroll_restoration_mode;
      entry->scroll_position_data = same_document_entry.scroll_position_data;
@@ -1161,7 +1296,6 @@ index f4dbf702..8801031e 100644
  }
  
 diff --git a/Libraries/LibWebView/SessionHistory.h b/Libraries/LibWebView/SessionHistory.h
-index 1365c9ff..b8150e6e 100644
 --- a/Libraries/LibWebView/SessionHistory.h
 +++ b/Libraries/LibWebView/SessionHistory.h
 @@ -21,6 +21,7 @@
@@ -1174,7 +1308,6 @@ index 1365c9ff..b8150e6e 100644
  //     recovery. Entries cross to WebContent and to session storage as descriptors.
 diff --git a/Libraries/LibWebView/SessionHistorySerialization.cpp b/Libraries/LibWebView/SessionHistorySerialization.cpp
 new file mode 100644
-index 00000000..3b5ac701
 --- /dev/null
 +++ b/Libraries/LibWebView/SessionHistorySerialization.cpp
 @@ -0,0 +1,743 @@
@@ -1923,7 +2056,6 @@ index 00000000..3b5ac701
 +}
 diff --git a/Libraries/LibWebView/SessionHistorySerialization.h b/Libraries/LibWebView/SessionHistorySerialization.h
 new file mode 100644
-index 00000000..64f9940f
 --- /dev/null
 +++ b/Libraries/LibWebView/SessionHistorySerialization.h
 @@ -0,0 +1,25 @@
@@ -1953,95 +2085,63 @@ index 00000000..64f9940f
 +
 +}
 diff --git a/Libraries/LibWebView/ViewImplementation.cpp b/Libraries/LibWebView/ViewImplementation.cpp
-index f5575879..233ff4bf 100644
 --- a/Libraries/LibWebView/ViewImplementation.cpp
 +++ b/Libraries/LibWebView/ViewImplementation.cpp
-@@ -938,7 +938,31 @@ void ViewImplementation::request_discard(DiscardReason reason)
-     m_discard_requested = true;
-     m_discard_reason = reason;
+@@ -1171,6 +1171,53 @@ void ViewImplementation::request_discard(DiscardReason reason)
+     save_history_for_discard();
+ }
  
--    m_pages_saving_session_history_entry_states.clear();
-+    if (exchange(m_discard_waits_for_saving, true))
-+        return;
-+    save_session_history_entry_states([this] {
-+        m_discard_waits_for_saving = false;
-+        finish_discard_request();
-+    });
-+}
-+
 +void ViewImplementation::capture_session_history_snapshot(Function<void(SessionHistorySnapshot)> on_complete)
 +{
 +    if (!m_top_level_traversable) {
 +        on_complete({});
 +        return;
 +    }
-+    save_session_history_entry_states([this, on_complete = move(on_complete)] {
-+        on_complete(session_history_snapshot());
-+    });
-+}
-+
-+void ViewImplementation::save_session_history_entry_states(Function<void()> on_saved)
-+{
-+    m_on_session_history_entry_states_saved.append(move(on_saved));
-+    if (!m_pages_saving_session_history_entry_states.is_empty())
++    m_on_session_history_captured.append(move(on_complete));
++    if (m_on_session_history_captured.size() > 1)
 +        return;
 +
-     traversable().for_each_hosting_page([&](WebContentPage& page) {
-         auto is_saving = any_of(m_pages_saving_session_history_entry_states, [&](auto const& saving_page) { return saving_page.ptr() == &page; });
-         if (!page.is_open() || is_saving)
-@@ -947,13 +971,13 @@ void ViewImplementation::request_discard(DiscardReason reason)
-         page.async_save_session_history_entry_states();
-     });
-     if (m_pages_saving_session_history_entry_states.is_empty()) {
--        finish_discard_request();
-+        finish_saving_session_history_entry_states();
-         return;
-     }
- 
-     if (!m_save_session_history_entry_states_timer) {
-         m_save_session_history_entry_states_timer = Core::Timer::create_single_shot(time_to_save_session_history_entry_states, [this] {
--            finish_discard_request();
-+            finish_saving_session_history_entry_states();
-         });
-     }
-     m_save_session_history_entry_states_timer->restart();
-@@ -964,7 +988,23 @@ void ViewImplementation::did_save_session_history_entry_states(Badge<WebContentP
-     if (!m_pages_saving_session_history_entry_states.remove_first_matching([&](auto const& saving_page) { return saving_page.ptr() == &page; }))
-         return;
-     if (m_pages_saving_session_history_entry_states.is_empty())
--        finish_discard_request();
-+        finish_saving_session_history_entry_states();
++    // Keep one outstanding until all the saves have been started, even if a page answers synchronously.
++    m_pending_history_captures = 1;
++    auto saved = [weak_this = make_weak_ptr(), generation = ++m_history_capture_generation] {
++        if (!weak_this || generation != weak_this->m_history_capture_generation)
++            return;
++        if (!--weak_this->m_pending_history_captures)
++            weak_this->finish_capturing_session_history();
++    };
++    if (!m_history_capture_timer) {
++        m_history_capture_timer = Core::Timer::create_single_shot(time_to_save_session_history_entry_states, [this] {
++            finish_capturing_session_history();
++        });
++    }
++    m_history_capture_timer->restart();
++    traversable().for_each_hosting_page([&](WebContentPage& page) {
++        ++m_pending_history_captures;
++        page.async_save_session_history_entry_states([saved](IPC::ReplyOr<void>) { saved(); });
++    });
++    saved();
 +}
 +
-+void ViewImplementation::finish_saving_session_history_entry_states()
++void ViewImplementation::finish_capturing_session_history()
 +{
-+    if (m_save_session_history_entry_states_timer)
-+        m_save_session_history_entry_states_timer->stop();
-+    m_pages_saving_session_history_entry_states.clear();
++    // Invalidate the outstanding replies.
++    ++m_history_capture_generation;
++    m_history_capture_timer->stop();
 +
 +    // NB: What waits for this may close the view.
 +    auto weak_this = make_weak_ptr();
-+    auto callbacks = move(m_on_session_history_entry_states_saved);
++    auto callbacks = move(m_on_session_history_captured);
 +    for (auto& callback : callbacks) {
 +        if (!weak_this)
 +            return;
-+        callback();
++        callback(m_top_level_traversable ? session_history_snapshot() : SessionHistorySnapshot {});
 +    }
- }
- 
- // NB: The UI keeps the tab for something that only it knows of, which may take a while to end. The tab is asked about
-@@ -983,10 +1023,6 @@ void ViewImplementation::did_decline_discard()
- 
- void ViewImplementation::finish_discard_request()
++}
++
+ void ViewImplementation::save_history_for_discard()
  {
--    if (m_save_session_history_entry_states_timer)
--        m_save_session_history_entry_states_timer->stop();
--    m_pages_saving_session_history_entry_states.clear();
--
-     // NB: The user may have come back to the tab in the meantime.
-     if (m_discard_requested && traversable().system_visibility_state() == Web::HTML::VisibilityState::Hidden)
-         did_request_discard();
-@@ -1413,7 +1449,8 @@ Vector<ViewImplementation::SessionHistoryTraversalItem> ViewImplementation::sess
+     m_history_save_deadline = MonotonicTime::now() + time_to_save_session_history_entry_states;
+@@ -1816,7 +1863,8 @@ Vector<ViewImplementation::SessionHistoryTraversalItem> ViewImplementation::sess
      Vector<SessionHistoryTraversalItem> items;
      auto append_item = [&](size_t target_step_index) {
          auto target_step = used_steps[target_step_index];
@@ -2052,10 +2152,9 @@ index f5575879..233ff4bf 100644
  
      if (direction < 0) {
 diff --git a/Libraries/LibWebView/ViewImplementation.h b/Libraries/LibWebView/ViewImplementation.h
-index 4c601d23..1f1d6a22 100644
 --- a/Libraries/LibWebView/ViewImplementation.h
 +++ b/Libraries/LibWebView/ViewImplementation.h
-@@ -370,6 +370,8 @@ public:
+@@ -395,6 +395,8 @@ public:
      struct SessionHistoryTraversalItem {
          i32 step { 0 };
          URL::URL url;
@@ -2064,10 +2163,10 @@ index 4c601d23..1f1d6a22 100644
      };
      static Web::UIEvents::KeyModifier history_traversal_key_modifier();
      void traverse_the_history_by_delta(int delta, Function<void()> on_ready = nullptr);
-@@ -378,6 +380,10 @@ public:
- 
-     [[nodiscard]] SessionHistorySnapshot session_history_snapshot() const;
-     [[nodiscard]] ErrorOr<void> restore_session_history_from_snapshot(SessionHistorySnapshot);
+@@ -406,6 +408,10 @@ public:
+     // Gives the view a copy of another view's session history, and loads its current entry. Returns false, and changes
+     // nothing, if no document was ever loaded for that entry.
+     [[nodiscard]] bool copy_session_history_from(ViewImplementation const&);
 +    // The session history as session_history_snapshot() returns it, once the pages of the tab have told where the user is
 +    // in their documents and what they entered there. This waits a second at most, and never calls back if the view is
 +    // destroyed first.
@@ -2075,33 +2174,29 @@ index 4c601d23..1f1d6a22 100644
  
      // The UI keeps the session history of a discarded tab. The Hub keeps what else the tab should have once it is
      // loaded again, until the UI restores or forgets it. The UI asks the Hub to keep it as it discards the tab.
-@@ -1011,6 +1017,8 @@ protected:
-     void set_favicon(Optional<Gfx::Bitmap const&>, Optional<URL::URL const&> icon_url = {}, Web::HTML::FaviconChangeCause = Web::HTML::FaviconChangeCause::Page);
-     bool shows_background_activity() const;
+@@ -1065,6 +1071,7 @@ protected:
+     void run_after_queued_history_steps_of_discard(Function<void()>);
      void finish_discard_request();
-+    void save_session_history_entry_states(Function<void()> on_saved);
-+    void finish_saving_session_history_entry_states();
+     void end_discard_request();
++    void finish_capturing_session_history();
+     Optional<u64> commit_discard();
+     void discard_document();
      void stop_counting_as_owned_view();
-     void start_being_hidden();
-     void for_each_process_that_discarding_ends(Function<void(WebContentClient&)> const&) const;
-@@ -1628,10 +1636,12 @@ protected:
-     // The UI was asked to discard the view, so it isn't asked again until the user has seen it.
-     bool m_discard_requested { false };
-     DiscardReason m_discard_reason { DiscardReason::Inactivity };
-+    bool m_discard_waits_for_saving { false };
-     Optional<u64> m_discarded_tab_state_id;
-     // NB: These are kept alive, so that no other page can take the place of one that closes before it answers.
-     Vector<NonnullRefPtr<WebContentPage>> m_pages_saving_session_history_entry_states;
+@@ -1731,6 +1738,10 @@ protected:
+     size_t m_pending_history_saves { 0 };
+     bool m_history_save_failed { false };
      RefPtr<Core::Timer> m_save_session_history_entry_states_timer;
-+    Vector<Function<void()>> m_on_session_history_entry_states_saved;
++    u64 m_history_capture_generation { 0 };
++    size_t m_pending_history_captures { 0 };
++    RefPtr<Core::Timer> m_history_capture_timer;
++    Vector<Function<void(SessionHistorySnapshot)>> m_on_session_history_captured;
  };
  
  }
 diff --git a/Libraries/LibWebView/WebContentPage.cpp b/Libraries/LibWebView/WebContentPage.cpp
-index 538898de..a84ba218 100644
 --- a/Libraries/LibWebView/WebContentPage.cpp
 +++ b/Libraries/LibWebView/WebContentPage.cpp
-@@ -5069,6 +5069,9 @@ void WebContentPage::did_change_title(Utf16String title)
+@@ -4636,6 +4636,9 @@ void WebContentPage::did_change_title(Utf16String title)
                  title_utf8);
  
              view().did_change_visited_page_title(view().url(), title_utf8);
@@ -2110,12 +2205,11 @@ index 538898de..a84ba218 100644
 +                entry->title = Utf16String::from_utf16(title.substring_view(0, min(title.length_in_code_units(), MAX_SESSION_HISTORY_ENTRY_TITLE_LENGTH)));
          }
  
-         if (title.is_empty())
+         view().set_document_title({}, move(title));
 diff --git a/Services/Hub/HubServer.ipc b/Services/Hub/HubServer.ipc
-index c36dc425..2e59a8d2 100644
 --- a/Services/Hub/HubServer.ipc
 +++ b/Services/Hub/HubServer.ipc
-@@ -96,6 +96,7 @@ struct WebView::ViewImplementation::ScreenRects {
+@@ -62,6 +62,7 @@ struct WebView::ViewImplementation::ScreenRects {
  struct WebView::ViewImplementation::SessionHistoryTraversalItem {
      i32 step;
      URL::URL url;
@@ -2124,10 +2218,9 @@ index c36dc425..2e59a8d2 100644
  
  [ExistingCpp]
 diff --git a/Services/WebContent/ConnectionFromClient.cpp b/Services/WebContent/ConnectionFromClient.cpp
-index f305a953..782de71f 100644
 --- a/Services/WebContent/ConnectionFromClient.cpp
 +++ b/Services/WebContent/ConnectionFromClient.cpp
-@@ -927,6 +927,11 @@ void ConnectionFromClient::run_descendant_unload_task(Web::PageId page_id, Web::
+@@ -901,6 +901,11 @@ void ConnectionFromClient::run_descendant_unload_task(Web::PageId page_id, Web::
      }
      VERIFY(&navigable->page() == &page->page());
  
@@ -2136,10 +2229,10 @@ index f305a953..782de71f 100644
 +    if (child_navigable_destruction == Web::HTML::ChildNavigableDestruction::No)
 +        save_session_history_entry_state(page_id, *navigable);
 +
-     navigable->run_ui_descendant_unload_task(child_navigable_destruction, stop_hosting_after_unload, GC::create_function(navigable->heap(), GC::captures(make_weak_ptr<ConnectionFromClient>(), page_id, unload_id, navigable_id), [](auto& connection, auto& page_id, auto& unload_id, auto& navigable_id) {
-         if (!connection)
-             return;
-@@ -2735,6 +2740,17 @@ void ConnectionFromClient::set_has_devtools_client(Web::PageId page_id, bool has
+     navigable->run_ui_descendant_unload_task(child_navigable_destruction, stop_hosting_after_unload, GC::create_function(navigable->heap(), GC::captures(move(reply)), [](auto& reply) {
+         reply();
+     }));
+@@ -2703,6 +2708,17 @@ void ConnectionFromClient::set_has_devtools_client(Web::PageId page_id, bool has
          page->set_has_devtools_client(has_devtools_client);
  }
  
@@ -2156,8 +2249,8 @@ index f305a953..782de71f 100644
 +
  // The Hub holds the session history, but only learns where the user is in a document once they leave it. Each navigable
  // of the page saves what it would save then, and the Hub hears when all of them have.
- void ConnectionFromClient::save_session_history_entry_states(Web::PageId page_id)
-@@ -2742,14 +2758,8 @@ void ConnectionFromClient::save_session_history_entry_states(Web::PageId page_id
+ void ConnectionFromClient::save_session_history_entry_states(Web::PageId page_id, IPC::Reply<> reply)
+@@ -2710,14 +2726,8 @@ void ConnectionFromClient::save_session_history_entry_states(Web::PageId page_id
      auto page = this->page(page_id);
      if (!page.has_value())
          return;
@@ -2171,24 +2264,22 @@ index f305a953..782de71f 100644
 -    }
 +    for (auto const& navigable : page->page().hosted_navigables())
 +        save_session_history_entry_state(page_id, *navigable);
-     async_did_save_session_history_entry_states(page_id);
+     reply();
  }
  
 diff --git a/Services/WebContent/ConnectionFromClient.h b/Services/WebContent/ConnectionFromClient.h
-index e6f5d7f6..e69fc2af 100644
 --- a/Services/WebContent/ConnectionFromClient.h
 +++ b/Services/WebContent/ConnectionFromClient.h
-@@ -100,6 +100,7 @@ private:
+@@ -99,6 +99,7 @@ private:
  
      Optional<PageClient&> page(Web::PageId index, SourceLocation = SourceLocation::current());
      Optional<PageClient const&> page(Web::PageId index, SourceLocation = SourceLocation::current()) const;
 +    void save_session_history_entry_state(Web::PageId, Web::HTML::LocalNavigable&);
  
-     virtual void set_font_service(IPC::TransportHandle, IPC::File catalog, u64 catalog_size, u64 generation) override;
+     virtual void set_font_service(IPC::ChannelEnd<FontClientEndpoint>, IPC::File catalog, u64 catalog_size, u64 generation) override;
      virtual void release_memory() override;
 diff --git a/Tests/LibWeb/Text/expected/navigation/form-state-restored-on-back.txt b/Tests/LibWeb/Text/expected/navigation/form-state-restored-on-back.txt
 new file mode 100644
-index 00000000..f4341520
 --- /dev/null
 +++ b/Tests/LibWeb/Text/expected/navigation/form-state-restored-on-back.txt
 @@ -0,0 +1,12 @@
@@ -2206,7 +2297,6 @@ index 00000000..f4341520
 +events: 0
 diff --git a/Tests/LibWeb/Text/input/navigation/form-state-restored-on-back.html b/Tests/LibWeb/Text/input/navigation/form-state-restored-on-back.html
 new file mode 100644
-index 00000000..620b413c
 --- /dev/null
 +++ b/Tests/LibWeb/Text/input/navigation/form-state-restored-on-back.html
 @@ -0,0 +1,87 @@
@@ -2298,7 +2388,6 @@ index 00000000..620b413c
 +    });
 +</script>
 diff --git a/Tests/LibWebView/TestSessionHistory.cpp b/Tests/LibWebView/TestSessionHistory.cpp
-index da9a363b..50b717c3 100644
 --- a/Tests/LibWebView/TestSessionHistory.cpp
 +++ b/Tests/LibWebView/TestSessionHistory.cpp
 @@ -14,6 +14,7 @@
@@ -2309,7 +2398,7 @@ index da9a363b..50b717c3 100644
  #include <LibWebView/WebContentClient.h>
  
  static NonnullRefPtr<WebView::CanonicalSessionHistoryEntry> initial_history_entry()
-@@ -1251,3 +1252,123 @@ TEST_CASE(restore_from_ui_snapshot_leaves_history_untouched_on_failure)
+@@ -1294,3 +1295,123 @@ TEST_CASE(restore_from_ui_snapshot_leaves_history_untouched_on_failure)
      EXPECT_EQ(history.size(), 1uz);
      expect_current_entry(history, 0, "https://a.example/"sv);
  }

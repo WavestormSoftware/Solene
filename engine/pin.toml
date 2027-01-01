@@ -1,7 +1,7 @@
 [engine]
 name = "ladybird"
-version = "2026.52.0"
-commit = "839165a3e293f736395ac4268ce3c5ea1f489e99"
+version = "2026.53.1"
+commit = "bfaa25584bf46c235452176ab9225e4927d68e03"
 source_url = "https://github.com/LadybirdBrowser/ladybird.git"
 
 [build]

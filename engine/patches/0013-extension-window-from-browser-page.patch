@@ -1,0 +1,68 @@
+diff --git a/Libraries/LibWebView/ExtensionTabs.cpp b/Libraries/LibWebView/ExtensionTabs.cpp
+--- a/Libraries/LibWebView/ExtensionTabs.cpp
++++ b/Libraries/LibWebView/ExtensionTabs.cpp
+@@ -2368,6 +2368,10 @@ static void handle_request(WebContentPage& page, Extension const& extension, Can
+             request.view_id = action.tab_id;
+             break;
+         case ExtensionTabsAction::Kind::OpenWindow:
++            if (window_key == 0 && !*s_ui_window_request_handler) {
++                reject("The browser cannot open such a window"_string);
++                return;
++            }
+             request.kind = WindowRequest::Kind::OpenWindow;
+             if (action.tab_id != 0)
+                 request.view_id = action.tab_id;
+diff --git a/Libraries/LibWebView/Rust/src/web_extensions/windows.rs b/Libraries/LibWebView/Rust/src/web_extensions/windows.rs
+--- a/Libraries/LibWebView/Rust/src/web_extensions/windows.rs
++++ b/Libraries/LibWebView/Rust/src/web_extensions/windows.rs
+@@ -312,7 +312,19 @@ impl TabAccess {
+                 // NB: As in other browsers, focused: false still opens an active window.
+                 optional_bool(object, "focused")?;
+                 let (state, bounds) = state_and_bounds(object)?;
+-                let from_key = current_window_id(tabs, windows, caller).and_then(|id| key_of(id, windows));
++                let needs_ui = urls.len() > 1
++                    || title_preface.is_some()
++                    || is_private
++                    || tab_id.is_some()
++                    || is_popup
++                    || state.is_some_and(|state| state != WindowState::Normal)
++                    || bounds.iter().any(Option::is_some);
++                // NB: A window that shows only pages of the browser itself holds no tab, so extensions don't see it. A UI
++                //     can open a window next to it all the same, and no window has the key 0. Without a UI, the request
++                //     fails.
++                let from_key = current_window_id(tabs, windows, caller)
++                    .and_then(|id| key_of(id, windows))
++                    .or(needs_ui.then_some(0));
+                 if let Some(from_key) = from_key {
+                     return Ok(Action::Ui(UiRequest::OpenWindow {
+                         from_key,
+@@ -326,16 +338,6 @@ impl TabAccess {
+                         is_private,
+                     }));
+                 }
+-                if urls.len() > 1
+-                    || title_preface.is_some()
+-                    || is_private
+-                    || tab_id.is_some()
+-                    || is_popup
+-                    || state.is_some_and(|state| state != WindowState::Normal)
+-                    || bounds.iter().any(Option::is_some)
+-                {
+-                    return Err("The browser cannot open such a window".to_owned());
+-                }
+                 Ok(Action::Create {
+                     url: urls.into_iter().next(),
+                     active: true,
+@@ -688,7 +690,11 @@ mod tests {
+             handle("create", json!([{ "url": "https://a.example/" }]), Some(2)),
+             Ok(Action::Create { opens_window: true, .. })
+         ));
+-        assert!(handle("create", json!([{ "type": "popup" }]), Some(2)).is_err());
++        // NB: A tab can't stand in for a popup, so that is up to the UI, if there is one.
++        assert!(matches!(
++            handle("create", json!([{ "type": "popup" }]), Some(2)),
++            Ok(Action::Ui(UiRequest::OpenWindow { from_key: 0, .. }))
++        ));
+         assert_eq!(
+             handle("create", json!([{ "incognito": true }]), None),
+             Err("Extension does not have permission for incognito mode".to_owned())

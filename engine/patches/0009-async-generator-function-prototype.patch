@@ -1,5 +1,4 @@
 diff --git a/Libraries/LibJS/Rust/src/runtime/async_generator_function_constructor.rs b/Libraries/LibJS/Rust/src/runtime/async_generator_function_constructor.rs
-index bca24652..b356381f 100644
 --- a/Libraries/LibJS/Rust/src/runtime/async_generator_function_constructor.rs
 +++ b/Libraries/LibJS/Rust/src/runtime/async_generator_function_constructor.rs
 @@ -36,14 +36,12 @@ define_native_function_class!(

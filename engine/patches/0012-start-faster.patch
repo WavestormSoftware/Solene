@@ -1,0 +1,205 @@
+diff --git a/Libraries/LibWebView/Rust/src/web_extensions/registry.rs b/Libraries/LibWebView/Rust/src/web_extensions/registry.rs
+--- a/Libraries/LibWebView/Rust/src/web_extensions/registry.rs
++++ b/Libraries/LibWebView/Rust/src/web_extensions/registry.rs
+@@ -1148,6 +1148,19 @@ struct InstalledGrants {
+     optional_user_scripts: bool,
+ }
+ 
++impl InstalledGrants {
++    fn of_manifest(uuid: String, version: String, update_time: u64, manifest: &Manifest) -> Self {
++        Self {
++            uuid,
++            version,
++            update_time,
++            grants: Grants::of_manifest(manifest),
++            incognito_not_allowed: manifest.incognito_not_allowed,
++            optional_user_scripts: manifest.manifest_version == 3 && manifest.optional_permissions.has("userScripts"),
++        }
++    }
++}
++
+ #[derive(Debug)]
+ struct PendingInstall {
+     staged_package: PathBuf,
+@@ -1922,6 +1935,7 @@ impl ExtensionRegistry {
+             .installed
+             .package_path(extension)
+             .ok_or_else(|| "This browser keeps no installed extensions".to_owned())?;
++        let (uuid, version) = (extension.uuid.clone(), extension.version.clone());
+         let update_time = extension.update_time;
+         let first_load_pending = extension.first_load_pending;
+         let previous_version = extension.previous_version.clone();
+@@ -1942,6 +1956,11 @@ impl ExtensionRegistry {
+             },
+         )?;
+         loaded.manifest.keep_approved_hosts(approved_hosts.as_deref());
++        // OPTIMIZATION: The list of installed extensions needs this too, and would read and verify the package again.
++        self.installed_grants.borrow_mut().insert(
++            id.to_owned(),
++            InstalledGrants::of_manifest(uuid, version, update_time, &loaded.manifest),
++        );
+         // NB: A new version keeps only the grants that it still names as optional, and the list forgets the others, so
+         //     that a later version that names them again does not get them back unasked.
+         if grant_stored_permissions(&mut loaded, &granted_permissions, user_scripts_approved) {
+@@ -2295,14 +2314,12 @@ impl ExtensionRegistry {
+         .map_err(|error| error.to_string())?;
+         let mut manifest = extension.manifest;
+         manifest.keep_approved_hosts(installed.approved_hosts.as_deref());
+-        let known = InstalledGrants {
+-            uuid: installed.uuid.clone(),
+-            version: installed.version.clone(),
+-            update_time: installed.update_time,
+-            grants: Grants::of_manifest(&manifest),
+-            incognito_not_allowed: manifest.incognito_not_allowed,
+-            optional_user_scripts: manifest.manifest_version == 3 && manifest.optional_permissions.has("userScripts"),
+-        };
++        let known = InstalledGrants::of_manifest(
++            installed.uuid.clone(),
++            installed.version.clone(),
++            installed.update_time,
++            &manifest,
++        );
+         self.installed_grants
+             .borrow_mut()
+             .insert(installed.id.clone(), known.clone());
+diff --git a/Libraries/LibWebView/Rust/src/web_extensions/signature.rs b/Libraries/LibWebView/Rust/src/web_extensions/signature.rs
+--- a/Libraries/LibWebView/Rust/src/web_extensions/signature.rs
++++ b/Libraries/LibWebView/Rust/src/web_extensions/signature.rs
+@@ -11,6 +11,7 @@
+ mod cose;
+ 
+ use std::collections::{HashMap, HashSet};
++use std::sync::atomic::{AtomicUsize, Ordering};
+ 
+ use ak::{Base64Alphabet, encode_base64};
+ use libcrypto_rust::{ShaHashKind, XpiDigest, sha_digest, verify_detached_xpi_signature};
+@@ -193,16 +194,23 @@ fn verify_jar_manifest<'a>(
+         .file_names()
+         .filter(|name| !matches!(*name, SIGNATURE | SIGNED_FILE | MANIFEST))
+         .collect();
+-    let mut cose_digests = HashMap::new();
++    let mut entries = Vec::with_capacity(remaining.len());
+     verify_manifest_entries(manifest, algorithm, |name, expected| {
+-        let name = remaining.take(name)?;
++        entries.push((remaining.take(name)?, expected.to_owned()));
++        Some(())
++    })?;
++    if !remaining.is_empty() {
++        return None;
++    }
++    let verify_entry = |(name, expected): &(&'a str, String)| {
++        let name = *name;
+         let contents = match name {
+             COSE_SIGNATURE => &cose?.signature_bytes,
+             COSE_MANIFEST => &cose?.manifest,
+             _ => &archive.read(name)?.ok()?,
+         };
+         let actual = manifest_digest(algorithm, contents).ok()?;
+-        if actual != expected {
++        if actual != *expected {
+             return None;
+         }
+         // OPTIMIZATION: The COSE manifest covers the same files except the COSE metadata. Keep each file's
+@@ -212,11 +220,41 @@ fn verify_jar_manifest<'a>(
+                 XpiDigest::Sha256 => actual,
+                 XpiDigest::Sha1 => digest(contents).ok()?,
+             };
+-            cose_digests.insert(name, sha256);
++            return Some(Some((name, sha256)));
+         }
+-        Some(())
+-    })?;
+-    remaining.is_empty().then_some(cose_digests)
++        Some(None)
++    };
++
++    // OPTIMIZATION: Decompressing and hashing a large package takes long enough to hold up the start of the browser, and
++    //               each file is independent of the others, so several threads share them.
++    let thread_count = std::thread::available_parallelism().map_or(1, |count| count.get().min(8));
++    let next = AtomicUsize::new(0);
++    let verify_some = || {
++        let mut digests = Vec::new();
++        while let Some(entry) = entries.get(next.fetch_add(1, Ordering::Relaxed)) {
++            match verify_entry(entry) {
++                Some(digest) => digests.extend(digest),
++                None => {
++                    // The package is refused, so the other threads may stop.
++                    next.store(entries.len(), Ordering::Relaxed);
++                    return None;
++                }
++            }
++        }
++        Some(digests)
++    };
++    std::thread::scope(|scope| {
++        let others: Vec<_> = (1..thread_count.min(entries.len()))
++            .map(|_| std::thread::Builder::new().spawn_scoped(scope, &verify_some))
++            .take_while(Result::is_ok)
++            .flatten()
++            .collect();
++        let mut cose_digests: HashMap<_, _> = verify_some()?.into_iter().collect();
++        for other in others {
++            cose_digests.extend(other.join().ok()??);
++        }
++        Some(cose_digests)
++    })
+ }
+ 
+ fn verify_manifest_entries(
+diff --git a/Services/RequestServer/SandboxLinux.cpp b/Services/RequestServer/SandboxLinux.cpp
+--- a/Services/RequestServer/SandboxLinux.cpp
++++ b/Services/RequestServer/SandboxLinux.cpp
+@@ -77,8 +77,17 @@ static ErrorOr<void> add_certificate_directories(Vector<Sandbox::PathRule>& path
+ }
+ 
+ // Landlock binds to inodes. Open each bundle path to grant its symlink target, including targets outside /etc/ssl.
+-static ErrorOr<void> add_certificate_store_paths(Vector<Sandbox::PathRule>& paths)
++static ErrorOr<void> add_certificate_store_paths(Vector<Sandbox::PathRule>& paths, Vector<ByteString> const& certificates)
+ {
++    // OPTIMIZATION: A distribution's bundle holds the certificates that its directory has a file for each of. Granting
++    //               the files means to open hundreds of them for every RequestServer, which a site waits for, and takes
++    //               a quarter of a second where /etc is not on a local disk.
++    auto trusts_bundle = false;
++    for (auto const& certificate : certificates) {
++        auto metadata = Core::System::stat(certificate);
++        trusts_bundle |= !metadata.is_error() && S_ISREG(metadata.value().st_mode);
++    }
++
+     // OpenSSL may load OPENSSL_CONF during initialization.
+     if (auto* config_file = CONF_get1_default_config_file()) {
+         auto result = Sandbox::add_path_if_exists(paths, StringView { config_file, strlen(config_file) }, Sandbox::PathRule::Access::ReadOnly);
+@@ -87,16 +96,21 @@ static ErrorOr<void> add_certificate_store_paths(Vector<Sandbox::PathRule>& path
+     }
+ 
+     if (auto const* version_info = curl_version_info(CURLVERSION_NOW)) {
+-        if (version_info->cainfo)
++        if (version_info->cainfo) {
++            auto rule_count = paths.size();
+             TRY(Sandbox::add_path_if_exists(paths, ByteString { version_info->cainfo }, Sandbox::PathRule::Access::ReadOnly));
+-        if (version_info->capath)
++            trusts_bundle |= paths.size() != rule_count;
++        }
++        if (version_info->capath && !trusts_bundle)
+             TRY(add_certificate_directories(paths, StringView { version_info->capath, strlen(version_info->capath) }));
+     }
+ 
+     // libcurl is built with CURL_CA_FALLBACK, so OpenSSL's default store is consulted when no bundle is set.
+     TRY(Sandbox::add_path_if_exists(paths, ByteString { X509_get_default_cert_file() }, Sandbox::PathRule::Access::ReadOnly));
+-    auto const* default_certificate_directory = X509_get_default_cert_dir();
+-    TRY(add_certificate_directories(paths, StringView { default_certificate_directory, strlen(default_certificate_directory) }));
++    if (!trusts_bundle) {
++        auto const* default_certificate_directory = X509_get_default_cert_dir();
++        TRY(add_certificate_directories(paths, StringView { default_certificate_directory, strlen(default_certificate_directory) }));
++    }
+ 
+     auto const* certificate_file_variable = X509_get_default_cert_file_env();
+     if (auto value = Core::Environment::get(StringView { certificate_file_variable, strlen(certificate_file_variable) }); value.has_value() && !value->is_empty())
+@@ -116,7 +130,7 @@ ErrorOr<void> apply_sandbox(StringView, Vector<ByteString> const& certificates,
+ 
+     Vector<Sandbox::PathRule> paths;
+ 
+-    TRY(add_certificate_store_paths(paths));
++    TRY(add_certificate_store_paths(paths, certificates));
+     // The process that launched RequestServer resolves names with the system resolver for it, so none of the files that
+     // the system resolver reads, like /etc/resolv.conf, are needed here.
+ 

@@ -1,0 +1,685 @@
+diff --git a/Libraries/LibFetch/Fetch/Fetching/EngineFetching.h b/Libraries/LibFetch/Fetch/Fetching/EngineFetching.h
+--- a/Libraries/LibFetch/Fetch/Fetching/EngineFetching.h
++++ b/Libraries/LibFetch/Fetch/Fetching/EngineFetching.h
+@@ -80,6 +80,20 @@ void set_sec_fetch_user_header(Infrastructure::Request&);
+ void append_fetch_metadata_headers_for_request(Infrastructure::Request&);
+ void append_user_agent_client_hints_for_request(Infrastructure::Request&);
+ 
++// What a User-Agent string of a Chromium-based browser says in client hints, for the headers and navigator.userAgentData.
++// https://wicg.github.io/ua-client-hints/
++struct UserAgentClientHints {
++    struct Brand {
++        ByteString name;
++        ByteString major_version;
++        ByteString full_version;
++    };
++    Vector<Brand> brands;
++    bool is_mobile { false };
++    StringView platform;
++};
++FETCH_API Optional<UserAgentClientHints> user_agent_client_hints(StringView user_agent);
++
+ FETCH_API Utf16String network_request_failed_error_message(Optional<StringView> error_message);
+ 
+ FETCH_API void set_http_memory_cache_enabled(bool enabled);
+diff --git a/Libraries/LibFetch/Fetch/Fetching/Fetching.cpp b/Libraries/LibFetch/Fetch/Fetching/Fetching.cpp
+--- a/Libraries/LibFetch/Fetch/Fetching/Fetching.cpp
++++ b/Libraries/LibFetch/Fetch/Fetching/Fetching.cpp
+@@ -3371,7 +3371,7 @@ void set_sec_fetch_user_header(Infrastructure::Request& request)
+     request.header_list()->append({ "Sec-Fetch-User"sv, value });
+ }
+ 
+-static Optional<StringView> product_major_version(StringView user_agent, StringView product)
++static Optional<StringView> product_version(StringView user_agent, StringView product)
+ {
+     auto index = user_agent.find(product);
+     if (!index.has_value())
+@@ -3379,27 +3379,32 @@ static Optional<StringView> product_major_version(StringView user_agent, StringV
+ 
+     auto version = user_agent.substring_view(*index + product.length());
+     size_t length = 0;
+-    while (length < version.length() && is_ascii_digit(version[length]))
++    while (length < version.length() && (is_ascii_digit(version[length]) || version[length] == '.'))
+         ++length;
+-    if (length == 0)
++    version = version.substring_view(0, length);
++    if (version.is_empty() || !is_ascii_digit(version[0]))
+         return {};
++    return version;
++}
+ 
+-    return version.substring_view(0, length);
++static UserAgentClientHints::Brand brand_with_version(StringView name, StringView version)
++{
++    auto major_version = version.find('.').map([&](size_t dot) { return version.substring_view(0, dot); }).value_or(version);
++    return { name, major_version, version };
+ }
+ 
+ // The GREASE brand Chrome generates for a major version, so that nothing can hardcode the brand list. Both the
+ // punctuation and the version fall out of the major version alone. Blink GetGreasedUserAgentBrandVersion in
+ // components/embedder_support/user_agent_utils.cc.
+ // https://wicg.github.io/ua-client-hints/#create-arbitrary-brands-section
+-static ByteString greased_brand_version(u32 seed)
++static UserAgentClientHints::Brand greased_brand(u32 seed)
+ {
+     static constexpr Array greasey_chars { " "sv, "("sv, ":"sv, "-"sv, "."sv, "/"sv, ")"sv, ";"sv, "="sv, "?"sv, "_"sv };
+     static constexpr Array greased_versions { "8"sv, "99"sv, "24"sv };
+ 
+-    return ByteString::formatted("\"Not{}A{}Brand\";v=\"{}\"",
+-        greasey_chars[seed % greasey_chars.size()],
+-        greasey_chars[(seed + 1) % greasey_chars.size()],
+-        greased_versions[seed % greased_versions.size()]);
++    auto name = ByteString::formatted("Not{}A{}Brand", greasey_chars[seed % greasey_chars.size()], greasey_chars[(seed + 1) % greasey_chars.size()]);
++    auto version = greased_versions[seed % greased_versions.size()];
++    return { move(name), version, ByteString::formatted("{}.0.0.0", version) };
+ }
+ 
+ // Where each brand lands once the list is permuted by the major version, so the GREASE entry doesn't sit in a
+@@ -3427,6 +3432,44 @@ static Vector<size_t> brand_list_order(u32 seed, size_t size)
+     return indices;
+ }
+ 
++Optional<UserAgentClientHints> user_agent_client_hints(StringView user_agent)
++{
++    auto chrome_version = product_version(user_agent, "Chrome/"sv);
++    if (!chrome_version.has_value())
++        return {};
++    auto chromium = brand_with_version("Chromium"sv, *chrome_version);
++    auto seed = chromium.major_version.to_number<u32>();
++    if (!seed.has_value())
++        return {};
++
++    // A Chromium-based browser at this major version sends exactly this list, in this order, so a server that
++    // checks the GREASE entry against the version it claims sees what it expects.
++    Vector<UserAgentClientHints::Brand> brands;
++    brands.append(greased_brand(*seed));
++    brands.append(move(chromium));
++    if (auto version = product_version(user_agent, ENGINE_NAME "/"sv); version.has_value())
++        brands.append(brand_with_version(ENGINE_NAME ""sv, *version));
++
++    UserAgentClientHints hints;
++    for (auto index : brand_list_order(*seed, brands.size()))
++        hints.brands.append(brands[index]);
++    hints.is_mobile = user_agent.contains("Mobile"sv);
++    hints.platform = [&] {
++        if (user_agent.contains("Android"sv))
++            return "Android"sv;
++        if (user_agent.contains("iPhone"sv) || user_agent.contains("iPad"sv))
++            return "iOS"sv;
++        if (user_agent.contains("Macintosh"sv))
++            return "macOS"sv;
++        if (user_agent.contains("Windows"sv))
++            return "Windows"sv;
++        if (user_agent.contains("X11"sv) || user_agent.contains("Linux"sv))
++            return "Linux"sv;
++        return "Unknown"sv;
++    }();
++    return hints;
++}
++
+ // https://wicg.github.io/ua-client-hints/
+ void append_user_agent_client_hints_for_request(Infrastructure::Request& request)
+ {
+@@ -3436,53 +3479,24 @@ void append_user_agent_client_hints_for_request(Infrastructure::Request& request
+     auto user_agent = request.header_list()->get("User-Agent"sv);
+     if (!user_agent.has_value())
+         return;
+-
+-    auto chrome_version = product_major_version(*user_agent, "Chrome/"sv);
+-    if (!chrome_version.has_value())
++    auto hints = user_agent_client_hints(*user_agent);
++    if (!hints.has_value())
+         return;
+ 
+-    auto seed = chrome_version->to_number<u32>();
+-    if (!seed.has_value())
+-        return;
+-
+-    // A Chromium-based browser at this major version sends exactly this list, in this order, so a server that
+-    // checks the GREASE entry against the version it claims sees what it expects.
+-    Vector<ByteString> brand_list;
+-    brand_list.append(greased_brand_version(*seed));
+-    brand_list.append(ByteString::formatted("\"Chromium\";v=\"{}\"", *chrome_version));
+-    if (auto version = product_major_version(*user_agent, ENGINE_NAME "/"sv); version.has_value())
+-        brand_list.append(ByteString::formatted("\"{}\";v=\"{}\"", ENGINE_NAME, *version));
+-
+     StringBuilder brands;
+-    bool first = true;
+-    for (auto index : brand_list_order(*seed, brand_list.size())) {
+-        if (!first)
++    for (auto const& brand : hints->brands) {
++        if (!brands.is_empty())
+             brands.append(", "sv);
+-        brands.append(brand_list[index]);
+-        first = false;
++        brands.appendff("\"{}\";v=\"{}\"", brand.name, brand.major_version);
+     }
+ 
+-    auto platform = [&]() -> StringView {
+-        if (user_agent->contains("Android"sv))
+-            return "Android"sv;
+-        if (user_agent->contains("iPhone"sv) || user_agent->contains("iPad"sv))
+-            return "iOS"sv;
+-        if (user_agent->contains("Macintosh"sv))
+-            return "macOS"sv;
+-        if (user_agent->contains("Windows"sv))
+-            return "Windows"sv;
+-        if (user_agent->contains("X11"sv) || user_agent->contains("Linux"sv))
+-            return "Linux"sv;
+-        return "Unknown"sv;
+-    }();
+-
+     auto& headers = *request.header_list();
+     if (!headers.contains("Sec-CH-UA"sv))
+         headers.append({ "Sec-CH-UA"sv, brands.to_byte_string() });
+     if (!headers.contains("Sec-CH-UA-Mobile"sv))
+-        headers.append({ "Sec-CH-UA-Mobile"sv, user_agent->contains("Mobile"sv) ? "?1"sv : "?0"sv });
++        headers.append({ "Sec-CH-UA-Mobile"sv, hints->is_mobile ? "?1"sv : "?0"sv });
+     if (!headers.contains("Sec-CH-UA-Platform"sv))
+-        headers.append({ "Sec-CH-UA-Platform"sv, ByteString::formatted("\"{}\"", platform) });
++        headers.append({ "Sec-CH-UA-Platform"sv, ByteString::formatted("\"{}\"", hints->platform) });
+ }
+ 
+ // https://w3c.github.io/webappsec-fetch-metadata/#abstract-opdef-append-the-fetch-metadata-headers-for-a-request
+diff --git a/Libraries/LibWeb/Bindings/Rust/src/html/mod.rs b/Libraries/LibWeb/Bindings/Rust/src/html/mod.rs
+--- a/Libraries/LibWeb/Bindings/Rust/src/html/mod.rs
++++ b/Libraries/LibWeb/Bindings/Rust/src/html/mod.rs
+@@ -336,6 +336,9 @@ pub(crate) mod navigator;
+ #[cfg(not(test))]
+ pub(crate) mod navigator_mixins;
+ #[cfg(not(test))]
++/// https://wicg.github.io/ua-client-hints/#navigatoruadata
++pub(crate) mod navigator_ua_data;
++#[cfg(not(test))]
+ pub(crate) mod numbers;
+ #[cfg(not(test))]
+ pub(crate) mod offscreen_canvas;
+diff --git a/Libraries/LibWeb/Bindings/Rust/src/html/navigator.rs b/Libraries/LibWeb/Bindings/Rust/src/html/navigator.rs
+--- a/Libraries/LibWeb/Bindings/Rust/src/html/navigator.rs
++++ b/Libraries/LibWeb/Bindings/Rust/src/html/navigator.rs
+@@ -50,6 +50,7 @@ use crate::geolocation::geolocation::Geolocation;
+ use crate::html::fetch_client::FetchClient;
+ use crate::html::mime_type_array::MimeTypeArray;
+ use crate::html::navigator_mixins;
++use crate::html::navigator_ua_data::NavigatorUAData;
+ use crate::html::plugin_array::PluginArray;
+ use crate::html::user_activation::UserActivation;
+ use crate::html::window_or_worker_global_scope::global_scope_objects;
+@@ -104,6 +105,9 @@ pub(crate) struct Navigator {
+ 
+     // https://html.spec.whatwg.org/multipage/system-state.html#dom-navigator-mimetypes
+     mime_types: RecordedOnceCell<Ref<MimeTypeArray>>,
++
++    // https://wicg.github.io/ua-client-hints/#dom-navigatorua-useragentdata
++    user_agent_data: RecordedOnceCell<Ref<NavigatorUAData>>,
+ }
+ 
+ impl Wrappable for Navigator {}
+@@ -139,6 +143,7 @@ impl Navigator {
+             permissions: RecordedOnceCell::new(),
+             plugins: RecordedOnceCell::new(),
+             mime_types: RecordedOnceCell::new(),
++            user_agent_data: RecordedOnceCell::new(),
+         });
+         // NB: The steps for a connected gamepad look up the Navigator, so it has to be in place before they run.
+         objects.navigator.set(Some(navigator));
+@@ -340,6 +345,13 @@ impl Navigator {
+         Ok(navigator_mixins::device_memory())
+     }
+ 
++    // https://wicg.github.io/ua-client-hints/#dom-navigatorua-useragentdata
++    pub(crate) fn user_agent_data(&self, cx: &BrandedCallContext<'_>) -> WebIdlResult<Ref<NavigatorUAData>> {
++        Ok(*self
++            .user_agent_data
++            .get_or_init(|| NavigatorUAData::create(cx.vm(), self.window.realm())))
++    }
++
+     pub(crate) fn storage(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Ref<StorageManager>> {
+         Ok(navigator_mixins::storage(&self.settings()))
+     }
+diff --git a/Libraries/LibWeb/Bindings/Rust/src/html/navigator_ua_data.rs b/Libraries/LibWeb/Bindings/Rust/src/html/navigator_ua_data.rs
+new file mode 100644
+--- /dev/null
++++ b/Libraries/LibWeb/Bindings/Rust/src/html/navigator_ua_data.rs
+@@ -0,0 +1,229 @@
++/*
++ * Copyright (c) 2026-present, the Ladybird developers.
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++//! NavigatorUAData, https://wicg.github.io/ua-client-hints/#navigatoruadata
++//!
++//! What it says comes from the User-Agent string, as what the Sec-CH-UA headers say does, so that they always agree.
++
++use core::ffi::c_void;
++
++use ak::Utf16String;
++use libjs_rust::api::{Gc, Realm, Trace, Vm};
++
++use crate::bindings::WebIdlResult;
++#[cfg(web_idl_bindings)]
++use crate::bindings::conversions::{FrozenArray, ToJs};
++use crate::bindings::conversions::WorldArrays;
++use crate::bindings::environment_settings_object::{CppEnvironmentSettingsObject, relevant_settings_object};
++use crate::bindings::interface::{Ref, Wrappable, allocate};
++use crate::bindings::world::BrandedCallContext;
++#[cfg(web_idl_bindings)]
++use crate::bindings::world::{self, StoredPromise};
++
++type OnBrand = unsafe extern "C" fn(*mut c_void, ak::Span<'_, u8>, ak::Span<'_, u8>, ak::Span<'_, u8>);
++type OnPlatform = unsafe extern "C" fn(*mut c_void, ak::Span<'_, u8>, bool);
++
++unsafe extern "C" {
++    /// What the environment default `User-Agent` value of the settings object says in client hints, as bytes that
++    /// LibWeb lends for the calls. Calls nothing for one that no browser with client hints has.
++    fn web_html_user_agent_client_hints(
++        settings: *mut c_void,
++        context: *mut c_void,
++        on_brand: OnBrand,
++        on_platform: OnPlatform,
++    );
++}
++
++/// The dictionary NavigatorUABrandVersion of HTML/NavigatorUAData.idl.
++#[derive(Clone)]
++pub(crate) struct NavigatorUABrandVersion {
++    pub(crate) brand: Option<Utf16String>,
++    pub(crate) version: Option<Utf16String>,
++}
++
++/// The dictionary UADataValues of HTML/NavigatorUAData.idl.
++#[derive(Default)]
++pub(crate) struct UADataValues {
++    pub(crate) architecture: Option<Utf16String>,
++    pub(crate) bitness: Option<Utf16String>,
++    pub(crate) brands: Option<Vec<NavigatorUABrandVersion>>,
++    pub(crate) form_factors: Option<Vec<Utf16String>>,
++    pub(crate) full_version_list: Option<Vec<NavigatorUABrandVersion>>,
++    pub(crate) model: Option<Utf16String>,
++    pub(crate) mobile: Option<bool>,
++    pub(crate) platform: Option<Utf16String>,
++    pub(crate) platform_version: Option<Utf16String>,
++    pub(crate) ua_full_version: Option<Utf16String>,
++    pub(crate) wow64: Option<bool>,
++}
++
++/// The dictionary UALowEntropyJSON of HTML/NavigatorUAData.idl.
++pub(crate) struct UALowEntropyJSON {
++    pub(crate) brands: Option<Vec<NavigatorUABrandVersion>>,
++    pub(crate) mobile: Option<bool>,
++    pub(crate) platform: Option<Utf16String>,
++}
++
++#[derive(Default)]
++struct Hints {
++    brands: Vec<NavigatorUABrandVersion>,
++    full_versions: Vec<NavigatorUABrandVersion>,
++    platform: Utf16String,
++    is_mobile: bool,
++}
++
++unsafe extern "C" fn on_brand(
++    hints: *mut c_void,
++    name: ak::Span<'_, u8>,
++    major_version: ak::Span<'_, u8>,
++    full_version: ak::Span<'_, u8>,
++) {
++    // SAFETY: hints is that of the caller, and LibWeb lends the strings for the call.
++    let (hints, [name, major_version, full_version]) = unsafe {
++        (
++            &mut *hints.cast::<Hints>(),
++            [name, major_version, full_version].map(|string| Utf16String::from_latin1(string.as_slice())),
++        )
++    };
++    hints.brands.push(NavigatorUABrandVersion {
++        brand: Some(name.clone()),
++        version: Some(major_version),
++    });
++    hints.full_versions.push(NavigatorUABrandVersion {
++        brand: Some(name),
++        version: Some(full_version),
++    });
++}
++
++unsafe extern "C" fn on_platform(hints: *mut c_void, platform: ak::Span<'_, u8>, is_mobile: bool) {
++    // SAFETY: As in on_brand().
++    let (hints, platform) = unsafe {
++        (
++            &mut *hints.cast::<Hints>(),
++            Utf16String::from_latin1(platform.as_slice()),
++        )
++    };
++    hints.platform = platform;
++    hints.is_mobile = is_mobile;
++}
++
++fn hints_of(settings: &CppEnvironmentSettingsObject) -> Hints {
++    let mut hints = Hints::default();
++    // SAFETY: The settings object is live, and the hints outlive the call.
++    unsafe {
++        web_html_user_agent_client_hints(settings.as_ptr(), (&raw mut hints).cast(), on_brand, on_platform);
++    }
++    hints
++}
++
++// https://wicg.github.io/ua-client-hints/#navigatoruadata
++#[derive(Trace)]
++pub(crate) struct NavigatorUAData {
++    realm: Gc<Realm>,
++    brands: WorldArrays,
++}
++
++impl Wrappable for NavigatorUAData {
++    fn relevant_realm(&self) -> Option<Gc<Realm>> {
++        Some(self.realm)
++    }
++}
++
++impl NavigatorUAData {
++    pub(crate) fn create(vm: &Vm, realm: Gc<Realm>) -> Ref<Self> {
++        allocate(vm, |_| Self {
++            realm,
++            brands: WorldArrays::default(),
++        })
++    }
++
++    fn hints(&self) -> Hints {
++        hints_of(&relevant_settings_object(self.realm.global_object()))
++    }
++
++    // https://wicg.github.io/ua-client-hints/#dom-navigatoruadata-brands
++    #[cfg(web_idl_bindings)]
++    pub(crate) fn brands(&self, cx: &BrandedCallContext<'_>) -> WebIdlResult<FrozenArray> {
++        self.brands
++            .get_or_create(cx, || FrozenArray::from_values(cx, self.hints().brands))
++    }
++
++    // https://wicg.github.io/ua-client-hints/#dom-navigatoruadata-mobile
++    pub(crate) fn mobile(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<bool> {
++        Ok(self.hints().is_mobile)
++    }
++
++    // https://wicg.github.io/ua-client-hints/#dom-navigatoruadata-platform
++    pub(crate) fn platform(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Utf16String> {
++        Ok(self.hints().platform)
++    }
++
++    // https://wicg.github.io/ua-client-hints/#getHighEntropyValues
++    #[cfg(web_idl_bindings)]
++    pub(crate) fn get_high_entropy_values<'w>(
++        &self,
++        cx: &mut BrandedCallContext<'w>,
++        hints: Vec<Utf16String>,
++    ) -> WebIdlResult<world::Promise<'w>> {
++        let values = high_entropy_values(self.hints(), &hints);
++        let (vm, realm) = (cx.vm(), cx.realm());
++        let values = values.to_js(cx)?;
++        Ok(StoredPromise::create_resolved(vm, realm, values).load(cx))
++    }
++
++    // https://wicg.github.io/ua-client-hints/#dom-navigatoruadata-tojson
++    pub(crate) fn to_json(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<UALowEntropyJSON> {
++        let hints = self.hints();
++        Ok(UALowEntropyJSON {
++            brands: Some(hints.brands),
++            mobile: Some(hints.is_mobile),
++            platform: Some(hints.platform),
++        })
++    }
++}
++
++#[cfg_attr(not(web_idl_bindings), expect(dead_code))]
++fn high_entropy_values(hints: Hints, asked: &[Utf16String]) -> UADataValues {
++    let text = |text: &str| Some(Utf16String::from_ascii(text.as_bytes()));
++    let mut values = UADataValues {
++        brands: Some(hints.brands),
++        mobile: Some(hints.is_mobile),
++        platform: Some(hints.platform),
++        ..UADataValues::default()
++    };
++    for hint in asked {
++        match ak::Utf16View::from(hint.as_units()).to_utf8().as_str() {
++            "architecture" => {
++                values.architecture = text(match std::env::consts::ARCH {
++                    "x86" | "x86_64" => "x86",
++                    "arm" | "aarch64" => "arm",
++                    _ => "",
++                });
++            }
++            "bitness" => values.bitness = text(if cfg!(target_pointer_width = "64") { "64" } else { "32" }),
++            "formFactors" => {
++                let form_factor = if hints.is_mobile { "Mobile" } else { "Desktop" };
++                values.form_factors = Some(vec![Utf16String::from_ascii(form_factor.as_bytes())]);
++            }
++            "fullVersionList" => values.full_version_list = Some(hints.full_versions.clone()),
++            // NB: These tell more of the user's computer than a page has to know. They are empty on a desktop with Linux
++            //     in the other browsers too.
++            "model" => values.model = text(""),
++            "platformVersion" => values.platform_version = text(""),
++            "uaFullVersion" => {
++                let chromium = Utf16String::from_ascii(b"Chromium");
++                values.ua_full_version = hints
++                    .full_versions
++                    .iter()
++                    .find(|brand| brand.brand.as_ref() == Some(&chromium))
++                    .and_then(|brand| brand.version.clone());
++            }
++            "wow64" => values.wow64 = Some(false),
++            _ => {}
++        }
++    }
++    values
++}
+diff --git a/Libraries/LibWeb/Bindings/Rust/src/html/worker_navigator.rs b/Libraries/LibWeb/Bindings/Rust/src/html/worker_navigator.rs
+--- a/Libraries/LibWeb/Bindings/Rust/src/html/worker_navigator.rs
++++ b/Libraries/LibWeb/Bindings/Rust/src/html/worker_navigator.rs
+@@ -21,6 +21,7 @@ use crate::bindings::environment_settings_object::{CppEnvironmentSettingsObject,
+ use crate::bindings::interface::{Ref, Wrappable, allocate};
+ use crate::bindings::world::BrandedCallContext;
+ use crate::html::navigator_mixins;
++use crate::html::navigator_ua_data::NavigatorUAData;
+ use crate::html::worker_global_scope::WorkerGlobalScopeRef;
+ use crate::media_capabilities_api::media_capabilities::{self, MediaCapabilities};
+ use crate::permissions_api::permissions::Permissions;
+@@ -39,6 +40,9 @@ pub(crate) struct WorkerNavigator {
+ 
+     // https://w3c.github.io/permissions/#navigator-and-workernavigator-extension
+     permissions: RecordedOnceCell<Ref<Permissions>>,
++
++    // https://wicg.github.io/ua-client-hints/#dom-navigatorua-useragentdata
++    user_agent_data: RecordedOnceCell<Ref<NavigatorUAData>>,
+ }
+ 
+ impl Wrappable for WorkerNavigator {}
+@@ -127,6 +131,13 @@ impl WorkerNavigator {
+         Ok(navigator_mixins::hardware_concurrency())
+     }
+ 
++    // https://wicg.github.io/ua-client-hints/#dom-navigatorua-useragentdata
++    pub(crate) fn user_agent_data(&self, cx: &BrandedCallContext<'_>) -> WebIdlResult<Ref<NavigatorUAData>> {
++        Ok(*self
++            .user_agent_data
++            .get_or_init(|| NavigatorUAData::create(cx.vm(), Self::settings(cx).realm())))
++    }
++
+     pub(crate) fn storage(&self, cx: &BrandedCallContext<'_>) -> WebIdlResult<Ref<StorageManager>> {
+         Ok(navigator_mixins::storage(&Self::settings(cx)))
+     }
+@@ -152,6 +163,7 @@ impl WorkerNavigator {
+             languages: navigator_mixins::Languages::default(),
+             media_capabilities: RecordedOnceCell::new(),
+             permissions: RecordedOnceCell::new(),
++            user_agent_data: RecordedOnceCell::new(),
+         })
+     }
+ }
+diff --git a/Libraries/LibWeb/HTML/Navigator.cpp b/Libraries/LibWeb/HTML/Navigator.cpp
+--- a/Libraries/LibWeb/HTML/Navigator.cpp
++++ b/Libraries/LibWeb/HTML/Navigator.cpp
+@@ -8,6 +8,7 @@
+  */
+ 
+ #include <LibCore/System.h>
++#include <LibFetch/Fetch/Fetching/EngineFetching.h>
+ #include <LibFetch/Loader/LoaderConfig.h>
+ #include <LibWeb/Fetch/Fetching/ClientContextSnapshots.h>
+ #include <LibWeb/HTML/Scripting/Environments.h>
+@@ -21,6 +22,7 @@ extern "C" {
+ // Called by Bindings/Rust/src/html/navigator_mixins.rs.
+ void web_html_environment_default_user_agent_value(EnvironmentSettingsObject*, void* context, void (*on_value)(void*, ReadonlyBytes));
+ void web_html_default_platform(void* context, void (*on_value)(void*, ReadonlyBytes));
++void web_html_user_agent_client_hints(EnvironmentSettingsObject*, void* context, void (*on_brand)(void*, ReadonlyBytes name, ReadonlyBytes major_version, ReadonlyBytes full_version), void (*on_platform)(void*, ReadonlyBytes platform, bool is_mobile));
+ void web_html_preferred_languages(void* context, void (*on_language)(void*, ReadonlyBytes));
+ bool web_html_global_privacy_control_enabled();
+ u32 web_html_hardware_concurrency();
+@@ -38,6 +40,17 @@ void web_html_default_platform(void* context, void (*on_value)(void*, ReadonlyBy
+     on_value(context, default_platform.bytes());
+ }
+ 
++void web_html_user_agent_client_hints(EnvironmentSettingsObject* settings, void* context, void (*on_brand)(void*, ReadonlyBytes, ReadonlyBytes, ReadonlyBytes), void (*on_platform)(void*, ReadonlyBytes, bool))
++{
++    auto user_agent = Fetch::Fetching::environment_default_user_agent_value(current_loader_config()->config, *settings);
++    auto hints = Fetch::Fetching::user_agent_client_hints(user_agent);
++    if (!hints.has_value())
++        return;
++    for (auto const& brand : hints->brands)
++        on_brand(context, brand.name.bytes(), brand.major_version.bytes(), brand.full_version.bytes());
++    on_platform(context, hints->platform.bytes(), hints->is_mobile);
++}
++
+ void web_html_preferred_languages(void* context, void (*on_language)(void*, ReadonlyBytes))
+ {
+     auto loader_config = current_loader_config();
+diff --git a/Libraries/LibWeb/HTML/Navigator.idl b/Libraries/LibWeb/HTML/Navigator.idl
+--- a/Libraries/LibWeb/HTML/Navigator.idl
++++ b/Libraries/LibWeb/HTML/Navigator.idl
+@@ -81,6 +81,7 @@ Navigator includes NavigatorAutomationInformation;
+ Navigator includes NavigatorStorage;
+ Navigator includes NavigatorLocks;
+ Navigator includes NavigatorDeviceMemory;
++Navigator includes NavigatorUA;
+ 
+ // https://w3c.github.io/mediacapture-main/#dom-navigatorusermediasuccesscallback
+ callback NavigatorUserMediaSuccessCallback = undefined (MediaStream stream);
+diff --git a/Libraries/LibWeb/HTML/NavigatorUA.idl b/Libraries/LibWeb/HTML/NavigatorUA.idl
+new file mode 100644
+--- /dev/null
++++ b/Libraries/LibWeb/HTML/NavigatorUA.idl
+@@ -0,0 +1,4 @@
++// https://wicg.github.io/ua-client-hints/#navigatorua
++interface mixin NavigatorUA {
++    [SecureContext, NavigatorCompatibilityMode=Chrome] readonly attribute NavigatorUAData userAgentData;
++};
+diff --git a/Libraries/LibWeb/HTML/NavigatorUAData.idl b/Libraries/LibWeb/HTML/NavigatorUAData.idl
+new file mode 100644
+--- /dev/null
++++ b/Libraries/LibWeb/HTML/NavigatorUAData.idl
+@@ -0,0 +1,37 @@
++// https://wicg.github.io/ua-client-hints/#navigatoruadata
++[SecureContext, Exposed=(Window,Worker), ImplementedIn=Rust]
++interface NavigatorUAData {
++    readonly attribute FrozenArray<NavigatorUABrandVersion> brands;
++    readonly attribute boolean mobile;
++    readonly attribute DOMString platform;
++    Promise<UADataValues> getHighEntropyValues(sequence<DOMString> hints);
++    UALowEntropyJSON toJSON();
++};
++
++// https://wicg.github.io/ua-client-hints/#dictdef-navigatoruabrandversion
++dictionary NavigatorUABrandVersion {
++    DOMString brand;
++    DOMString version;
++};
++
++// https://wicg.github.io/ua-client-hints/#dictdef-uadatavalues
++dictionary UADataValues {
++    DOMString architecture;
++    DOMString bitness;
++    sequence<NavigatorUABrandVersion> brands;
++    sequence<DOMString> formFactors;
++    sequence<NavigatorUABrandVersion> fullVersionList;
++    DOMString model;
++    boolean mobile;
++    DOMString platform;
++    DOMString platformVersion;
++    DOMString uaFullVersion;
++    boolean wow64;
++};
++
++// https://wicg.github.io/ua-client-hints/#dictdef-ualowentropyjson
++dictionary UALowEntropyJSON {
++    sequence<NavigatorUABrandVersion> brands;
++    boolean mobile;
++    DOMString platform;
++};
+diff --git a/Libraries/LibWeb/HTML/WorkerNavigator.idl b/Libraries/LibWeb/HTML/WorkerNavigator.idl
+--- a/Libraries/LibWeb/HTML/WorkerNavigator.idl
++++ b/Libraries/LibWeb/HTML/WorkerNavigator.idl
+@@ -19,3 +19,4 @@ WorkerNavigator includes NavigatorConcurrentHardware;
+ WorkerNavigator includes NavigatorStorage;
+ WorkerNavigator includes NavigatorLocks;
+ WorkerNavigator includes NavigatorDeviceMemory;
++WorkerNavigator includes NavigatorUA;
+diff --git a/Libraries/LibWeb/idl_files.cmake b/Libraries/LibWeb/idl_files.cmake
+--- a/Libraries/LibWeb/idl_files.cmake
++++ b/Libraries/LibWeb/idl_files.cmake
+@@ -360,6 +360,8 @@ libweb_js_bindings(HTML/NavigatorDeviceMemory)
+ libweb_js_bindings(HTML/NavigatorID)
+ libweb_js_bindings(HTML/NavigatorLanguage)
+ libweb_js_bindings(HTML/NavigatorOnLine)
++libweb_js_bindings(HTML/NavigatorUA)
++libweb_js_bindings(HTML/NavigatorUAData)
+ libweb_js_bindings(HTML/OffscreenCanvas)
+ libweb_js_bindings(HTML/OffscreenCanvasRenderingContext2D)
+ libweb_js_bindings(HTML/PageSwapEvent)
+diff --git a/Tests/LibWeb/Text/expected/HTML/Navigator-userAgentData.txt b/Tests/LibWeb/Text/expected/HTML/Navigator-userAgentData.txt
+new file mode 100644
+--- /dev/null
++++ b/Tests/LibWeb/Text/expected/HTML/Navigator-userAgentData.txt
+@@ -0,0 +1,10 @@
++a NavigatorUAData: true
++brands have names and versions: true
++one of them is Chromium: true
++the same list each time: true
++frozen: true
++mobile: false
++toJSON: brands,mobile,platform
++nothing asked: brands,mobile,platform
++asked: bitness,brands,fullVersionList,mobile,platform,wow64
++full versions: true
+diff --git a/Tests/LibWeb/Text/expected/all-window-properties.txt b/Tests/LibWeb/Text/expected/all-window-properties.txt
+--- a/Tests/LibWeb/Text/expected/all-window-properties.txt
++++ b/Tests/LibWeb/Text/expected/all-window-properties.txt
+@@ -364,6 +364,7 @@ NavigationPrecommitController
+ NavigationPreloadManager
+ NavigationTransition
+ Navigator
++NavigatorUAData
+ Node
+ NodeIterator
+ NodeList
+diff --git a/Tests/LibWeb/Text/input/HTML/Navigator-userAgentData.html b/Tests/LibWeb/Text/input/HTML/Navigator-userAgentData.html
+new file mode 100644
+--- /dev/null
++++ b/Tests/LibWeb/Text/input/HTML/Navigator-userAgentData.html
+@@ -0,0 +1,19 @@
++<!DOCTYPE html>
++<script src="../include.js"></script>
++<script>
++    asyncTest(async done => {
++        const data = navigator.userAgentData;
++        println(`a NavigatorUAData: ${data instanceof NavigatorUAData && data === navigator.userAgentData}`);
++        println(`brands have names and versions: ${data.brands.every(one => one.brand && /^\d+$/.test(one.version))}`);
++        println(`one of them is Chromium: ${data.brands.some(one => one.brand === "Chromium")}`);
++        println(`the same list each time: ${data.brands === data.brands}`);
++        println(`frozen: ${Object.isFrozen(data.brands)}`);
++        println(`mobile: ${data.mobile}`);
++        println(`toJSON: ${Object.keys(data.toJSON()).sort()}`);
++        println(`nothing asked: ${Object.keys(await data.getHighEntropyValues([])).sort()}`);
++        const values = await data.getHighEntropyValues(["fullVersionList", "bitness", "wow64", "unknown"]);
++        println(`asked: ${Object.keys(values).sort()}`);
++        println(`full versions: ${values.fullVersionList.every(one => one.version.includes("."))}`);
++        done();
++    });
++</script>

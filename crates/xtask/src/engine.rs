@@ -460,7 +460,7 @@ pub fn engine_work_dir(root: &Path, env_work: Option<&OsStr>) -> PathBuf {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuildDecision {
-    Cancelled,
+    Canceled,
     Started,
 }
 
@@ -516,7 +516,7 @@ where
         output
             .flush()
             .map_err(|error| format!("failed to flush response: {error}"))?;
-        return Ok(BuildDecision::Cancelled);
+        return Ok(BuildDecision::Canceled);
     }
 
     writeln!(output, "==> Running `bash engine/build-sdk.sh all`")
@@ -876,7 +876,7 @@ mod tests {
                 },
             )
             .unwrap();
-            assert_eq!(decision, BuildDecision::Cancelled, "input {input_text:?}");
+            assert_eq!(decision, BuildDecision::Canceled, "input {input_text:?}");
             assert!(!called.get(), "input {input_text:?} must not run script");
             let text = String::from_utf8(output).unwrap();
             assert!(text.contains("compiles Ladybird locally"), "{text}");

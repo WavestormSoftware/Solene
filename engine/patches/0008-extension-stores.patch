@@ -1,16 +1,24 @@
 diff --git a/Libraries/LibWeb/WebExtensions/ExtensionAPI.js b/Libraries/LibWeb/WebExtensions/ExtensionAPI.js
-index 6e68842d..ff2846f8 100644
 --- a/Libraries/LibWeb/WebExtensions/ExtensionAPI.js
 +++ b/Libraries/LibWeb/WebExtensions/ExtensionAPI.js
-@@ -1469,6 +1469,7 @@
+@@ -1608,6 +1608,7 @@
              return;
          }
          if (text === "runtime.onInstalled") {
 +            if (isServiceWorker) dispatchInstallation();
-             dispatchEvent(onInstalled, JSONParse(json));
+             dispatchJSONEvent(onInstalled, json);
              return;
          }
-@@ -2410,6 +2411,16 @@
+@@ -3168,7 +3169,7 @@
+             DomainEncoding: ["punycode", "display"],
+         },
+         runtime: {
+-            ContextType: ["BACKGROUND", "POPUP", "SIDE_PANEL", "TAB"],
++            ContextType: ["BACKGROUND", "OFFSCREEN_DOCUMENT", "POPUP", "SIDE_PANEL", "TAB"],
+             PlatformOs: ["mac", "win", "android", "cros", "linux", "openbsd"],
+             PlatformArch: ["arm", "arm64", "ppc64", "riscv64", "s390x", "sparc64", "x86-32", "x86-64", "noarch"],
+             RequestUpdateCheckStatus: ["throttled", "no_update", "update_available"],
+@@ -3457,6 +3458,16 @@
              };
          }
  
@@ -25,16 +33,16 @@ index 6e68842d..ff2846f8 100644
 +        }
 +
          // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/notifications
-         // INTEROP: No notification is shown, so each one closes at once, as in a browser on a system that shows none:
-         //          onClosed fires for it once the call resolved, and it is never one of the notifications that are
-@@ -3326,14 +3337,33 @@
+         if (hasPermission("notifications")) {
+             api.notifications = {
+@@ -4674,14 +4685,33 @@
          // NB: The types are those of Web::WebExtensions::ExtensionViewType.
          const contextTypes = [null, "TAB", "POPUP", "BACKGROUND", "SIDE_PANEL"];
          const documentOrigin = new URLConstructor(bootstrap.baseURL).origin;
 -        const described = views(0, -1, -1, true);
          const contexts = [];
 +        const add = context => {
-+            let matches = incognito === undefined || incognito === null || incognito === context.incognito;
++            let matches = true;
 +            for (let i = 0; matches && i < filters.length; ++i)
 +                matches = call(ArrayPrototypeIncludes, filters[i][1], context[filters[i][0]]);
 +            if (matches) call(ArrayPrototypePush, contexts, context);
@@ -63,12 +71,12 @@ index 6e68842d..ff2846f8 100644
                  contextId: documentId,
                  contextType,
                  documentId,
-@@ -3343,11 +3373,7 @@
+@@ -4691,11 +4721,7 @@
                  incognito: bootstrap.incognito === true,
                  tabId: view[2],
                  windowId: view[4],
 -            };
--            let matches = incognito === undefined || incognito === null || incognito === context.incognito;
+-            let matches = true;
 -            for (let j = 0; matches && j < filters.length; ++j)
 -                matches = call(ArrayPrototypeIncludes, filters[j][1], context[filters[j][0]]);
 -            if (matches) call(ArrayPrototypePush, contexts, context);
@@ -76,7 +84,7 @@ index 6e68842d..ff2846f8 100644
          }
          return contexts;
      }
-@@ -3384,6 +3410,118 @@
+@@ -4733,6 +4759,118 @@
          },
      };
  
@@ -197,10 +205,9 @@ index 6e68842d..ff2846f8 100644
          const members = new MapConstructor();
 diff --git a/Libraries/LibWebView/Rust/src/web_extensions/crx.rs b/Libraries/LibWebView/Rust/src/web_extensions/crx.rs
 new file mode 100644
-index 00000000..0c10661a
 --- /dev/null
 +++ b/Libraries/LibWebView/Rust/src/web_extensions/crx.rs
-@@ -0,0 +1,272 @@
+@@ -0,0 +1,277 @@
 +/*
 + * Copyright (c) 2026-present, the Ladybird developers.
 + *
@@ -411,7 +418,7 @@ index 00000000..0c10661a
 +
 +#[cfg(test)]
 +mod tests {
-+    use base64::{Engine, engine::general_purpose::STANDARD};
++    use ak::{Base64Alphabet, LastChunkHandling, Utf16StringUnits, decode_base64};
 +
 +    use super::*;
 +
@@ -430,6 +437,11 @@ index 00000000..0c10661a
 +        AAAAAAAAAACAAQAAAABtYW5pZmVzdC5qc29uUEsFBgAAAAABAAEAOwAAAGEAAAAAAA==";
 +    const ID: &str = "ipicpmojbfogocdpgaidddiinjkfalic@chromewebstore";
 +
++    fn package() -> Vec<u8> {
++        let text = Utf16StringUnits::Ascii(PACKAGE.as_bytes());
++        decode_base64(text, Base64Alphabet::Base64, LastChunkHandling::Strict, None).bytes
++    }
++
 +    // The second key of the package, in the place of the store's.
 +    fn key_of_the_package(bytes: &[u8]) -> Vec<u8> {
 +        let header = fields(&bytes[FIXED_LENGTH..archive_start(bytes).unwrap()]).unwrap();
@@ -439,20 +451,20 @@ index 00000000..0c10661a
 +
 +    #[test]
 +    fn the_signed_id_is_the_one_of_the_extension() {
-+        let bytes = STANDARD.decode(PACKAGE).unwrap();
++        let bytes = package();
 +        assert_eq!(verified_id(&bytes, &key_of_the_package(&bytes)).as_deref(), Some(ID));
 +        assert!(super::super::manifest::is_valid_extension_id(ID));
 +    }
 +
 +    #[test]
 +    fn a_package_that_the_store_did_not_sign_is_refused() {
-+        let bytes = STANDARD.decode(PACKAGE).unwrap();
++        let bytes = package();
 +        assert_eq!(verify(&bytes), Err(LoadError::InvalidSignature));
 +    }
 +
 +    #[test]
 +    fn a_key_of_another_algorithm_proves_nothing() {
-+        let bytes = STANDARD.decode(PACKAGE).unwrap();
++        let bytes = package();
 +        let header = fields(&bytes[FIXED_LENGTH..archive_start(&bytes).unwrap()]).unwrap();
 +        for (kind, other) in [(RSA_PROOFS, ECDSA_PROOFS), (ECDSA_PROOFS, RSA_PROOFS)] {
 +            let proof = fields(only(&header, kind).unwrap()).unwrap();
@@ -463,7 +475,7 @@ index 00000000..0c10661a
 +
 +    #[test]
 +    fn every_byte_counts() {
-+        let bytes = STANDARD.decode(PACKAGE).unwrap();
++        let bytes = package();
 +        let key = key_of_the_package(&bytes);
 +        for index in 0..bytes.len() {
 +            let mut changed = bytes.clone();
@@ -474,10 +486,9 @@ index 00000000..0c10661a
 +    }
 +}
 diff --git a/Libraries/LibWebView/Rust/src/web_extensions/installed.rs b/Libraries/LibWebView/Rust/src/web_extensions/installed.rs
-index b698c450..b5565b6b 100644
 --- a/Libraries/LibWebView/Rust/src/web_extensions/installed.rs
 +++ b/Libraries/LibWebView/Rust/src/web_extensions/installed.rs
-@@ -254,17 +254,17 @@ impl InstallPrompt {
+@@ -258,17 +258,17 @@ impl InstallPrompt {
              intro: intro.to_owned(),
              kept_intro: (!self.kept_groups.is_empty()).then(|| "Already allowed".to_owned()),
              notice: if self.is_reapproval && !self.signed {
@@ -501,7 +512,6 @@ index b698c450..b5565b6b 100644
          }
      }
 diff --git a/Libraries/LibWebView/Rust/src/web_extensions/manifest.rs b/Libraries/LibWebView/Rust/src/web_extensions/manifest.rs
-index b865c2eb..24bf4d56 100644
 --- a/Libraries/LibWebView/Rust/src/web_extensions/manifest.rs
 +++ b/Libraries/LibWebView/Rust/src/web_extensions/manifest.rs
 @@ -6,7 +6,7 @@
@@ -513,7 +523,7 @@ index b865c2eb..24bf4d56 100644
  //!
  //! https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json
  
-@@ -833,7 +833,7 @@ impl Manifest {
+@@ -836,7 +836,7 @@ impl Manifest {
              short_name: reader.string("short_name")?,
              version: reader.required_string("version")?,
              description: reader.string("description")?,
@@ -522,7 +532,7 @@ index b865c2eb..24bf4d56 100644
              default_locale: default_locale(object)?,
              icons: reader.icon_sizes("icons")?.unwrap_or_default(),
              background: read_background(&reader, manifest_version, &mut warnings)?,
-@@ -1086,6 +1086,16 @@ fn read_background(
+@@ -1089,6 +1089,16 @@ fn read_background(
              is_module,
              persistent,
          })),
@@ -539,7 +549,7 @@ index b865c2eb..24bf4d56 100644
          (None, None) if has_service_worker => Err(ManifestError::new(
              background.key_path("service_worker"),
              "Background service workers are not supported: the background needs \"scripts\" or \"page\"",
-@@ -1094,6 +1104,26 @@ fn read_background(
+@@ -1097,6 +1107,26 @@ fn read_background(
      }
  }
  
@@ -566,7 +576,7 @@ index b865c2eb..24bf4d56 100644
  fn read_icon(reader: &Reader<'_>, key: &str) -> Result<Option<Icon>> {
      match reader.value(key) {
          None => Ok(None),
-@@ -2170,9 +2200,24 @@ mod tests {
+@@ -2189,9 +2219,24 @@ mod tests {
          assert!(matches!(manifest.background, Some(Background::Scripts { .. })));
          assert_eq!(manifest.warnings.len(), 1);
  
@@ -594,7 +604,6 @@ index b865c2eb..24bf4d56 100644
  
      #[test]
 diff --git a/Libraries/LibWebView/Rust/src/web_extensions/mod.rs b/Libraries/LibWebView/Rust/src/web_extensions/mod.rs
-index 6e4ba946..75fcbfd7 100644
 --- a/Libraries/LibWebView/Rust/src/web_extensions/mod.rs
 +++ b/Libraries/LibWebView/Rust/src/web_extensions/mod.rs
 @@ -14,6 +14,7 @@ pub mod browser_settings;
@@ -602,10 +611,10 @@ index 6e4ba946..75fcbfd7 100644
  pub mod content_scripts;
  pub mod cookies;
 +mod crx;
+ mod declarative_net_request;
  pub mod dns;
  pub mod downloads;
- pub mod extension_files;
-@@ -51,6 +52,7 @@ pub mod web_navigation;
+@@ -52,6 +53,7 @@ pub mod web_navigation;
  pub mod web_request;
  pub mod window_model;
  pub mod windows;
@@ -614,19 +623,9 @@ index 6e4ba946..75fcbfd7 100644
  
  /// The URL that the text is, if it is one.
 diff --git a/Libraries/LibWebView/Rust/src/web_extensions/permission_text.rs b/Libraries/LibWebView/Rust/src/web_extensions/permission_text.rs
-index 2c787ab8..6d28c4c0 100644
 --- a/Libraries/LibWebView/Rust/src/web_extensions/permission_text.rs
 +++ b/Libraries/LibWebView/Rust/src/web_extensions/permission_text.rs
-@@ -26,7 +26,7 @@ pub enum PermissionGroupKind {
-     Sensitive,
-     /// What does little harm, such as storing its own data.
-     Other,
--    /// The permissions that the browser has no words for, by their names.
-+    /// The permissions that the browser has no feature for, by their names if it has no words for them.
-     Unknown,
- }
- 
-@@ -38,7 +38,7 @@ impl PermissionGroupKind {
+@@ -40,7 +40,7 @@ impl PermissionGroupKind {
              Self::Sites => "Websites",
              Self::Sensitive => "Browser and data",
              Self::Other => "Other",
@@ -635,37 +634,7 @@ index 2c787ab8..6d28c4c0 100644
          }
      }
  }
-@@ -149,6 +149,8 @@ impl Grants {
- enum Rank {
-     Sensitive,
-     Other,
-+    /// The browser has no feature for it yet.
-+    Missing,
- }
- 
- // What each permission lets an extension do. A permission that is not here is shown by its name.
-@@ -166,16 +168,12 @@ const FEATURES: &[(&str, Rank, &str)] = &[
-     ("clipboardWrite", Rank::Other, "Write to your clipboard"),
-     ("contextMenus", Rank::Other, "Add menu items"),
-     ("cookies", Rank::Sensitive, "Read and change cookies"),
--    ("declarativeNetRequest", Rank::Sensitive, "Block content on websites"),
--    (
--        "declarativeNetRequestFeedback",
--        Rank::Sensitive,
--        "See what websites load",
--    ),
-+    ("declarativeNetRequest", Rank::Missing, "Block content on websites"),
-+    ("declarativeNetRequestFeedback", Rank::Missing, "See what websites load"),
-     (
-         "declarativeNetRequestWithHostAccess",
--        Rank::Sensitive,
--        "See, block, and change what websites load",
-+        Rank::Missing,
-+        "Block content on websites",
-     ),
-     ("dns", Rank::Sensitive, "Look up the addresses of websites"),
-     ("downloads", Rank::Sensitive, "Download files and manage your downloads"),
-@@ -191,10 +189,11 @@ const FEATURES: &[(&str, Rank, &str)] = &[
+@@ -198,10 +198,11 @@ const FEATURES: &[(&str, Rank, &str)] = &[
      ),
      ("notifications", Rank::Other, "Show notifications"),
      ("privacy", Rank::Sensitive, "Change your privacy settings"),
@@ -678,7 +647,7 @@ index 2c787ab8..6d28c4c0 100644
      ("storage", Rank::Other, "Save its own data"),
      ("tabs", Rank::Sensitive, "See your open tabs"),
      ("topSites", Rank::Sensitive, "See your most visited sites"),
-@@ -248,7 +247,7 @@ pub(crate) fn is_data_collection_permission(kind: &str, is_optional: bool) -> bo
+@@ -255,7 +256,7 @@ pub(crate) fn is_data_collection_permission(kind: &str, is_optional: bool) -> bo
  
  // The permissions that the browser knows of, which let an extension do nothing that needs telling the user of.
  // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/permissions
@@ -687,57 +656,10 @@ index 2c787ab8..6d28c4c0 100644
  
  const ALL_WEBSITES_LINE: &str = "Read and change every website you visit, including what you type";
  
-@@ -380,6 +379,7 @@ pub fn describe_grants(grants: &Grants) -> Vec<PermissionGroup> {
-     let permissions: HashSet<&str> = grants.permissions.iter().map(String::as_str).collect();
-     let mut sensitive = Lines::default();
-     let mut other = Lines::default();
-+    let mut unknown = Lines::default();
-     for (name, rank, text) in FEATURES {
-         if !permissions.contains(name) || (*name == "webRequest" && permissions.contains("webRequestBlocking")) {
-             continue;
-@@ -387,6 +387,7 @@ pub fn describe_grants(grants: &Grants) -> Vec<PermissionGroup> {
-         let lines = match rank {
-             Rank::Sensitive => &mut sensitive,
-             Rank::Other => &mut other,
-+            Rank::Missing => &mut unknown,
-         };
-         lines.add((*text).to_owned());
-     }
-@@ -395,12 +396,12 @@ pub fn describe_grants(grants: &Grants) -> Vec<PermissionGroup> {
-             let lines = match rank {
-                 Rank::Sensitive => &mut sensitive,
-                 Rank::Other => &mut other,
-+                Rank::Missing => &mut unknown,
-             };
-             lines.add(format!("Share {noun} with the developer"));
-         }
-     }
-     // NB: Each permission that the browser has no words for is shown in full, so that none is hidden.
--    let mut unknown = Lines::default();
-     for permission in &grants.permissions {
-         if !FEATURES.iter().any(|(name, _, _)| name == permission) && !SILENT_PERMISSIONS.contains(&permission.as_str())
-         {
-@@ -527,12 +528,13 @@ mod tests {
- 
-     #[test]
-     fn every_known_permission_has_words() {
--        for (name, _, text) in FEATURES {
-+        for (name, rank, text) in FEATURES {
-             assert!(!text.is_empty(), "{name}");
-             let groups = describe_permissions(&manifest(&format!(
-                 r#"{{ "manifest_version": 2, "name": "T", "version": "1", "permissions": ["{name}"] }}"#
-             )));
--            assert!(lines_of(&groups, PermissionGroupKind::Unknown).is_empty(), "{name}");
-+            let works = lines_of(&groups, PermissionGroupKind::Unknown).is_empty();
-+            assert_eq!(works, *rank != Rank::Missing, "{name}");
-             assert_eq!(groups.iter().map(|group| group.lines.len()).sum::<usize>(), 1, "{name}");
-         }
-         for name in [
 diff --git a/Libraries/LibWebView/Rust/src/web_extensions/registry.rs b/Libraries/LibWebView/Rust/src/web_extensions/registry.rs
-index 3fea5daa..9f834579 100644
 --- a/Libraries/LibWebView/Rust/src/web_extensions/registry.rs
 +++ b/Libraries/LibWebView/Rust/src/web_extensions/registry.rs
-@@ -16,6 +16,7 @@ use liburl_rust::url::{ExtensionFlavor, is_double_dot_path_segment, is_single_do
+@@ -17,6 +17,7 @@ use liburl_rust::{BasicParseOptions, basic_parse};
  use serde_json::{Map, Value};
  
  use super::browser_settings;
@@ -745,7 +667,7 @@ index 3fea5daa..9f834579 100644
  use super::extension_files::{ExtensionFiles, FileReader, OpenError, ResolvedFile};
  use super::extension_uuids::{ExtensionUuids, UuidError, generate_uuid, is_valid_uuid};
  use super::installed::{self, InstallPrompt, InstalledExtension, InstalledExtensions};
-@@ -29,6 +30,7 @@ use super::storage;
+@@ -31,6 +32,7 @@ use super::storage;
  use super::toolbar_pins::ToolbarPins;
  use super::ui_text;
  use super::web_accessible_resources::{Requester, WebAccessibleResources};
@@ -753,7 +675,7 @@ index 3fea5daa..9f834579 100644
  use super::zip_archive::{self, ArchiveError};
  
  /// The path of the page that an extension whose background is a list of scripts gets, which loads those scripts.
-@@ -210,7 +212,7 @@ impl InstallError {
+@@ -212,7 +214,7 @@ impl InstallError {
      /// What the user is told of the error, as LoadError::user_message() gives it.
      pub fn user_message(&self) -> &'static str {
          match self {
@@ -762,7 +684,7 @@ index 3fea5daa..9f834579 100644
              Self::ReviewExisting => "Review or remove the existing copy in about:extensions first.",
              Self::MultipleCopies => "This package conflicts with an installed extension.",
              Self::NotAFile => "Choose a file, not a folder.",
-@@ -522,15 +524,35 @@ impl ExtensionInput {
+@@ -524,15 +526,35 @@ impl ExtensionInput {
                  message: "The manifest is not UTF-8".to_owned(),
              })
          })?;
@@ -799,7 +721,7 @@ index 3fea5daa..9f834579 100644
          let signed = signer.is_some();
          let id = match undeclared_id {
              // An unsigned archive needs an install prompt, even when the user has opted in.
-@@ -855,8 +877,17 @@ impl Extension {
+@@ -955,8 +977,17 @@ impl Extension {
          };
          let mut page = String::from("<!DOCTYPE html>\n<html>\n<head><meta charset=\"utf-8\"></head>\n<body>\n");
          // NB: Each script was read when the extension loaded, so each has a path.
@@ -819,7 +741,7 @@ index 3fea5daa..9f834579 100644
              if *is_module {
                  page.push_str(&format!("<script type=\"module\" src=\"{source}\"></script>\n"));
              } else {
-@@ -1721,7 +1752,7 @@ impl ExtensionRegistry {
+@@ -1855,7 +1886,7 @@ impl ExtensionRegistry {
                  {
                      ("Review this extension to retry replacing the folder copy.", review)
                  } else {
@@ -830,7 +752,6 @@ index 3fea5daa..9f834579 100644
              LoadError::NeedsApproval { signer: Some(signer) }
 diff --git a/Libraries/LibWebView/Rust/src/web_extensions/worker_imports.rs b/Libraries/LibWebView/Rust/src/web_extensions/worker_imports.rs
 new file mode 100644
-index 00000000..1ba9833a
 --- /dev/null
 +++ b/Libraries/LibWebView/Rust/src/web_extensions/worker_imports.rs
 @@ -0,0 +1,147 @@
@@ -982,11 +903,10 @@ index 00000000..1ba9833a
 +    }
 +}
 diff --git a/Libraries/LibWebView/Rust/src/web_extensions/zip_archive.rs b/Libraries/LibWebView/Rust/src/web_extensions/zip_archive.rs
-index 2e41ea3d..c14dea4d 100644
 --- a/Libraries/LibWebView/Rust/src/web_extensions/zip_archive.rs
 +++ b/Libraries/LibWebView/Rust/src/web_extensions/zip_archive.rs
-@@ -21,6 +21,8 @@ use std::fmt;
- 
+@@ -24,6 +24,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
+ use crc32fast::hash as crc32;
  use libcompress_rust::{Decompressor, Format};
  
 +use super::crx;
@@ -994,8 +914,8 @@ index 2e41ea3d..c14dea4d 100644
  /// The longest archive that the browser reads.
  pub const MAX_ARCHIVE_LENGTH: u64 = 128 * 1024 * 1024;
  /// The most entries that an archive may have.
-@@ -167,6 +169,8 @@ fn crc32(bytes: &[u8]) -> u32 {
-     })
+@@ -145,6 +147,8 @@ fn has_zip64_extra_field(mut extra: &[u8]) -> Result<bool, ArchiveError> {
+     Ok(false)
  }
  
 +/// The shortest deflate stream, which holds nothing.
@@ -1003,7 +923,7 @@ index 2e41ea3d..c14dea4d 100644
  const DATA_DESCRIPTOR_SIGNATURE: u32 = 0x0807_4b50;
  const DATA_DESCRIPTOR_LENGTH: usize = 12;
  
-@@ -222,6 +226,12 @@ impl ZipArchive {
+@@ -200,6 +204,12 @@ impl ZipArchive {
          if bytes.len() as u64 > MAX_ARCHIVE_LENGTH {
              return Err(ArchiveError::TooLarge("the archive is longer than the browser reads"));
          }
@@ -1016,7 +936,7 @@ index 2e41ea3d..c14dea4d 100644
          let end = find_end_of_central_directory(&bytes)?;
          let field16 = |offset| u16_at(&bytes, end + offset).ok_or_else(truncated);
          let field32 = |offset| u32_at(&bytes, end + offset).ok_or_else(truncated);
-@@ -240,7 +250,7 @@ impl ZipArchive {
+@@ -218,7 +228,7 @@ impl ZipArchive {
          if entry_count > MAX_ENTRY_COUNT {
              return Err(ArchiveError::TooLarge("the archive has too many entries"));
          }
@@ -1025,7 +945,7 @@ index 2e41ea3d..c14dea4d 100644
          if central_directory_offset.checked_add(central_directory_length as usize) != Some(end) {
              // NB: Zip64 puts a locator record between the central directory and the end record.
              if end >= ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR_LENGTH
-@@ -309,7 +319,7 @@ impl ZipArchive {
+@@ -287,7 +297,7 @@ impl ZipArchive {
              let name = std::str::from_utf8(name_bytes).map_err(|_| ArchiveError::Invalid("a name is not UTF-8"))?;
  
              // NB: The data of the entry is found through its local header, which must agree with the central one.
@@ -1034,7 +954,7 @@ index 2e41ea3d..c14dea4d 100644
              if u32_at(&bytes, local_header_offset) != Some(LOCAL_FILE_HEADER_SIGNATURE) {
                  return Err(ArchiveError::Invalid("a local file header is missing"));
              }
-@@ -360,7 +370,10 @@ impl ZipArchive {
+@@ -338,7 +348,10 @@ impl ZipArchive {
                  if !is_valid_name(directory) {
                      return Err(ArchiveError::Invalid("a name is not a relative path"));
                  }
@@ -1046,7 +966,7 @@ index 2e41ea3d..c14dea4d 100644
                      return Err(ArchiveError::Invalid("a directory has contents"));
                  }
                  if !directories.insert(directory.to_owned()) {
-@@ -974,6 +987,27 @@ pub(crate) mod tests {
+@@ -962,6 +975,27 @@ pub(crate) mod tests {
              error_of(archive_of(&[entry])),
              ArchiveError::Invalid("a directory has contents")
          );
@@ -1074,3 +994,15 @@ index 2e41ea3d..c14dea4d 100644
      }
  
      #[test]
+diff --git a/Tests/LibWeb/Text/expected/WebExtensions/extension-schema-enums.txt b/Tests/LibWeb/Text/expected/WebExtensions/extension-schema-enums.txt
+--- a/Tests/LibWeb/Text/expected/WebExtensions/extension-schema-enums.txt
++++ b/Tests/LibWeb/Text/expected/WebExtensions/extension-schema-enums.txt
+@@ -8,7 +8,7 @@ tabs.ZoomSettingsScope: {"PER-ORIGIN":"per-origin","PER-TAB":"per-tab"}
+ windows.CreateType: {"NORMAL":"normal","POPUP":"popup","PANEL":"panel","DETACHED_PANEL":"detached_panel"}
+ runtime.PlatformArch.X86-64: "x86-64"
+ runtime.OnInstalledReason: {"INSTALL":"install","UPDATE":"update","BROWSER_UPDATE":"browser_update"}
+-runtime.ContextType: {"BACKGROUND":"BACKGROUND","POPUP":"POPUP","SIDE_PANEL":"SIDE_PANEL","TAB":"TAB"}
++runtime.ContextType: {"BACKGROUND":"BACKGROUND","OFFSCREEN_DOCUMENT":"OFFSCREEN_DOCUMENT","POPUP":"POPUP","SIDE_PANEL":"SIDE_PANEL","TAB":"TAB"}
+ extension.ViewType: {"TAB":"tab","POPUP":"popup","SIDEBAR":"sidebar"}
+ extensionTypes.ImageFormat: {"JPEG":"jpeg","PNG":"png"}
+ extensionTypes.RunAt: {"DOCUMENT_START":"document_start","DOCUMENT_END":"document_end","DOCUMENT_IDLE":"document_idle"}

@@ -1,7 +1,8 @@
 # Engine SDK
 
 This directory holds the Ladybird engine SDK pin and build inputs. The SDK is
-built in CI, fetched locally, and never needs a local Ladybird build.
+built in CI or on a computer, in the same pinned image, and fetched from the
+release. Nobody who only wants to build Solene has to build Ladybird.
 
 ## Key
 
@@ -92,8 +93,28 @@ source or build tree into the SDK include tree, and exits non-zero if any
 project include still cannot be resolved. It is written from scratch and is
 part of the key.
 
+## Publish an SDK from your computer
+
+A strong computer builds the SDK faster than CI. Ask the lead first. Run the same
+script in the image that `engine/pin.toml` names:
+
+```text
+IMAGE=$(sed -n 's/^image = "\(.*\)"/\1/p' engine/pin.toml)
+docker run --rm --shm-size=2g -v "$PWD:/solene:ro" -v "$HOME/.cache/solene/engine-work:/work" \
+  -e SOLENE_ENGINE_WORK=/work "$IMAGE" bash /solene/engine/build-sdk.sh all
+```
+
+Then load the packed SDK with `tools/sdk-smoke`, like the workflow does, and upload
+both files from `dist/`:
+
+```text
+gh release upload engine-sdk dist/solene-engine-<key>-linux-x86_64.tar.zst{,.sha256}
+```
+
+Upload before you push. `engine.yml` looks for the key on the release first and
+builds nothing when both files are there. A published SDK never changes.
+
 ## Checksums
 
-After CI builds an SDK, commit the generated hash as
-`engine/checksums/<key>.sha256`. Checksums and the README are excluded from the
-workflow triggers.
+Commit the hash of a new SDK as `engine/checksums/<key>.sha256`. Checksums and the
+README are excluded from the workflow triggers.
