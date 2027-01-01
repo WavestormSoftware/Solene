@@ -6,8 +6,9 @@ use super::*;
 use crate::icons;
 use crate::state::State;
 
-pub(crate) fn notices(s: &State, t: &ThemeTokens) -> El {
-    let mut stack = col().gap(sp(t, 8.0)).items_center();
+/// `offer` stays above them for as long as its page is there.
+pub(crate) fn notices(s: &State, t: &ThemeTokens, offer: Option<El>) -> El {
+    let mut stack = col().gap(sp(t, 8.0)).items_center().children(offer);
     for notice in &s.notices {
         let id = notice.id;
         let mut card = row()

@@ -162,7 +162,7 @@ impl State {
     pub(crate) fn apply_config_reload(&mut self, result: ReloadResult) -> bool {
         match result {
             ReloadResult::Unchanged => {
-                // Keep the banner if an earlier failed parse is still on disk.
+                // Keep the error if an earlier failed parse is still on disk.
                 let store_error = self.config_store.last_error().cloned();
                 let mut changed = if store_error != self.config_error && store_error.is_some() {
                     self.config_error = store_error;

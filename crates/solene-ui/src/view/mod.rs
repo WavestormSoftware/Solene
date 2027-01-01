@@ -114,8 +114,9 @@ fn overlays(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
         layer = layer.child(element);
     }
     layer = layer.children(crate::parts::overlays(s, t, cx));
-    if !s.notices.is_empty() {
-        layer = layer.child(crate::ui::notices(s, t));
+    let offer = crate::parts::extras::store_offer(s, t);
+    if offer.is_some() || !s.notices.is_empty() {
+        layer = layer.child(crate::ui::notices(s, t, offer));
     }
     layer
 }

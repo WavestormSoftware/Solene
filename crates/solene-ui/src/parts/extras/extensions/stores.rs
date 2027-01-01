@@ -1,10 +1,11 @@
 //! "Add to Solene" on the pages of addons.mozilla.org and the Chrome Web
-//! Store. The strip above the page works from the address and the store's own
-//! answer, so it doesn't depend on how the page is made.
+//! Store. The page of addons.mozilla.org has a button that is made to work. The
+//! Chrome Web Store has none for Solene, so a small card over its page offers one,
+//! from the address and the store's own answer.
 
 use std::path::{Path, PathBuf};
 
-use rune::{El, row};
+use rune::{El, Tx, row};
 use solene_core::ViewId;
 use solene_engine::{DownloadAction, DownloadChange, DownloadEntry, DownloadStatus, EngineCommand};
 use solene_services::addons::{
@@ -15,7 +16,7 @@ use super::defaults::{fetch, with};
 use crate::icons;
 use crate::state::{Notice, State};
 use crate::theme::ThemeTokens;
-use crate::ui::{self, Tone, sp};
+use crate::ui::{self, IconButton, Tone, sp};
 
 /// What the store offers on the page in front.
 pub(super) struct Offer {
@@ -23,6 +24,8 @@ pub(super) struct Offer {
     /// `None` while the store is asked, and for a theme.
     found: Option<(Addon, Listing)>,
     adding: bool,
+    /// The user closed the card.
+    closed: bool,
     /// The page whose own button was made to work.
     prepared: Option<ViewId>,
 }
@@ -64,6 +67,7 @@ pub(super) fn poll(s: &mut State) {
                 page,
                 found: None,
                 adding: false,
+                closed: false,
                 prepared: None,
             }
         });
@@ -272,67 +276,65 @@ fn name(s: &State, addon: &Addon) -> String {
     }
 }
 
-/// The strip under the toolbar, on the page of an extension.
-pub(crate) fn strip(s: &State, t: &ThemeTokens, width: f32) -> Option<El> {
-    let offer = s.parts.extras.extensions.offer.as_ref()?;
-    let (addon, listing) = offer.found.as_ref()?;
-    let here = version_here(s, addon).is_some();
-    let current = is_current(s, offer.found.as_ref()?);
-    let name = name(s, addon);
-    let text = if here {
-        format!("{name} is in Solene")
-    } else {
-        name
-    };
-    let coming = offer.adding || s.extensions.install_pending;
-    let control = if current {
-        ui::button(t, "store-manage", "Manage", Tone::Quiet, |s, _| {
-            s.open_extensions_page()
-        })
-    } else {
-        let label = match (coming, here) {
-            (true, _) => "Adding…",
-            (false, true) => "Update",
-            (false, false) => "Add to Solene",
-        };
-        ui::button_if(t, "store-add", label, Tone::Primary, !coming, |s, _| add(s))
-    };
-    let version = (width >= 640.0).then(|| {
-        let version = format!("Version {}", listing.version);
-        ui::plain(t, version, ui::size::SMALL, ui::REGULAR, t.text_muted).truncate()
-    });
-    let card = row()
-        .key("store-strip")
-        .role("region")
-        .label("Extension store")
-        .w_full()
-        .h(crate::parts::toolbar::BANNER_HEIGHT - 6.0)
-        .pl(sp(t, 12.0))
-        .pr(5.0)
-        .gap(sp(t, 10.0))
-        .center_y()
-        .fill(t.address_bg)
-        .child(ui::glyph(&icons::PUZZLE, ui::ICON, t.accent))
-        .child(
-            ui::plain(t, text, ui::size::BODY, ui::MEDIUM, t.text)
-                .truncate()
-                .min_w(0.0),
-        )
-        .children(version)
-        .child(ui::grow())
-        .child(control.h(ui::CONTROL).shrink_by(0.0));
-    Some(
-        row()
-            .w_full()
-            .px(sp(t, 6.0))
-            .pb(6.0)
-            .child(ui::rounded(t, card, t.radius_button + 3.0)),
-    )
+fn has_card(s: &State) -> bool {
+    let offer = s.parts.extras.extensions.offer.as_ref();
+    offer.is_some_and(|offer| {
+        let wanted = |found| !is_current(s, found);
+        offer.page.store != Store::Mozilla
+            && !offer.closed
+            && offer.found.as_ref().is_some_and(wanted)
+    })
 }
 
-pub(crate) fn has_strip(s: &State) -> bool {
+/// A small card over the page of an extension that has no button for Solene.
+pub(crate) fn card(s: &State, t: &ThemeTokens) -> Option<El> {
     let offer = s.parts.extras.extensions.offer.as_ref();
-    offer.is_some_and(|offer| offer.found.is_some())
+    let offer = offer.filter(|_| has_card(s))?;
+    let (addon, _) = offer.found.as_ref()?;
+    let name = name(s, addon);
+    let coming = offer.adding || s.extensions.install_pending;
+    let label = match (coming, version_here(s, addon).is_some()) {
+        (true, _) => "Adding…",
+        (false, true) => "Update",
+        (false, false) => "Add to Solene",
+    };
+    let card = row()
+        .role("region")
+        .label("Extension store")
+        .min_h(44.0)
+        .py(sp(t, 6.0))
+        .pl(sp(t, 16.0))
+        .pr(sp(t, 6.0))
+        .gap(sp(t, 10.0))
+        .center_y()
+        .child(ui::glyph(&icons::PUZZLE, ui::ICON, t.accent))
+        .child(
+            ui::plain(t, name, ui::size::BODY, ui::MEDIUM, t.text)
+                .max_w(280.0)
+                .truncate(),
+        )
+        .child(ui::button_if(
+            t,
+            "store-add",
+            label,
+            Tone::Primary,
+            !coming,
+            |s, _| add(s),
+        ))
+        .child(
+            IconButton::new("store-close", "Dismiss", &icons::X)
+                .small()
+                .build(t, |s: &mut State, tx: &mut Tx| {
+                    if let Some(offer) = &mut s.parts.extras.extensions.offer {
+                        offer.closed = true;
+                    }
+                    tx.motion(s.motion().standard());
+                }),
+        );
+    Some(
+        ui::popover(t, "store-offer", card)
+            .transition(rune::Transition::offset(0.0, 16.0).combined(rune::Transition::opacity())),
+    )
 }
 
 #[cfg(test)]
@@ -408,15 +410,39 @@ mod tests {
         let tab = s.browser.active_tab_id().unwrap();
         s.browser.tab_mut(tab).unwrap().url = PAGE.into();
         poll(&mut s);
-        assert!(!has_strip(&s), "not before the store answered");
+        assert!(!is_found(&s), "not before the store answered");
         let (request, url) = fetched(&log).expect("asks the store");
         assert!(url.contains("/addon/dark/"), "{url}");
         let listing = serde_json::json!({"guid": "dark@example", "type": "extension",
             "name": {"en-US": "Dark"}, "current_version": {"version": "1.0",
             "file": {"url": FILE, "hash": format!("sha256:{SHA}"), "size": 3}}});
         answer(&mut s, request, listing.to_string().as_bytes());
-        assert!(has_strip(&s));
+        assert!(is_found(&s));
+        assert!(!has_card(&s), "the page has its own button");
         (s, log, dir)
+    }
+
+    fn is_found(s: &State) -> bool {
+        let offer = s.parts.extras.extensions.offer.as_ref();
+        offer.is_some_and(|offer| offer.found.is_some())
+    }
+
+    #[test]
+    fn only_a_store_without_a_button_gets_a_card() {
+        let (mut s, _log, _dir) = on_page("card");
+        let id = "eimadpbcbfnmbkopoojfekhnkhdbieeh";
+        let url = format!("https://chromewebstore.google.com/detail/dark-reader/{id}");
+        let page = StorePage::of(&url).expect("a page of the store");
+        assert!(page.store != Store::Mozilla);
+        let offer = s.parts.extras.extensions.offer.as_mut().unwrap();
+        offer.page = page;
+        assert!(card(&s, &ThemeTokens::neutral_light()).is_some());
+        list(&mut s, &["dark@example"]);
+        assert!(!has_card(&s), "it is in Solene");
+        list(&mut s, &[]);
+        assert!(has_card(&s));
+        s.parts.extras.extensions.offer.as_mut().unwrap().closed = true;
+        assert!(!has_card(&s));
     }
 
     #[test]
@@ -446,7 +472,7 @@ mod tests {
         let tab = s.browser.active_tab_id().unwrap();
         s.browser.tab_mut(tab).unwrap().url = "https://example.org/".into();
         poll(&mut s);
-        assert!(!has_strip(&s));
+        assert!(!is_found(&s));
     }
 
     #[test]
@@ -499,7 +525,7 @@ mod tests {
         // So it is while the engine finds out that this is a file.
         s.browser.tab_mut(tab).unwrap().url = old.into();
         poll(&mut s);
-        assert!(has_strip(&s));
+        assert!(is_found(&s));
         for change in [DownloadChange::Added, DownloadChange::Updated] {
             s.handle_engine_event(EngineEvent::DownloadChanged {
                 change,

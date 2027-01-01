@@ -80,6 +80,10 @@ Neutral is the only built-in theme. Settings, Theme creator writes theme files i
 - The window can be dark around a light page. Things on the toolbar and beside the tabs use `tab_text` and `tab_text_muted`, things on pages use `text` and its quieter ones. `IconButton::on_shell` picks the first pair.
 - `t.square` removes corners, `t.uppercase_mono` puts labels in capitals, `t.grid_lines` draws the grid on the page card. No screen checks the theme by name.
 
+## Messages
+
+Nothing above the page ever moves it. What Solene has to say floats at the bottom of the window (`ui/notice.rs`) and leaves by itself. Mistakes in the settings file or a theme are told once; the settings page shows the details until they are solved.
+
 ## Sizes
 
 Toolbar 46, controls 32, small controls 26, tab rows 32, menu rows 32, suggestion rows 38, setting rows at least 52, sidebar 200 by default, address field at most 560 wide.

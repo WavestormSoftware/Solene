@@ -63,7 +63,7 @@ pub(crate) fn panel(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> Option<El
         ui::popover(t, "site-panel", body)
             .role("dialog")
             .label(format!("About {}", site_name(url)))
-            .max_h((cx.window_size().1 - crate::parts::toolbar::height(s) - 16.0).max(160.0))
+            .max_h((cx.window_size().1 - crate::state::TOOLBAR_HEIGHT - 16.0).max(160.0))
             .scroll(ScrollSpec::default()),
     )
 }

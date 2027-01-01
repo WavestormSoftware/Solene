@@ -668,17 +668,44 @@ fn back_lists_the_pages_behind_and_goes_to_the_chosen_one() {
 }
 
 #[test]
-fn a_broken_settings_file_says_so_and_can_be_opened() {
-    let mut bar = Bar::new(|s| {
-        s.config_error = Some(solene_core::ConfigError::new(Some(4), "bad width"));
-    });
-    let (name, _) = bar.node("config-banner");
-    let name = name.unwrap();
+fn a_broken_settings_file_says_so_once_and_moves_nothing() {
+    let mut bar = Bar::new(|_| {});
+    let page = bar.rt.find("page-area").unwrap();
+    let broken = |line| Some(solene_core::ConfigError::new(Some(line), "bad width"));
+    bar.rt.update(move |s, _| s.config_error = broken(4));
+    bar.frame();
+    bar.frame();
+    let told = |bar: &Bar| {
+        let all = bar.rt.state.notices.iter();
+        all.map(|one| one.text.clone()).collect::<Vec<_>>()
+    };
+    let [text] = &told(&bar)[..] else {
+        panic!("one notice");
+    };
     assert!(
-        name.contains("last good") && name.contains("bad width"),
-        "{name}"
+        text.contains("line 4") && text.contains("last good"),
+        "{text}"
     );
-    assert!(bar.shows("config-banner-open"));
+    let id = bar.rt.state.notices[0].id;
+    assert!(bar.shows(&format!("notice-{id}-action")));
+    assert_eq!(bar.rt.find("page-area").unwrap(), page);
+    // Another mistake takes its place, and a closed one stays away.
+    bar.rt.update(move |s, _| s.config_error = broken(9));
+    bar.frame();
+    bar.frame();
+    assert!(told(&bar).len() == 1 && told(&bar)[0].contains("line 9"));
+    let id = bar.rt.state.notices[0].id;
+    bar.click(&format!("notice-{id}-close"));
+    bar.frame();
+    assert!(told(&bar).is_empty());
+    // Solved while it shows.
+    bar.rt.update(move |s, _| s.config_error = broken(4));
+    bar.frame();
+    bar.frame();
+    bar.rt.update(|s, _| s.config_error = None);
+    bar.frame();
+    bar.frame();
+    assert!(told(&bar).is_empty());
 }
 
 #[test]

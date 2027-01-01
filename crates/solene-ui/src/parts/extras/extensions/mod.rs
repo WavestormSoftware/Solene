@@ -21,7 +21,7 @@ pub(super) use defaults::at_start;
 pub(crate) use defaults::{declined, end_quiet, forget, is_quiet};
 pub(super) use manager::page;
 pub(crate) use panels::{sidebar_on_left, sidebar_panel};
-pub(crate) use stores::{has_strip, is_taken, strip, take_download};
+pub(crate) use stores::{card as store_offer, is_taken, take_download};
 
 #[derive(Default)]
 pub(super) struct Ui {

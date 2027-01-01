@@ -7,23 +7,22 @@
 //! - `address`: the field and the panel under the lock; `edit`: typing in it.
 //! - `omnibox`: suggestions for any address field. The start page uses it too.
 //! - `menus`: main menu, extensions, your data, pages behind and ahead.
-//! - `banner`: a settings file or theme with a mistake.
+//! - `problem`: tells of a settings file or theme with a mistake.
 
 mod address;
-mod banner;
-pub(crate) use banner::HEIGHT as BANNER_HEIGHT;
 mod buttons;
 mod edit;
 mod menus;
 #[allow(unused)]
 pub(crate) mod omnibox;
 mod plan;
+mod problem;
 mod scenes;
 #[cfg(test)]
 mod tests;
 mod window_buttons;
 
-use rune::{Cx, El, Tx, col, row};
+use rune::{Cx, El, Tx, row};
 use solene_core::Place;
 use solene_engine::EngineEvent;
 use solene_services::omnibox::{Completion, Suggestion};
@@ -69,6 +68,7 @@ pub(crate) struct Ui {
     held: bool,
     /// Where the address field was right-clicked.
     menu_at: (f32, f32),
+    told: problem::Told,
 }
 
 pub(crate) fn action(s: &mut State, action: &str, tx: &mut Tx) -> bool {
@@ -101,6 +101,7 @@ pub(crate) fn event(_s: &mut State, _event: &EngineEvent) -> bool {
 }
 
 pub(crate) fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
+    problem::poll(s, tx);
     if s.parts.toolbar.wide == s.address_focused {
         return false;
     }
@@ -121,8 +122,7 @@ pub(crate) fn overlays(_s: &State, _t: &ThemeTokens, _cx: &mut Cx<Shell>) -> Vec
     Vec::new()
 }
 
-/// Everything above the page: the bar itself and what is wrong with the
-/// settings, if anything.
+/// The bar above the page.
 pub(crate) fn view(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
     let (width, _) = cx.window_size();
     let sides = window_buttons::sides(cx);
@@ -189,17 +189,5 @@ pub(crate) fn view(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
             bar = bar.portal(ui::ROOT, menus::panel(s, t, kind, &plan.hidden, anchor));
         }
     }
-    col()
-        .w_full()
-        .child(bar)
-        .children(banner::banners(s, t, width))
-        .children(crate::parts::extras::strip(s, t, width))
-}
-
-/// How much height [`view`] takes, for what is placed by window coordinates.
-pub(crate) fn height(s: &State) -> f32 {
-    let banners = usize::from(s.config_error.is_some())
-        + usize::from(s.theme_error.is_some())
-        + usize::from(crate::parts::extras::has_strip(s));
-    TOOLBAR_HEIGHT + banners as f32 * banner::HEIGHT
+    bar
 }
