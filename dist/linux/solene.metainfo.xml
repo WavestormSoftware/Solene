@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.wavestormsoftware.solene</id>
+  <name>Solene</name>
+  <summary>Calm web browser with the Ladybird engine</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MPL-2.0</project_license>
+  <developer id="io.github.wavestormsoftware">
+    <name>Wavestorm Software</name>
+  </developer>
+  <description>
+    <p>Solene has tabs in a sidebar, a start page that follows the sun, a blocker for ads and trackers, and runs extensions. It sends nothing about you to anyone.</p>
+    <p>It is young. Keep another browser next to it for sites that don't work yet.</p>
+  </description>
+  <launchable type="desktop-id">solene.desktop</launchable>
+  <url type="homepage">https://github.com/WavestormSoftware/Solene</url>
+  <url type="bugtracker">https://github.com/WavestormSoftware/Solene/issues</url>
+  <categories>
+    <category>Network</category>
+    <category>WebBrowser</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

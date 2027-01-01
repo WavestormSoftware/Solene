@@ -1,0 +1,34 @@
+# For the AUR as solene-bin. `dist/release.sh` fills in the version and checksum.
+pkgname=solene-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Calm web browser with the Ladybird engine'
+arch=('x86_64')
+url='https://github.com/WavestormSoftware/Solene'
+license=('MPL-2.0')
+depends=('glibc' 'gcc-libs' 'vulkan-icd-loader' 'libpulse' 'libdrm' 'libpipewire' 'libxkbcommon' 'libxkbcommon-x11'
+         'wayland' 'libx11' 'libxcb' 'hicolor-icon-theme')
+optdepends=('xdg-utils: open links in other programs'
+            'cups: print pages'
+            'org.freedesktop.secrets: save passwords')
+provides=('solene')
+conflicts=('solene')
+options=('!strip' '!debug')
+source=("solene-$pkgver.tar.zst::$url/releases/download/v$pkgver/solene-linux-x86_64.tar.zst")
+sha256sums=('@SHA256@')
+
+package() {
+    local files="$pkgdir/opt/solene/share/solene" icon size
+    mkdir -p "$pkgdir/opt" "$pkgdir/usr/bin"
+    cp -a --no-preserve=ownership solene "$pkgdir/opt/"
+    echo aur > "$pkgdir/opt/solene/package"
+    ln -s /opt/solene/bin/solene "$pkgdir/usr/bin/solene"
+    install -Dm644 "$files/solene.desktop" -t "$pkgdir/usr/share/applications/"
+    for icon in "$files"/icons/solene-*.png; do
+        size="${icon##*-}"
+        size="${size%.png}"
+        install -Dm644 "$icon" "$pkgdir/usr/share/icons/hicolor/${size}x$size/apps/solene.png"
+    done
+    install -Dm644 "$files/icons/solene.svg" -t "$pkgdir/usr/share/icons/hicolor/scalable/apps/"
+    install -Dm644 "$files/LICENSE" -t "$pkgdir/usr/share/licenses/$pkgname/"
+}
