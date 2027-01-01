@@ -1,6 +1,6 @@
 # Solene status
 
-Last updated: 1 January 2027, branch `engine-2026.53`, not merged yet. Older detail: `docs/history.md`.
+Last updated: 1 January 2027, version 0.1.0. Older detail: `docs/history.md`.
 
 ## Pins
 
@@ -12,10 +12,12 @@ Last updated: 1 January 2027, branch `engine-2026.53`, not merged yet. Older det
 
 ## Where we are
 
-Phases 0 to 5 are merged, with the second pass on phase 5, into
-`main`. Next is phase 6; don't start
-it without being asked.
+Phases 0 to 5 are done, and so is phase 6, the release. Of phase 7 the Windows build is
+done. `docs/building.md` tells how to make and publish a release.
 
+- Packages: `dist/`. Updates: `crates/solene-update` (files and signatures) and
+  `parts/updates` (when, and what you see). One Solene runs per profile; a second one
+  hands its page to the first (`crates/solene-ui/src/started.rs`).
 - Design: `docs/design.md` (Horizon). Work list with outcomes: `docs/ui-audit.md`.
 - All features, how each was tested, and all shortcuts: `docs/features.md`.
 - Themes: Neutral is the only built-in one. Settings, Theme creator makes others
@@ -128,9 +130,26 @@ target/solene-bridge/bridge-features                engine commands on local pag
   desktop, D-Bus or AT-SPI that the build container lacks.
 - A test extension opens a popup window from a web page and from a start page, hears that
   it closes, and sees both windows of a restored session. No process stays behind.
-- example.com, a long Wikipedia article and a video page load. The video was not played. Closing
-  a tab during its load and killing all page processes both leave Solene running.
 - Not tried: a passkey with a real Bitwarden account, and AddressSanitizer on the bridge.
+
+## Checked for 0.1.0
+
+On Linux, with the files of the release:
+
+| System | Installed from | Result |
+|---|---|---|
+| Ubuntu 24.04 | `.deb`, install script, uninstall | loads pages |
+| Debian 13 | `.deb` | loads pages |
+| Fedora 43 | `.rpm`, install script | loads pages, also without a graphics driver |
+| openSUSE Tumbleweed | `.rpm` | loads pages |
+| Arch | `PKGBUILD` | starts; the page was not seen there |
+
+- These ran in containers with a virtual screen, not on a real desktop of that system.
+- An update from a server on the same computer: found after a minute, installed, and after
+  "Restart" the new version runs with the same tabs.
+- A long Wikipedia article, a video that plays, a link from another app while Solene runs,
+  a file from this computer, switching tabs during a load, a killed page process, and
+  quitting with six pages open. No process stays behind.
 
 ## Notes for the next session
 

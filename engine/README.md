@@ -118,3 +118,12 @@ builds nothing when both files are there. A published SDK never changes.
 
 Commit the hash of a new SDK as `engine/checksums/<key>.sha256`. Checksums and the
 README are excluded from the workflow triggers.
+
+## Windows
+
+`engine/build-sdk-windows.sh` builds the same Ladybird with clang-cl, in the
+`engine-windows` workflow on a GitHub runner. It uses `engine/patches/` and then
+`engine/patches-windows/`. Its key contains the Linux key, so a change that only
+concerns Windows leaves the Linux SDK alone. The layout differs: libraries and helper
+programs are together in `bin/`, import libraries in `lib/`, and `deps/` has the OpenSSL
+headers and import libraries that the bridge needs. `dist/windows/fetch-engine.sh` downloads it.

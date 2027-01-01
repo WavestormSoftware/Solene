@@ -69,6 +69,14 @@ keyboard in the running browser with the real engine, in a private desktop.
 | Clear browsing data with a time range | works | real |  |
 | Notifications, location, camera questions | works | real | Camera only the question |
 
+## Installing and updating
+
+| Feature | State | Tested | Note |
+|---|---|---|---|
+| Updates by themselves, only told, or off | works | real | A package leaves it to the system |
+| Links and files from other apps open in the Solene that runs | works | real |  |
+| Install script, `.deb`, `.rpm`, `PKGBUILD` | works | real, in containers |  |
+
 ## Library
 
 | Feature | State | Tested | Note |

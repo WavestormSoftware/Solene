@@ -917,3 +917,12 @@ Ladybird `839165a3e293f736395ac4268ce3c5ea1f489e99`, SDK headers under
   `content_blocker_response`), so Solene's rule with `redirect=nooptext` answers it
   before uBlock Origin sees it. Patch 0010 allows that for POST.
 
+### Release notes (1 Jan 2027)
+
+- `rune::single_instance` (`rune-shell/src/open_url/instance.rs:76`) claims a socket or named
+  pipe; a later process hands over its arguments and gets `false`. They arrive in
+  `App::on_open_args` (`rune-host/src/app/hooks.rs:545`), which then has to raise the window
+  itself. `rune::release_instance` (`:173`) lets go of the name before the process ends.
+- Rune without a Vulkan driver draws with the CPU, and then a native surface stays blank.
+  `cx.gpu_adapter_info()` is `None` in that case, and Solene shows pages as plain pictures.
+- On Windows `Core::System` has no `unlink`; `FileSystem::remove` works on both.
