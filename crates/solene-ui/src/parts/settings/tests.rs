@@ -121,6 +121,44 @@ fn every_section_draws_and_is_accessible() {
     }
 }
 
+/// Several sections have rows made by hand, which a new setting can miss.
+#[test]
+fn every_setting_has_a_place_in_its_section() {
+    // What a setting needs before it does anything.
+    let dir = Dir::new(
+        "[appearance]\ntransparency = \"subtle\"\n[start]\nbackground = \"image\"\n\
+         [privacy]\ndns = \"custom\"\n[network]\nproxy = \"manual\"\n",
+    );
+    let mut page = Page::new(&dir, "general", TALL);
+    assert!(page.rt.state.config_store.last_error().is_none());
+    let mut missing = Vec::new();
+    for section in Section::ALL {
+        page.go(section.id());
+        let tree = page.rt.accessibility_tree();
+        let words: Vec<&str> = tree
+            .nodes
+            .iter()
+            .flat_map(|(_, node)| [node.label(), node.value()])
+            .flatten()
+            .collect();
+        for setting in SETTINGS.iter().filter(|one| one.section == *section) {
+            let there = match setting.key {
+                // Cards, and buttons to drag.
+                "appearance.mode" => page.rt.find("settings-mode-dark").is_some(),
+                "appearance.theme" => page.rt.find("settings-theme-neutral").is_some(),
+                "toolbar.left" | "toolbar.right" => page.rt.find("toolbar-editor").is_some(),
+                // Only there once the blocker told which lists it has.
+                "privacy.adblock_lists" | "privacy.adblock_custom" => true,
+                _ => words.contains(&setting.label),
+            };
+            if !there {
+                missing.push(setting.key);
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
 #[test]
 fn a_small_page_offers_its_sections_in_a_list() {
     let dir = Dir::new("");
