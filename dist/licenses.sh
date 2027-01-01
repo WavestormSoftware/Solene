@@ -16,9 +16,10 @@ HEAD
 
 used="$(cargo tree --locked -p solene "${options[@]}" -e normal --target "$target" --prefix none -f '{p}' \
     | sed -E 's/ v/ /; s/ \(.*//' | sort -u)"
+# No empty field: `read` takes two tabs for one.
 cargo metadata --locked --format-version 1 --filter-platform "$target" \
     | jq -r '.packages[] | select(.source != null)
-        | [.name, .version, (.license // "see its files"), (.repository // ""), .manifest_path] | @tsv' \
+        | [.name, .version, (.license // "see its files"), (.repository // "" | if . == "" then "(no address given)" else . end), .manifest_path] | @tsv' \
     | sort -u \
     | while IFS=$'\t' read -r name version license repository manifest; do
         grep -Fxq "$name $version" <<< "$used" || continue
