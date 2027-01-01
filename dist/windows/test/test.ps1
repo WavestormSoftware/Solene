@@ -60,6 +60,23 @@ Start-Solene 'https://www.rust-lang.org/'
 Start-Sleep 15
 Picture 'rust'
 
+# A video, and a download that starts by itself.
+Set-Content out\video.html @'
+<title>Video</title>
+<video id=v src="https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.webm" autoplay muted loop width=480></video>
+<a id=a download="solene-test.txt">file</a>
+<script>
+a.href = URL.createObjectURL(new Blob(["downloaded"]));
+setTimeout(() => a.click(), 1500);
+v.ontimeupdate = () => document.title = v.currentTime > 2 ? "Video plays" : document.title;
+</script>
+'@
+Start-Solene "`"$PWD\out\video.html`""
+Start-Sleep 12
+Picture 'video'
+Check 'a video plays' ((Main).MainWindowTitle -like '*Video plays*')
+Check 'a download arrives' (Test-Path "$HOME\Downloads\solene-test.txt")
+
 # Not while Solene runs, and not twice at once.
 $setup = Start-Process files\solene-windows-x86_64-setup.exe /S -PassThru
 Start-Sleep 8
@@ -74,6 +91,7 @@ Check 'a link brings no options' (-not (Test-Path C:\other))
 
 Quit
 Check 'no process stays' (-not (Ours))
+Check 'the extensions of Solene were added' (-not (Select-String -Path out\log-*.txt -Pattern "can't be added" -Quiet))
 Ours | ForEach-Object { Write-Host "     $($_.Name)"; Stop-Process $_.ProcessId -Force }
 
 if (Test-Path files\update.json) {
