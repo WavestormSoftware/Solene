@@ -121,7 +121,7 @@ jobs:
       # A failed run costs hours, so keep what helps to fix it without another one.
       - name: Keep build logs
         if: failure()
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: engine-windows-logs
           path: |
@@ -134,7 +134,7 @@ jobs:
 
       - name: Keep the staging tree
         if: failure()
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: engine-windows-stage
           path: C:\e\sdk
