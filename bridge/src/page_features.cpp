@@ -5,7 +5,7 @@
 
 #include <AK/AllOf.h>
 #include <LibCore/File.h>
-#include <LibCore/System.h>
+#include <LibFileSystem/FileSystem.h>
 #include <LibGfx/ImageFormats/PNGWriter.h>
 #include <LibURL/Parser.h>
 
@@ -33,7 +33,7 @@ ErrorOr<void> write_file(StringView path, ReadonlyBytes bytes)
     if (written.is_error()) {
         // Half a PDF is of no use to anyone.
         file->close();
-        (void)Core::System::unlink(path);
+        (void)FileSystem::remove(path, FileSystem::RecursionMode::Disallowed);
     }
     return written;
 }

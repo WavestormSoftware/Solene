@@ -39,7 +39,7 @@ bool BridgeEngine::is_superseded_resize(std::deque<QueuedCommand> const& batch, 
         auto view_id = batch[i].visit(
             [](protocol::Command const& command) { return command.visit([](auto const& value) { return view_id_of(value); }); },
             [](SilentFrameRelease const& release) { return release.view_id; },
-            [](Shutdown const&) { return 0ul; });
+            [](Shutdown const&) -> u64 { return 0; });
         if (view_id != resize->view_id)
             continue;
         // Any other command for this view must see the size it was sent after.

@@ -84,7 +84,11 @@ if (WIN32)
 endif()
 
 target_compile_features(solene_bridge PRIVATE cxx_std_23)
-target_compile_definitions(solene_bridge PRIVATE "SOLENE_BRIDGE_DEFAULT_SDK_DIR=\"${SOLENE_ENGINE_SDK}\"")
+# Where the engine is when the host doesn't say. Not in the cache, which would keep the folder of an older engine.
+if (NOT DEFINED SOLENE_BRIDGE_DEFAULT_SDK_DIR)
+    set(SOLENE_BRIDGE_DEFAULT_SDK_DIR "${SOLENE_ENGINE_SDK}")
+endif()
+target_compile_definitions(solene_bridge PRIVATE "SOLENE_BRIDGE_DEFAULT_SDK_DIR=\"${SOLENE_BRIDGE_DEFAULT_SDK_DIR}\"")
 target_include_directories(solene_bridge
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -111,7 +115,9 @@ target_link_libraries(solene_bridge PRIVATE
 )
 
 # During development the bridge lives outside the SDK. An installed one lies next to the engine's libraries.
-set(SOLENE_BRIDGE_RPATH "${SOLENE_ENGINE_SDK}/lib" CACHE STRING "Where the bridge looks for the engine's libraries")
+if (NOT DEFINED SOLENE_BRIDGE_RPATH)
+    set(SOLENE_BRIDGE_RPATH "${SOLENE_ENGINE_SDK}/lib")
+endif()
 set_target_properties(solene_bridge PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "${SOLENE_BRIDGE_RPATH}")
 
 option(SOLENE_BRIDGE_BUILD_TESTS "Build the headless bridge smoke test" ON)

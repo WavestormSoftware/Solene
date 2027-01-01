@@ -3,7 +3,7 @@
 #include "fetch.h"
 
 #include <AK/LexicalPath.h>
-#include <LibCore/System.h>
+#include <LibFileSystem/FileSystem.h>
 #include <LibURL/Parser.h>
 #include <LibWebCommon/Loader/UserAgent.h>
 
@@ -48,7 +48,7 @@ void HostFetch::cancel()
     // Only a download that ended well gave up its path.
     m_file = nullptr;
     if (auto path = move(m_path); path.has_value())
-        (void)Core::System::unlink(*path);
+        (void)FileSystem::remove(*path, FileSystem::RecursionMode::Disallowed);
 }
 
 void HostFetch::request()

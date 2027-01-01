@@ -54,7 +54,7 @@ fn main() {
         return;
     }
     if target_os != "linux" {
-        panic!("set SOLENE_BRIDGE_LIB_DIR for {target_os}; `cargo xtask dist windows` does that");
+        panic!("set SOLENE_BRIDGE_LIB_DIR for {target_os}; dist/build-windows.sh does that");
     }
 
     let build_dir = env::var_os("SOLENE_BRIDGE_BUILD_DIR")
@@ -82,6 +82,8 @@ fn main() {
         }
         configure
             .arg("-DCMAKE_BUILD_TYPE=Release")
+            // An older build kept these.
+            .args(["-USOLENE_BRIDGE_RPATH", "-USOLENE_BRIDGE_DEFAULT_SDK_DIR"])
             .arg(format!("-DSOLENE_ENGINE_SDK={}", sdk.display()));
         if fresh_configure && let Some(cxx) = selected_cxx() {
             configure.arg(format!("-DCMAKE_CXX_COMPILER={cxx}"));
