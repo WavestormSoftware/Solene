@@ -21,9 +21,11 @@ sdk="${SOLENE_WINDOWS_SDK:-$(dist/windows/fetch-engine.sh)}"
 [ -f "$xwin/DONE" ] || cargo xwin cache xwin
 
 say "Bridge"
-cmake -G Ninja -S bridge -B "$here/bridge" -DCMAKE_TOOLCHAIN_FILE="$root/dist/windows/toolchain.cmake" \
+# As a variable of the environment, because -DCMAKE_CXX_FLAGS replaces those of the toolchain file.
+maps="/clang:-ffile-prefix-map=$sdk=engine /clang:-ffile-prefix-map=$root=solene"
+CXXFLAGS="$maps" cmake --fresh -G Ninja -S bridge -B "$here/bridge" -DCMAKE_TOOLCHAIN_FILE="$root/dist/windows/toolchain.cmake" \
     -DXWIN="$xwin" -DCMAKE_BUILD_TYPE=Release -DSOLENE_ENGINE_SDK="$sdk" -DSOLENE_BRIDGE_BUILD_TESTS=OFF \
-    -DSOLENE_BRIDGE_DEFAULT_SDK_DIR=. -DCMAKE_CXX_FLAGS="-ffile-prefix-map=$sdk=engine -ffile-prefix-map=$root=solene" \
+    -DSOLENE_BRIDGE_DEFAULT_SDK_DIR=. \
     -DOPENSSL_ROOT_DIR="$sdk/deps" -DOPENSSL_INCLUDE_DIR="$sdk/deps/include" \
     -DLIB_EAY_RELEASE="$sdk/deps/lib/libcrypto.lib" -DSSL_EAY_RELEASE="$sdk/deps/lib/libssl.lib"
 cmake --build "$here/bridge"
@@ -32,7 +34,7 @@ say "Solene $version"
 commit="$(git rev-parse --short=9 HEAD)"
 [ -z "$(git status --porcelain)" ] || commit="$commit, changed"
 export CARGO_TARGET_DIR="$here/target" SOLENE_BRIDGE_LIB_DIR="$here/bridge" SOLENE_COMMIT="$commit"
-export RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo --remap-path-prefix=$root=solene"
+export RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo --remap-path-prefix=$root=solene --remap-path-prefix=$(rustc --print sysroot)=rust"
 cargo xwin build --release --locked --target "$target" -p solene --no-default-features --features real
 
 say "Files"

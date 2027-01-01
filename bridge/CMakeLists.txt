@@ -107,9 +107,13 @@ endif()
 target_link_libraries(solene_bridge PRIVATE
     Lagom::AK
     Lagom::Core
+    Lagom::Database
     Lagom::FileSystem
     Lagom::Gfx
+    Lagom::HTTP
     Lagom::IPC
+    Lagom::Requests
+    Lagom::Threading
     Lagom::URL
     Lagom::WebView
 )
