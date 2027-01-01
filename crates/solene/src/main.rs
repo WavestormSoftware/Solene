@@ -990,8 +990,8 @@ mod tests {
     #[test]
     fn theme_argument_accepts_both_forms() {
         assert_eq!(
-            theme_name_from_args(args(&["--mock", "--theme-name", "wavestorm"])),
-            Some("wavestorm".to_string())
+            theme_name_from_args(args(&["--mock", "--theme-name", "midnight"])),
+            Some("midnight".to_string())
         );
         assert_eq!(
             theme_name_from_args(args(&["--theme-name=neutral", "--mock"])),

@@ -826,7 +826,7 @@ Ladybird `839165a3e293f736395ac4268ce3c5ea1f489e99`, SDK headers under
   function so manual edits and Settings edits share one source of truth.
 - Theme files: `ConfigStore::themes_dir()` is `<config dir>/themes`; single
   TOML files are parsed by `solene_core::parse_theme_file` as data only:
-  optional `base = "neutral" | "dark" | "wavestorm"`, top-level booleans
+  optional `base = "neutral" | "dark"`, top-level booleans
   (`dark`, `square`, `uppercase_mono`, `grid_lines`), optional `spacing` scale
   0.8..=1.4, `[colors]` matching `ThemeTokens` fields as `#rrggbb`/`#rrggbbaa`,
   `[radii]` `radius_window/card/tab/address/button`, and `[fonts]` `sans`/`mono`.
@@ -836,7 +836,7 @@ Ladybird `839165a3e293f736395ac4268ce3c5ea1f489e99`, SDK headers under
   and keeps the last good tokens/fallback. File mtime changes are re-read on the
   config poll; Settings has a themes refresh action.
 - Built-in accents: `sunset` (default), `ocean`, `forest`, `amethyst`, `mono`
-  applied to neutral light/dark and Wavestorm; all accent/accent_text pairs
+  applied to neutral light/dark; all accent/accent_text pairs
   keep >= 4.5 contrast (unit-tested). `ThemeTokens` owns `String` name/fonts
   and `spacing` (default 1.0) while preserving existing built-in colours,
   radii and fonts exactly. `widgets::sp` scales layout paddings/gaps/row
@@ -865,11 +865,10 @@ Ladybird `839165a3e293f736395ac4268ce3c5ea1f489e99`, SDK headers under
   first. Overlays use Rune `.modal_tx(false, ...)` plus a hit-blocking scrim;
   `El::anchored(key, Side::Bottom, Align::End, 6.0)` anchors menus/popups.
   Horizontal tab strips use `row().scroll_x()` for overflow.
-- Custom theme colour-scheme caveat: `ThemeTokens.dark` reflects `dark = true`
-  for rendering, but `desired_color_scheme(config)` still requests Rune's window
-  color scheme from `appearance.mode` (and Wavestorm -> Dark); native
-  titlebar/widget tint may therefore follow the mode until that signature is
-  extended.
+- `State::desired_color_scheme()` follows a theme file that pins `dark`, else
+  `appearance.mode`.
+- `solene_core::update_theme_text` writes theme files line by line and keeps
+  comments. A file with inline tables or dotted keys is written anew.
 
 ### Default extensions notes (29 Dec 2026)
 

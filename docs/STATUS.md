@@ -1,6 +1,6 @@
 # Solene status
 
-Last updated: 30 December 2026, branch `main`. Older detail: `docs/history.md`.
+Last updated: 1 January 2027, branch `theme-creator`. Older detail: `docs/history.md`.
 
 ## Pins
 
@@ -18,6 +18,8 @@ it without being asked.
 
 - Design: `docs/design.md` (Horizon). Work list with outcomes: `docs/ui-audit.md`.
 - All features, how each was tested, and all shortcuts: `docs/features.md`.
+- Themes: Neutral is the only built-in one. Settings, Theme creator makes others
+  (`parts/settings/creator.rs`). Checked on the mock engine only.
 - Engine limits: `docs/engine-capabilities.md`.
 - uBlock Origin and Bitwarden (the Firefox versions) come with Solene. Code:
   `parts/extras/extensions/defaults.rs` and `solene-services/src/addons.rs`.
@@ -37,6 +39,9 @@ it without being asked.
 - **uBlock Origin and Bitwarden** are downloaded from Mozilla, so a first start
   without a network has neither until there is one. Bitwarden was tested against
   a self-hosted server, never with an account on bitwarden.com.
+- **Theme creator.** A theme has one set of colours, also when it follows the
+  system between light and dark. `sidebar_border` and `page_card_border` in a
+  theme file draw nothing. A theme file with `base = "wavestorm"` is an error now.
 - **Extension scripts** get only plain values from `wrappedJSObject`, no objects
   or functions. An extension that needs those doesn't work fully.
 - **Windows of extensions** show as tabs.
@@ -91,6 +96,10 @@ target/solene-bridge/bridge-features                engine commands on local pag
 
 ## Notes for the next session
 
+- Debug builds optimise the dependencies and, lightly, `solene-ui` (`Cargo.toml`).
+  Without it 60 pointer moves cost 1200 to 2200 ms of CPU, with it 150 to 210 ms
+  (1 January 2027, real window, mock and real engine). The version before the
+  theme creator measured the same as the one after it.
 - `--inspect-socket` works in debug builds only, and replaces file dialogs with
   virtual ones. Test real dialogs without it.
 - Inspector events skip the compositor. Test window dragging with real pointer input.

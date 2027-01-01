@@ -18,7 +18,6 @@ pub(crate) fn scenes() -> &'static [SceneEntry] {
 }
 
 static SCENES: &[SceneEntry] = &[
-    ("wavestorm", |s| scene_wavestorm(s)),
     ("horizontal-tabs", |s| scene_horizontal_tabs(s)),
     ("layout-wide", |s| scene_layout_wide(s)),
     ("settings", |s| scene_settings(s)),
@@ -106,10 +105,6 @@ pub(crate) fn scene_single_page(state: &mut State, title: &str, url: &str, load:
     state.pending_focus = None;
     state.focused_key = None;
     state.sync_address_text_now();
-}
-
-pub(crate) fn scene_wavestorm(state: &mut State) {
-    state.config.appearance.theme = "wavestorm".to_string();
 }
 
 pub(crate) fn scene_sidebar_collapsed(state: &mut State) {
@@ -416,7 +411,6 @@ pub(crate) fn scene_layout_wide(state: &mut State) {
     state.config.layout.sidebar_side = SidebarSide::Right;
     state.config.layout.sidebar_width = 320;
     state.config.toolbar.address_bar = solene_core::AddressBarLayout::Fill;
-    state.config.appearance.theme = "wavestorm".to_string();
 }
 
 pub(crate) fn scene_settings(state: &mut State) {

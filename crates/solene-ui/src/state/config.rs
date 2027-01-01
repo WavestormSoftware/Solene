@@ -10,14 +10,6 @@ pub(crate) fn color_scheme_for(mode: AppearanceMode) -> ColorScheme {
     }
 }
 
-pub(crate) fn desired_color_scheme(config: &Config) -> ColorScheme {
-    if config.appearance.theme.eq_ignore_ascii_case("wavestorm") {
-        ColorScheme::Dark
-    } else {
-        color_scheme_for(config.appearance.mode)
-    }
-}
-
 /// The window is on X11, where nothing blurs what lies behind it.
 pub(crate) fn is_x11() -> bool {
     let set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
@@ -25,6 +17,34 @@ pub(crate) fn is_x11() -> bool {
 }
 
 impl State {
+    /// The theme file in use: as it is now, or the last version without a mistake.
+    pub(crate) fn theme_file(&self) -> Option<&solene_core::ThemeFileConfig> {
+        let name = self.config.appearance.theme.trim();
+        let cache = self.settings.custom_theme.as_ref()?;
+        if crate::theme::is_builtin_theme(name) || cache.name != name {
+            return None;
+        }
+        match &cache.result {
+            CustomThemeResult::Ok(file) => Some(file),
+            CustomThemeResult::Err(_) => cache.last_good.as_ref(),
+        }
+    }
+
+    /// Light or dark, when the theme knows only one of them.
+    pub(crate) fn theme_pins_dark(&self) -> Option<bool> {
+        let file = self.theme_file()?;
+        let dark_base = (file.base.as_deref() == Some("dark")).then_some(true);
+        file.dark.or(dark_base)
+    }
+
+    pub(crate) fn desired_color_scheme(&self) -> ColorScheme {
+        match self.theme_pins_dark() {
+            Some(true) => ColorScheme::Dark,
+            Some(false) => ColorScheme::Light,
+            None => color_scheme_for(self.config.appearance.mode),
+        }
+    }
+
     /// Follow the transparency setting. The view keeps its solid colours until
     /// the window really is see-through.
     pub(crate) fn sync_transparency(&mut self, tx: &mut Tx) -> bool {
@@ -42,7 +62,10 @@ impl State {
     }
 
     /// How solid the shell should be. A theme file decides for itself.
-    fn wanted_alpha(&self, theme: &ThemeTokens) -> f32 {
+    pub(crate) fn wanted_alpha(&self, theme: &ThemeTokens) -> f32 {
+        if let Some(amount) = self.theme_file().and_then(|file| file.transparency) {
+            return crate::theme::shell_alpha(amount);
+        }
         if theme.shell_alpha < 1.0 {
             return theme.shell_alpha;
         }
@@ -89,39 +112,19 @@ impl State {
         dark
     }
 
-    fn theme_tokens(&self, system_dark: bool) -> ThemeTokens {
+    /// The theme as written, before the window settings.
+    pub(crate) fn theme_tokens(&self, system_dark: bool) -> ThemeTokens {
         let mode = self.config.appearance.mode;
         let accent = self.config.appearance.accent.as_str();
         let theme_name = self.config.appearance.theme.as_str();
-        if !crate::theme::is_builtin_theme(theme_name)
-            && let Some(cached) = &self.settings.custom_theme
-            && cached.name == theme_name
-        {
-            match &cached.result {
-                super::CustomThemeResult::Ok(file) => {
-                    return crate::theme::resolve_custom_theme(
-                        theme_name,
-                        file,
-                        mode,
-                        system_dark,
-                        accent,
-                    );
-                }
-                super::CustomThemeResult::Err(_) => {
-                    if let Some(last_good) = &cached.last_good {
-                        return crate::theme::resolve_custom_theme(
-                            theme_name,
-                            last_good,
-                            mode,
-                            system_dark,
-                            accent,
-                        );
-                    }
-                    let mut tokens = crate::theme::fallback_theme(mode, system_dark);
-                    tokens.apply_accent(accent);
-                    return tokens;
-                }
-            }
+        if let Some(file) = self.theme_file() {
+            return crate::theme::resolve_custom_theme(theme_name, file, mode, system_dark, accent);
+        }
+        let cache = self.settings.custom_theme.as_ref();
+        if cache.is_some_and(|cache| cache.name == theme_name) {
+            let mut tokens = crate::theme::fallback_theme(mode, system_dark);
+            tokens.apply_accent(accent);
+            return tokens;
         }
         if crate::theme::is_builtin_theme(theme_name) {
             let mut tokens = crate::theme::resolve_theme_with_dir(
@@ -152,11 +155,8 @@ impl State {
 
     pub(crate) fn set_theme_override(&mut self, theme: &str) {
         self.config.appearance.theme = theme.to_string();
-        self.applied_appearance = (
-            self.config.appearance.mode,
-            theme.eq_ignore_ascii_case("wavestorm"),
-        );
         let _ = self.refresh_theme();
+        self.applied_scheme = self.desired_color_scheme();
     }
 
     pub(crate) fn apply_config_reload(&mut self, result: ReloadResult) -> bool {

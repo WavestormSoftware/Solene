@@ -204,7 +204,7 @@ pub(crate) struct State {
     held_page_keys: Vec<HeldPageKey>,
     wheel_gesture_active: bool,
     next_config_check: f64,
-    applied_appearance: (AppearanceMode, bool),
+    applied_scheme: ColorScheme,
     pub viewport: ViewportSize,
     pub extensions: ExtensionsUi,
     pub(crate) dialogs: DialogsState,
@@ -326,10 +326,7 @@ impl State {
     ) -> Self {
         let config = config_store.config().clone();
         let config_error = config_store.last_error().cloned();
-        let applied_appearance = (
-            config.appearance.mode,
-            config.appearance.theme.eq_ignore_ascii_case("wavestorm"),
-        );
+        let applied_scheme = color_scheme_for(config.appearance.mode);
         let initial_viewport = initial_viewport_for_config(&config);
         let buffer_recycler = engine.cpu_buffer_recycler();
         let plane_recycler: Option<Arc<dyn PlaneRecycler>> = buffer_recycler
@@ -337,7 +334,7 @@ impl State {
             .map(|recycler| Arc::new(EnginePlaneRecycler(Arc::clone(recycler))) as _);
         let mut state = Self {
             browser: BrowserState::new(),
-            applied_appearance,
+            applied_scheme,
             frameless_revealed: !config.layout.frameless,
             config,
             config_store,
@@ -1159,16 +1156,10 @@ impl State {
             tx.focus(key, true);
             changed = true;
         }
-        let appearance = (
-            self.config.appearance.mode,
-            self.config
-                .appearance
-                .theme
-                .eq_ignore_ascii_case("wavestorm"),
-        );
-        if appearance != self.applied_appearance {
-            self.applied_appearance = appearance;
-            tx.set_color_scheme(desired_color_scheme(&self.config));
+        let scheme = self.desired_color_scheme();
+        if scheme != self.applied_scheme {
+            self.applied_scheme = scheme;
+            tx.set_color_scheme(scheme);
             changed = true;
         }
         if t >= self.next_config_check {

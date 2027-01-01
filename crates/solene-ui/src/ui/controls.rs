@@ -92,6 +92,8 @@ pub(crate) struct IconButton {
     /// Its menu or panel is open, or what it switches is on.
     pub active: bool,
     pub color: Option<Color>,
+    /// It lies on the toolbar or beside the tabs, which have their own ink.
+    pub shell: bool,
     pub keys: Option<String>,
     pub side: Side,
 }
@@ -110,6 +112,7 @@ impl IconButton {
             enabled: true,
             active: false,
             color: None,
+            shell: false,
             keys: None,
             side: Side::Bottom,
         }
@@ -132,6 +135,10 @@ impl IconButton {
         self.active = active;
         self
     }
+    pub(crate) fn on_shell(mut self, shell: bool) -> Self {
+        self.shell = shell;
+        self
+    }
     pub(crate) fn color(mut self, color: Color) -> Self {
         self.color = Some(color);
         self
@@ -151,10 +158,11 @@ impl IconButton {
         } else {
             Color::TRANSPARENT
         };
-        let ink = self.color.unwrap_or(if self.active {
-            t.text
-        } else {
-            t.tab_text_muted
+        let ink = self.color.unwrap_or(match (self.shell, self.active) {
+            (true, true) => t.tab_text,
+            (true, false) => t.tab_text_muted,
+            (false, true) => t.text,
+            (false, false) => t.text_secondary,
         });
         let corner = if self.size < CONTROL {
             t.radius_button * 0.8

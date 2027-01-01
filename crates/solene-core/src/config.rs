@@ -727,12 +727,10 @@ pub fn parse_theme_file(source: &str) -> Result<ThemeFileConfig, ConfigError> {
     let base = match raw.base {
         Some(base) => {
             let value = base.get_ref().as_str();
-            if !matches!(value, "neutral" | "dark" | "wavestorm") {
+            if !matches!(value, "neutral" | "dark") {
                 return Err(ConfigError::new(
                     Some(line_number(source, base.span().start)),
-                    format!(
-                        "invalid theme base `{value}`; expected one of: `neutral`, `dark`, `wavestorm`"
-                    ),
+                    format!("invalid theme base `{value}`; expected one of: `neutral`, `dark`"),
                 ));
             }
             Some(value.to_string())
@@ -1391,7 +1389,7 @@ bangs = false
 
 [appearance]
 mode = "dark"
-theme = "wavestorm"
+theme = "midnight"
 density = "compact"
 accent = "pink"
 
@@ -1475,7 +1473,7 @@ page_card = false
         assert_eq!(config.toolbar.address_bar, AddressBarLayout::Fill);
         assert_eq!(config.toolbar.address_shows, AddressShows::Full);
         assert_eq!(config.appearance.mode, AppearanceMode::Dark);
-        assert_eq!(config.appearance.theme, "wavestorm");
+        assert_eq!(config.appearance.theme, "midnight");
         assert_eq!(config.appearance.density, Density::Compact);
         assert_eq!(config.appearance.accent, "pink");
         assert_eq!(config.search.default, "duckduckgo");

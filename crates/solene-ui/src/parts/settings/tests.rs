@@ -22,6 +22,12 @@ impl Dir {
     fn file(&self) -> PathBuf {
         self.0.join("solene.toml")
     }
+    fn theme(&self, name: &str, text: &str) {
+        std::fs::write(self.0.join(format!("themes/{name}.toml")), text).unwrap();
+    }
+    fn theme_text(&self, name: &str) -> String {
+        std::fs::read_to_string(self.0.join(format!("themes/{name}.toml"))).unwrap_or_default()
+    }
     fn saved(&self) -> String {
         std::fs::read_to_string(self.file()).unwrap()
     }
@@ -42,6 +48,7 @@ impl Page {
     fn new(dir: &Dir, section: &str, size: (f32, f32)) -> Self {
         let mut s = fake_state().0;
         s.config_store = ConfigStore::new(dir.file());
+        s.config = s.config_store.config().clone();
         s.reload_config_from_disk();
         scene(&mut s, section);
         let mut rt = Runtime::new(
@@ -85,12 +92,14 @@ impl Page {
     }
 }
 
+const SHARP: &str = "dark = true\nsquare = true\nuppercase_mono = true\ngrid_lines = true\n";
 const TALL: (f32, f32) = (1280.0, 2600.0);
 
 #[test]
 fn every_section_draws_and_is_accessible() {
-    for theme in ["neutral", "wavestorm"] {
+    for theme in ["neutral", "sharp"] {
         let dir = Dir::new(&format!("[appearance]\ntheme = \"{theme}\"\n"));
+        dir.theme("sharp", SHARP);
         let mut page = Page::new(&dir, "general", TALL);
         for section in Section::ALL {
             page.go(section.id());
@@ -127,6 +136,7 @@ fn controls_save_at_once_and_keep_the_comments() {
     let dir = Dir::new(
         "# my own words\n[layout]\nsidebar_width = 240 # wide\n[appearance]\nmode = \"light\" # day\n",
     );
+    dir.theme("sharp", SHARP);
     let mut page = Page::new(&dir, "tabs", TALL);
     page.click("set-layout-sidebar-side-right");
     page.click("set-layout-collapsed");
@@ -137,7 +147,7 @@ fn controls_save_at_once_and_keep_the_comments() {
     page.click("set-appearance-density-roomy");
     page.click("settings-mode-dark");
     page.click("set-layout-page-card");
-    page.click("settings-theme-wavestorm");
+    page.click("settings-theme-sharp");
     assert!(page.rt.find("settings-mode-dark").is_none());
     page.go("search");
     page.click("set-search-default");
@@ -147,11 +157,11 @@ fn controls_save_at_once_and_keep_the_comments() {
     assert_eq!(config.appearance.accent, "ocean");
     assert_eq!(config.appearance.density, Density::Roomy);
     assert_eq!(config.appearance.mode, AppearanceMode::Dark);
-    assert_eq!(config.appearance.theme, "wavestorm");
+    assert_eq!(config.appearance.theme, "sharp");
     assert_eq!(config.search.default, "kagi");
     assert!(!config.layout.page_card && !config.search.bangs);
     let saved = dir.saved();
-    for words in ["# my own words", "# wide", "# day", "theme = \"wavestorm\""] {
+    for words in ["# my own words", "# wide", "# day", "theme = \"sharp\""] {
         assert!(saved.contains(words), "{words}: {saved}");
     }
     let again = ConfigStore::new(dir.file());
@@ -327,4 +337,175 @@ fn the_transparency_setting_makes_the_window_see_through() {
     assert!(strong < subtle && subtle < 1.0, "{strong} {subtle}");
     page.click("set-appearance-transparency-off");
     assert_eq!(page.rt.state.tokens(true).shell_alpha, 1.0);
+}
+
+/// A colour as the whole window uses it.
+fn used(page: &Page, field: &str) -> rune::Color {
+    *page.rt.state.tokens(true).color_mut(field).unwrap()
+}
+
+fn hex(text: &str) -> rune::Color {
+    rune::color::hex(text).unwrap()
+}
+
+fn write_color(page: &mut Page, text: &str) {
+    page.rt.update(|s, _| {
+        s.popover.as_ref().expect("the chooser is open");
+    });
+    page.click("theme-picker-hex");
+    page.press(Key::Command('a'), true);
+    page.press(Key::Text(text.into()), false);
+    page.run();
+}
+
+const LONG: (f32, f32) = (1280.0, 5200.0);
+
+#[test]
+fn a_theme_is_made_from_nothing() {
+    let dir = Dir::new("# mine\n");
+    let mut page = Page::new(&dir, "themes", LONG);
+    assert!(page.rt.find("theme-name").is_none());
+    page.click("theme-new");
+    assert_eq!(page.config().appearance.theme, "My theme");
+    assert!(dir.saved().contains("# mine"));
+    page.click("theme-color-window-bg");
+    write_color(&mut page, "#102040");
+    // The toolbar follows, and the file has only what was chosen.
+    assert_eq!(used(&page, "toolbar_bg"), hex("#102040"));
+    page.press(Key::Escape, false);
+    assert!(page.rt.find("theme-picker-hex").is_none());
+    page.click("theme-capitals");
+    page.click("theme-square");
+    page.click("theme-grid");
+    page.run();
+    let text = dir.theme_text("My theme");
+    for line in [
+        "window_bg = \"#102040\"",
+        "square = true",
+        "uppercase_mono = true",
+        "grid_lines = true",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+    assert!(!text.contains("toolbar_bg"), "{text}");
+    // Corners do nothing in a square theme.
+    assert!(page.rt.find("theme-radius-card").is_none());
+}
+
+#[test]
+fn every_colour_can_be_chosen_and_taken_back() {
+    let dir = Dir::new("[appearance]\ntheme = \"one\"\n");
+    dir.theme("one", "# keep me\ndark = true\n");
+    let mut page = Page::new(&dir, "themes", LONG);
+    page.click("theme-more");
+    // These two draw nothing of their own.
+    let idle = ["sidebar_border", "page_card_border"];
+    for field in solene_core::THEME_COLOR_FIELDS {
+        let key = format!("theme-color-{}", field.replace('_', "-"));
+        assert_ne!(page.rt.find(&key).is_some(), idle.contains(field), "{key}");
+        page.rt
+            .update(|s, _| creator::set_color(s, field, "#4a3c9f".to_string()));
+        assert_eq!(used(&page, field), hex("#4a3c9f"), "{field}");
+    }
+    page.run();
+    for field in ["divider", "raised"] {
+        page.click(&format!("theme-color-{field}-reset"));
+        assert!(!dir.theme_text("one").contains(field));
+    }
+    // A see-through colour stays see-through.
+    page.click("theme-color-divider");
+    write_color(&mut page, "#ff0000");
+    page.press(Key::Escape, false);
+    assert!(dir.theme_text("one").contains("divider = \"#ff000017\""));
+    assert!(dir.theme_text("one").contains("# keep me"));
+}
+
+#[test]
+fn undo_takes_back_one_step_at_a_time() {
+    let dir = Dir::new("[appearance]\ntheme = \"one\"\n");
+    dir.theme("one", "dark = true\n");
+    let mut page = Page::new(&dir, "themes", LONG);
+    page.click("theme-color-accent");
+    write_color(&mut page, "#00ff00");
+    page.press(Key::Escape, false);
+    page.click("theme-square");
+    page.click("theme-undo");
+    assert!(!page.rt.state.tokens(true).square);
+    assert_eq!(used(&page, "accent"), hex("#00ff00"));
+    page.click("theme-undo");
+    assert_eq!(used(&page, "accent"), ThemeTokens::neutral_dark().accent);
+    page.run();
+    assert!(!dir.theme_text("one").contains("accent"));
+}
+
+#[test]
+fn faint_text_is_named_and_mended() {
+    let dir = Dir::new("[appearance]\ntheme = \"one\"\n");
+    dir.theme(
+        "one",
+        "dark = false\n[colors]\nwindow_bg = \"#101010\"\npage_card_bg = \"#202020\"\naccent = \"#252525\"\n",
+    );
+    let mut page = Page::new(&dir, "themes", LONG);
+    page.click("theme-readable");
+    assert!(page.rt.find("theme-warning").is_none());
+    let t = page.rt.state.tokens(false);
+    assert!(crate::theme::faint(&t).is_empty());
+    page.click("theme-undo");
+    assert!(page.rt.find("theme-warning").is_some());
+}
+
+#[test]
+fn themes_are_renamed_copied_and_deleted() {
+    let dir = Dir::new("[appearance]\ntheme = \"one\"\n");
+    dir.theme("one", "dark = true\n");
+    dir.theme("two", "dark = true\n");
+    let mut page = Page::new(&dir, "themes", LONG);
+    let name = |page: &mut Page, text: &str| {
+        page.click("theme-name");
+        page.press(Key::Command('a'), true);
+        page.press(Key::Text(text.into()), false);
+        page.press(Key::Enter, false);
+    };
+    for wrong in ["Two", "a/b", "neutral"] {
+        name(&mut page, wrong);
+        assert_eq!(page.config().appearance.theme, "one", "{wrong}");
+    }
+    name(&mut page, "Dusk");
+    assert_eq!(page.config().appearance.theme, "Dusk");
+    assert!(dir.theme_text("one").is_empty() && !dir.theme_text("Dusk").is_empty());
+    page.click("theme-duplicate");
+    assert_eq!(page.config().appearance.theme, "Dusk copy");
+    page.rt.click("theme-delete");
+    // At once: the clock of a click isn't the one of the frames here.
+    let undo = page.rt.state.notices.last().unwrap().action.as_ref();
+    let undo = undo.unwrap().run.clone();
+    page.run();
+    assert_eq!(page.config().appearance.theme, "neutral");
+    assert!(dir.theme_text("Dusk copy").is_empty());
+    page.rt.update(move |s, tx| undo(s, tx));
+    page.run();
+    assert_eq!(page.config().appearance.theme, "Dusk copy");
+    assert!(!dir.theme_text("Dusk copy").is_empty());
+}
+
+#[test]
+fn a_change_just_before_the_end_is_kept() {
+    let dir = Dir::new("[appearance]\ntheme = \"one\"\n");
+    dir.theme("one", "dark = true\n");
+    let mut page = Page::new(&dir, "themes", LONG);
+    page.rt.click("theme-square");
+    assert!(!dir.theme_text("one").contains("square"));
+    page.rt.update(|s, _| s.window_closed());
+    assert!(dir.theme_text("one").contains("square = true"));
+}
+
+#[test]
+fn a_dark_page_makes_a_dark_theme() {
+    let dir = Dir::new("[appearance]\ntheme = \"one\"\n");
+    dir.theme("one", "dark = false\n");
+    let mut page = Page::new(&dir, "themes", LONG);
+    page.click("theme-color-page-card-bg");
+    write_color(&mut page, "#201a30");
+    let t = page.rt.state.tokens(false);
+    assert!(t.dark && crate::theme::faint(&t).is_empty());
 }

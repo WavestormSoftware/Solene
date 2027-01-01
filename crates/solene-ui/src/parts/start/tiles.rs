@@ -43,7 +43,7 @@ impl Look<'_> {
         if self.plain && !self.t.square {
             self.t.address_bg
         } else if self.t.square {
-            self.t.address_bg.alpha(0.92)
+            crate::theme::blend(self.t.address_bg, self.t.page_card_bg).alpha(0.92)
         } else if self.ink.is_light() {
             Color::WHITE.alpha(0.15)
         } else {

@@ -108,6 +108,7 @@ fn allowed(layout: Layout, can: &WindowActions) -> (Vec<WindowButton>, Vec<Windo
 pub(super) fn build(t: &ThemeTokens, button: WindowButton, maximized: bool) -> El {
     match button {
         WindowButton::Minimize => IconButton::new("tb-minimize", "Minimize", &icons::MINUS)
+            .on_shell(true)
             .build(t, |_, tx| tx.minimize()),
         WindowButton::Maximize => {
             let (name, icon) = if maximized {

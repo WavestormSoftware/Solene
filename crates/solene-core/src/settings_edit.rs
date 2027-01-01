@@ -37,7 +37,7 @@ fn format_value(value: &Value) -> String {
     }
 }
 
-fn quote(value: &str) -> String {
+pub(crate) fn quote(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('"');
     for ch in value.chars() {
@@ -148,7 +148,7 @@ fn known_value(section: &str, key: &str, config: &Config) -> Option<String> {
 }
 
 #[derive(Debug, Clone, Default)]
-struct ScanState {
+pub(crate) struct ScanState {
     single_basic: bool,
     single_literal: bool,
     multi_basic: bool,
@@ -159,7 +159,7 @@ struct ScanState {
 
 /// Scan one line of a TOML value, updating string/bracket state. Returns the
 /// byte offset of a comment outside strings on this line.
-fn scan_value_line(state: &mut ScanState, line: &str, start: usize) -> Option<usize> {
+pub(crate) fn scan_value_line(state: &mut ScanState, line: &str, start: usize) -> Option<usize> {
     let bytes = line.as_bytes();
     let mut i = start.min(bytes.len());
     while i < bytes.len() {
@@ -260,7 +260,7 @@ fn scan_complete(state: &ScanState) -> bool {
     !state.multi_basic && !state.multi_literal && state.depth <= 0
 }
 
-fn parse_section_header(line: &str) -> Option<String> {
+pub(crate) fn parse_section_header(line: &str) -> Option<String> {
     let trimmed = line.trim();
     if !trimmed.starts_with('[') {
         return None;
@@ -290,7 +290,7 @@ fn parse_section_header(line: &str) -> Option<String> {
 }
 
 /// Find the `=` that separates a key from its value, skipping quoted keys.
-fn find_key_equals(line: &str) -> Option<(usize, String)> {
+pub(crate) fn find_key_equals(line: &str) -> Option<(usize, String)> {
     let bytes = line.as_bytes();
     let mut i = 0;
     while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
@@ -384,7 +384,7 @@ fn unescape_basic(inner: &str) -> Option<String> {
     Some(out)
 }
 
-fn parse_key_token(token: &str) -> Option<String> {
+pub(crate) fn parse_key_token(token: &str) -> Option<String> {
     if let Some(rest) = token.strip_prefix('"') {
         let inner = rest.strip_suffix('"')?;
         return unescape_basic(inner);
@@ -728,7 +728,7 @@ mod tests {
         config.toolbar.address_bar = AddressBarLayout::Fill;
         config.toolbar.address_shows = AddressShows::Full;
         config.appearance.mode = AppearanceMode::Dark;
-        config.appearance.theme = "wavestorm".to_string();
+        config.appearance.theme = "midnight".to_string();
         config.appearance.density = Density::Compact;
         config.appearance.accent = "ocean".to_string();
         config.search.default = "kagi".to_string();
@@ -770,7 +770,7 @@ value = "untouched" # unknown section comment
         config.search.bangs = false;
         config.search.suggestions = true;
         config.appearance.mode = AppearanceMode::Dark;
-        config.appearance.theme = "wavestorm".to_string();
+        config.appearance.theme = "midnight".to_string();
         let updated = update_config_text(existing, &config);
 
         assert!(updated.contains("# top comment"));
@@ -966,7 +966,7 @@ theme = "neutral"
         let mut store = ConfigStore::new(&path);
         let mut config = store.config().clone();
         config.layout.sidebar_width = 300;
-        config.appearance.theme = "wavestorm".to_string();
+        config.appearance.theme = "midnight".to_string();
         config
             .keys
             .insert("alt+x".to_string(), "tab.close".to_string());
@@ -976,7 +976,7 @@ theme = "neutral"
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("# my config"));
         assert!(text.contains("sidebar_width = 300 # keep"));
-        assert!(text.contains("theme = \"wavestorm\""));
+        assert!(text.contains("theme = \"midnight\""));
         assert!(text.contains("\"alt+x\" = \"tab.close\""));
         assert_eq!(parse_config(&text).unwrap(), config);
         // Subsequent reloads see the saved state without parsing again.
@@ -1050,7 +1050,7 @@ theme = "neutral"
     fn unknown_theme_file_parser_cases() {
         use crate::config::parse_theme_file;
         let valid = r##"
-base = "wavestorm"
+base = "dark"
 dark = false
 square = false
 uppercase_mono = false
@@ -1066,7 +1066,7 @@ sans = "Inter"
 mono = "JetBrains Mono"
 "##;
         let parsed = parse_theme_file(valid).unwrap();
-        assert_eq!(parsed.base.as_deref(), Some("wavestorm"));
+        assert_eq!(parsed.base.as_deref(), Some("dark"));
         assert_eq!(parsed.dark, Some(false));
         assert_eq!(parsed.spacing, Some(1.2));
         assert_eq!(
@@ -1123,7 +1123,7 @@ mono = "JetBrains Mono"
         let mut store = ConfigStore::new(&path);
         assert!(store.last_error().is_none());
         let mut config = store.config().clone();
-        config.appearance.theme = "wavestorm".to_string();
+        config.appearance.theme = "midnight".to_string();
         config
             .keys
             .insert("alt+x".to_string(), "tab.close".to_string());
@@ -1136,7 +1136,7 @@ mono = "JetBrains Mono"
         assert!(text.contains("# keys comment"));
         let parsed = parse_config(&text).unwrap();
         assert_eq!(parsed, config);
-        assert_eq!(parsed.appearance.theme, "wavestorm");
+        assert_eq!(parsed.appearance.theme, "midnight");
         assert_eq!(
             parsed.keys.get("alt+x").map(String::as_str),
             Some("tab.close")

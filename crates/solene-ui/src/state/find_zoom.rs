@@ -619,7 +619,7 @@ mod tests {
             "--profile-dir=/tmp/profile",
             "https://other.example/",
             "--theme-name",
-            "wavestorm",
+            "midnight",
         ]
         .iter()
         .map(|value| (*value).to_string())
@@ -633,7 +633,7 @@ mod tests {
                 "/tmp/solene.toml",
                 "--profile-dir=/tmp/profile",
                 "--theme-name",
-                "wavestorm",
+                "midnight",
                 "--private",
             ]
         );

@@ -479,7 +479,7 @@ mod page {
 
     #[test]
     fn the_square_theme_can_be_read_too() {
-        let t = ThemeTokens::wavestorm();
+        let t = ThemeTokens::sharp();
         let sky = sky_of(1_775_390_400, &SPOTS[0]);
         let place = Place::new(1080.0, 750.0, &sky);
         for y in [297.0, 600.0, 700.0] {

@@ -25,7 +25,7 @@ fn config_failures_keep_last_good_settings_and_recover() {
     assert_eq!(state.config.layout.sidebar_width, 250);
 
     file.write(
-        "[layout]\nsidebar_width = 300\ncollapsed = true\nframeless = true\n[appearance]\ntheme = \"wavestorm\"\n",
+        "[layout]\nsidebar_width = 300\ncollapsed = true\nframeless = true\n[appearance]\ntheme = \"midnight\"\n",
     );
     let result = state.config_store.reload();
     assert_eq!(result, ReloadResult::Reloaded);
@@ -33,12 +33,11 @@ fn config_failures_keep_last_good_settings_and_recover() {
     assert_eq!(state.config.layout.sidebar_width, 300);
     assert!(state.config.layout.collapsed);
     assert!(state.config.layout.frameless);
-    assert_eq!(state.config.appearance.theme, "wavestorm");
+    assert_eq!(state.config.appearance.theme, "midnight");
     assert!(state.config_error.is_none());
     assert_eq!(state.sidebar_width_override, None);
     assert_eq!(state.effective_sidebar_width(), SIDEBAR_COLLAPSED);
     assert!(!state.frameless_revealed);
-    assert_eq!(desired_color_scheme(&state.config), ColorScheme::Dark);
 
     let bad_initial = TempConfig::new("[layout]\nsidebar_width = 5\n");
     let (engine, _, _) = FakeEngine::new();
@@ -56,17 +55,39 @@ fn config_failures_keep_last_good_settings_and_recover() {
 
 #[test]
 fn color_scheme_tracks_theme_and_mode() {
-    let mut config = Config::default();
-    assert_eq!(desired_color_scheme(&config), ColorScheme::System);
-    config.appearance.mode = AppearanceMode::Light;
-    assert_eq!(desired_color_scheme(&config), ColorScheme::Light);
-    config.appearance.mode = AppearanceMode::Dark;
-    assert_eq!(desired_color_scheme(&config), ColorScheme::Dark);
-    config.appearance.mode = AppearanceMode::System;
-    config.appearance.theme = "wavestorm".to_string();
-    assert_eq!(desired_color_scheme(&config), ColorScheme::Dark);
-    assert_eq!(
-        color_scheme_for(AppearanceMode::System),
-        ColorScheme::System
-    );
+    let (mut state, _, _) = fake_state();
+    let path = state.config_store.path().to_path_buf();
+    let dir = path.with_extension("themes-test");
+    std::fs::create_dir_all(dir.join("themes")).unwrap();
+    state.config_store = ConfigStore::new(dir.join("solene.toml"));
+    assert_eq!(state.desired_color_scheme(), ColorScheme::System);
+    state.config.appearance.mode = AppearanceMode::Light;
+    assert_eq!(state.desired_color_scheme(), ColorScheme::Light);
+    state.config.appearance.mode = AppearanceMode::Dark;
+    assert_eq!(state.desired_color_scheme(), ColorScheme::Dark);
+    // A theme that knows only one of them decides.
+    for (text, scheme) in [
+        ("dark = false\n", ColorScheme::Light),
+        ("base = \"dark\"\n", ColorScheme::Dark),
+        ("square = true\n", ColorScheme::System),
+    ] {
+        state.config.appearance.mode = AppearanceMode::System;
+        std::fs::write(dir.join("themes/midnight.toml"), text).unwrap();
+        state.config.appearance.theme = "midnight".to_string();
+        state.refresh_themes_from_disk();
+        assert_eq!(state.desired_color_scheme(), scheme, "{text}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_theme_that_is_gone_is_no_mistake() {
+    let (mut state, _, _) = fake_state();
+    state.config.appearance.theme = "wavestorm".to_string();
+    state.refresh_theme();
+    assert!(state.theme_error.is_none());
+    assert!(!state.tokens(false).dark && state.tokens(true).dark);
+    state.config.appearance.theme = "missing".to_string();
+    state.refresh_theme();
+    assert!(state.theme_error.is_some());
 }

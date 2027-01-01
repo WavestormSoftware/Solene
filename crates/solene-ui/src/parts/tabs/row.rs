@@ -346,7 +346,7 @@ impl Tab<'_> {
             .fill(if self.active {
                 t.tab_active_bg
             } else {
-                t.window_bg
+                t.sidebar_bg
             })
             .child(ui::glyph(icon, 11.0, t.tab_text))
             .a11y_hidden()

@@ -44,6 +44,7 @@ pub(crate) fn button(s: &State, t: &ThemeTokens) -> Option<El> {
         (many, _) => format!("Downloading {many} files"),
     };
     let mut icon = IconButton::new(BUTTON, name, &icons::ARROW_DOWN)
+        .on_shell(true)
         .action(s, "downloads.open")
         .active(open);
     if !busy {

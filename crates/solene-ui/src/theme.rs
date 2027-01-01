@@ -11,7 +11,7 @@ use rune::{Color, Spring};
 use solene_core::{AppearanceMode, ThemeFileConfig, parse_theme_file};
 
 /// Built-in accent choices: `(config id, display label)`. `sunset` is the
-/// default used by the base `neutral_light`/`neutral_dark`/`wavestorm` tokens.
+/// default used by the base `neutral_light`/`neutral_dark` tokens.
 pub const ACCENTS: &[(&str, &str)] = &[
     ("sunset", "Sunset"),
     ("ocean", "Ocean"),
@@ -157,7 +157,6 @@ fn c(value: &str) -> Color {
 enum BaseFamily {
     Light,
     Dark,
-    Wavestorm,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -180,40 +179,25 @@ fn accent_palette(family: BaseFamily, accent: &str) -> Option<AccentPalette> {
     Some(match (family, accent) {
         (BaseFamily::Light, "sunset") => p("#c4481f", "#ffffff", "#f9e6de", "#f2b84b", "#e85d8a"),
         (BaseFamily::Dark, "sunset") => p("#ff8a5c", "#161619", "#3d2a22", "#f3c15b", "#f06a9a"),
-        (BaseFamily::Wavestorm, "sunset") => {
-            p("#ff2e88", "#07070a", "#2a1020", "#ffb347", "#ff2e88")
-        }
 
         (BaseFamily::Light, "ocean") => p("#1f6f8b", "#ffffff", "#dceef5", "#6cc4e0", "#1f6f8b"),
         (BaseFamily::Dark, "ocean") => p("#4fb3d9", "#0b1f27", "#16303a", "#7fd4ee", "#38a6d6"),
-        (BaseFamily::Wavestorm, "ocean") => {
-            p("#35c4f0", "#05080a", "#0c2630", "#7ad9f5", "#35c4f0")
-        }
 
         (BaseFamily::Light, "forest") => p("#2e6b3f", "#ffffff", "#dcefe0", "#7bc894", "#2e8b57"),
         (BaseFamily::Dark, "forest") => p("#5fbf7a", "#0c1f11", "#173023", "#8bd99f", "#45b56b"),
-        (BaseFamily::Wavestorm, "forest") => {
-            p("#42d67a", "#050a07", "#0c2615", "#8bf0ae", "#42d67a")
-        }
 
         (BaseFamily::Light, "amethyst") => p("#6d3f9e", "#ffffff", "#ece2f7", "#c4a0f0", "#8b5fd0"),
         (BaseFamily::Dark, "amethyst") => p("#b98cf0", "#1b1026", "#2b1f3d", "#d4b3ff", "#a06ce8"),
-        (BaseFamily::Wavestorm, "amethyst") => {
-            p("#c06cff", "#0b0512", "#241033", "#e0b0ff", "#c06cff")
-        }
 
         (BaseFamily::Light, "mono") => p("#3f3f46", "#ffffff", "#e4e4e7", "#a1a1aa", "#52525b"),
         (BaseFamily::Dark, "mono") => p("#d4d4d8", "#18181b", "#2e2e33", "#e4e4e7", "#a1a1aa"),
-        (BaseFamily::Wavestorm, "mono") => p("#f4f4f5", "#09090b", "#1f1f24", "#c4c4cc", "#a1a1aa"),
         _ => return None,
     })
 }
 
 impl ThemeTokens {
     fn family(&self) -> BaseFamily {
-        if self.name == "wavestorm" {
-            BaseFamily::Wavestorm
-        } else if self.dark {
+        if self.dark {
             BaseFamily::Dark
         } else {
             BaseFamily::Light
@@ -333,54 +317,61 @@ impl ThemeTokens {
         }
     }
 
-    pub fn wavestorm() -> Self {
+    /// Square, in capitals and with a grid: what only a theme file can ask for.
+    #[cfg(test)]
+    pub(crate) fn sharp() -> Self {
         Self {
-            name: "wavestorm".to_string(),
-            dark: true,
+            name: "sharp".to_string(),
             square: true,
             uppercase_mono: true,
             grid_lines: true,
-            spacing: 1.0,
-            window_bg: c("#07070a"),
-            toolbar_bg: c("#07070a"),
-            sidebar_bg: c("#07070a"),
-            sidebar_border: c("#1c1c28"),
-            tab_hover_bg: c("#15151f"),
-            tab_active_bg: c("#171722"),
-            tab_text: c("#f7f7fb"),
-            tab_text_muted: c("#9f9fb0"),
-            page_bg: c("#0a0a0f"),
-            page_card_bg: c("#0a0a0f"),
-            page_card_border: c("#222232"),
-            raised: c("#0f0f16"),
-            scrim: c("#000000a6"),
-            text: c("#f7f7fb"),
-            text_secondary: c("#b0b0c0"),
-            text_muted: c("#88889e"),
-            address_bg: c("#0d0d14"),
-            address_border: c("#252536"),
-            address_text: c("#f7f7fb"),
-            address_placeholder: c("#7d7d92"),
-            control_hover: c("#171722"),
-            control_pressed: c("#222232"),
-            divider: c("#1b1b28"),
-            accent: c("#ff2e88"),
-            accent_text: c("#07070a"),
-            accent_soft: c("#2a1020"),
-            gradient_start: c("#ffb347"),
-            gradient_end: c("#ff2e88"),
-            danger: c("#ff5470"),
-            grid_line: c("#14141f"),
             radius_window: 0.0,
             radius_card: 0.0,
             radius_tab: 0.0,
             radius_address: 0.0,
             radius_button: 0.0,
             font_sans: "ui-monospace".to_string(),
-            font_mono: "ui-monospace".to_string(),
-            motion: Motion::Full,
-            shell_alpha: 1.0,
+            ..Self::neutral_dark()
         }
+    }
+}
+
+impl ThemeTokens {
+    /// The colour a theme file calls `field`.
+    pub fn color_mut(&mut self, field: &str) -> Option<&mut Color> {
+        Some(match field {
+            "window_bg" => &mut self.window_bg,
+            "toolbar_bg" => &mut self.toolbar_bg,
+            "sidebar_bg" => &mut self.sidebar_bg,
+            "sidebar_border" => &mut self.sidebar_border,
+            "tab_hover_bg" => &mut self.tab_hover_bg,
+            "tab_active_bg" => &mut self.tab_active_bg,
+            "tab_text" => &mut self.tab_text,
+            "tab_text_muted" => &mut self.tab_text_muted,
+            "page_bg" => &mut self.page_bg,
+            "page_card_bg" => &mut self.page_card_bg,
+            "page_card_border" => &mut self.page_card_border,
+            "raised" => &mut self.raised,
+            "scrim" => &mut self.scrim,
+            "text" => &mut self.text,
+            "text_secondary" => &mut self.text_secondary,
+            "text_muted" => &mut self.text_muted,
+            "address_bg" => &mut self.address_bg,
+            "address_border" => &mut self.address_border,
+            "address_text" => &mut self.address_text,
+            "address_placeholder" => &mut self.address_placeholder,
+            "control_hover" => &mut self.control_hover,
+            "control_pressed" => &mut self.control_pressed,
+            "divider" => &mut self.divider,
+            "accent" => &mut self.accent,
+            "accent_text" => &mut self.accent_text,
+            "accent_soft" => &mut self.accent_soft,
+            "gradient_start" => &mut self.gradient_start,
+            "gradient_end" => &mut self.gradient_end,
+            "danger" => &mut self.danger,
+            "grid_line" => &mut self.grid_line,
+            _ => return None,
+        })
     }
 }
 
@@ -389,10 +380,20 @@ pub fn shell_alpha(amount: f32) -> f32 {
     1.0 - 0.34 * (amount / 100.0).clamp(0.0, 1.0)
 }
 
+/// The amount that gives this opacity.
+pub fn shell_amount(alpha: f32) -> f32 {
+    (1.0 - alpha) / 0.34 * 100.0
+}
+
 impl ThemeTokens {
     /// The shell colour as painted, see-through when the setting asks for it.
     pub fn shell(&self) -> Color {
         self.window_bg.alpha(self.window_bg.a * self.shell_alpha)
+    }
+
+    /// The colour of a part of the shell, when it differs from the window.
+    pub fn shell_part(&self, color: Color) -> Option<Color> {
+        (color != self.window_bg).then(|| color.alpha(color.a * self.shell_alpha))
     }
 
     /// Use solid shell colours. For desktops without transparency.
@@ -406,25 +407,25 @@ impl ThemeTokens {
         if self.shell_alpha >= 1.0 {
             return;
         }
-        let pole = if self.dark {
+        // The window has its own text colour: it can be dark around a light page.
+        let pole = if suits(self.window_bg, self.dark) == self.dark {
             Color::WHITE
         } else {
             Color::BLACK
         };
-        let shell = self.shell();
-        let worst = blend(shell, pole);
+        let shell = blend(self.shell(), pole);
         // Hover sits on top and moves the ground towards the label as well.
-        let worst = blend(self.tab_hover_bg, worst);
-        for ink in [
-            &mut self.tab_text,
-            &mut self.tab_text_muted,
-            &mut self.address_text,
-            &mut self.address_placeholder,
-        ] {
+        let grounds = [self.window_bg, self.toolbar_bg, self.sidebar_bg].map(|part| {
+            let ground = self
+                .shell_part(part)
+                .map_or(shell, |part| blend(part, shell));
+            blend(self.tab_hover_bg, ground)
+        });
+        for ink in [&mut self.tab_text, &mut self.tab_text_muted] {
             let base = *ink;
             for step in 0..=20 {
                 *ink = mix(base, pole, step as f32 / 20.0);
-                if contrast(*ink, worst) >= 4.5 {
+                if grounds.iter().all(|ground| contrast(*ink, *ground) >= 4.5) {
                     break;
                 }
             }
@@ -433,7 +434,7 @@ impl ThemeTokens {
 }
 
 pub fn is_builtin_theme(theme_name: &str) -> bool {
-    theme_name.eq_ignore_ascii_case("neutral") || theme_name.eq_ignore_ascii_case("wavestorm")
+    theme_name.eq_ignore_ascii_case("neutral")
 }
 
 pub fn valid_custom_theme_name(name: &str) -> bool {
@@ -467,13 +468,10 @@ fn builtin_theme_with_accent(
     system_dark: bool,
     accent: &str,
 ) -> Option<ThemeTokens> {
-    let mut tokens = if theme_name.eq_ignore_ascii_case("wavestorm") {
-        ThemeTokens::wavestorm()
-    } else if theme_name.eq_ignore_ascii_case("neutral") {
-        fallback_theme(mode, system_dark)
-    } else {
+    if !is_builtin_theme(theme_name) {
         return None;
-    };
+    }
+    let mut tokens = fallback_theme(mode, system_dark);
     tokens.apply_accent(accent);
     Some(tokens)
 }
@@ -484,7 +482,6 @@ fn custom_base_theme(
     system_dark: bool,
 ) -> ThemeTokens {
     match file.base.as_deref() {
-        Some("wavestorm") => ThemeTokens::wavestorm(),
         Some("dark") => ThemeTokens::neutral_dark(),
         // "neutral" (the default) follows the mode/system setting unless the
         // file pins `dark`.
@@ -540,43 +537,11 @@ fn apply_theme_file(mut tokens: ThemeTokens, file: &ThemeFileConfig, name: &str)
         tokens.font_mono = font_mono.clone();
     }
     for (field, hex) in &file.colors {
-        let Some(color) = rune::color::hex(hex) else {
-            continue;
-        };
-        match field.as_str() {
-            "window_bg" => tokens.window_bg = color,
-            "toolbar_bg" => tokens.toolbar_bg = color,
-            "sidebar_bg" => tokens.sidebar_bg = color,
-            "sidebar_border" => tokens.sidebar_border = color,
-            "tab_hover_bg" => tokens.tab_hover_bg = color,
-            "tab_active_bg" => tokens.tab_active_bg = color,
-            "tab_text" => tokens.tab_text = color,
-            "tab_text_muted" => tokens.tab_text_muted = color,
-            "page_bg" => tokens.page_bg = color,
-            "page_card_bg" => tokens.page_card_bg = color,
-            "page_card_border" => tokens.page_card_border = color,
-            "raised" => tokens.raised = color,
-            "scrim" => tokens.scrim = color,
-            "text" => tokens.text = color,
-            "text_secondary" => tokens.text_secondary = color,
-            "text_muted" => tokens.text_muted = color,
-            "address_bg" => tokens.address_bg = color,
-            "address_border" => tokens.address_border = color,
-            "address_text" => tokens.address_text = color,
-            "address_placeholder" => tokens.address_placeholder = color,
-            "control_hover" => tokens.control_hover = color,
-            "control_pressed" => tokens.control_pressed = color,
-            "divider" => tokens.divider = color,
-            "accent" => tokens.accent = color,
-            "accent_text" => tokens.accent_text = color,
-            "accent_soft" => tokens.accent_soft = color,
-            "gradient_start" => tokens.gradient_start = color,
-            "gradient_end" => tokens.gradient_end = color,
-            "danger" => tokens.danger = color,
-            "grid_line" => tokens.grid_line = color,
-            _ => {}
+        if let (Some(slot), Some(color)) = (tokens.color_mut(field), rune::color::hex(hex)) {
+            *slot = color;
         }
     }
+    follow(&mut tokens, file);
     for (field, radius) in &file.radii {
         match field.as_str() {
             "radius_window" => tokens.radius_window = *radius,
@@ -589,6 +554,166 @@ fn apply_theme_file(mut tokens: ThemeTokens, file: &ThemeFileConfig, name: &str)
     }
     tokens.name = name.to_string();
     tokens
+}
+
+/// Colours a theme file leaves out follow the ones it sets, so that four
+/// colours are enough for a whole theme.
+fn follow(t: &mut ThemeTokens, file: &ThemeFileConfig) {
+    let set = |field: &str| file.colors.contains_key(field);
+    let base = t.clone();
+    let lift = |amount: f32, ground: Color| blend(Color::WHITE.alpha(amount), ground);
+    let mut next: Vec<(&str, Color)> = Vec::new();
+    if set("window_bg") {
+        next.push(("toolbar_bg", base.window_bg));
+        next.push(("sidebar_bg", base.window_bg));
+        // The window can be dark around a light page.
+        let dark = suits(base.window_bg, base.dark) == base.dark;
+        let lifted = lift(if dark { 0.12 } else { 0.75 }, base.window_bg);
+        next.push(("tab_active_bg", lifted));
+        if dark != base.dark {
+            let other = if dark {
+                ThemeTokens::neutral_dark()
+            } else {
+                ThemeTokens::neutral_light()
+            };
+            next.push(("tab_hover_bg", other.tab_hover_bg));
+            next.push(("tab_text", other.tab_text));
+            next.push(("tab_text_muted", other.tab_text_muted));
+        }
+    }
+    if set("page_card_bg") {
+        next.push(("page_bg", base.page_card_bg));
+        let lifted = if base.dark { 0.05 } else { 0.0 };
+        next.push(("raised", lift(lifted, base.page_card_bg)));
+    }
+    if set("text") {
+        let quiet = |amount: f32, ground: Color| blend(base.text.alpha(amount), ground);
+        next.extend([
+            ("tab_text", base.text),
+            ("address_text", base.text),
+            ("text_secondary", quiet(0.76, base.page_card_bg)),
+            ("text_muted", quiet(0.69, base.page_card_bg)),
+            ("tab_text_muted", quiet(0.76, base.window_bg)),
+            ("address_placeholder", quiet(0.72, base.page_card_bg)),
+        ]);
+    }
+    if set("accent") {
+        next.extend([
+            ("accent_text", ink_on(base.accent)),
+            (
+                "accent_soft",
+                blend(base.accent.alpha(0.16), base.page_card_bg),
+            ),
+            ("gradient_start", lift(0.4, base.accent)),
+            ("gradient_end", base.accent),
+        ]);
+    }
+    for (field, color) in next {
+        if !set(field)
+            && let Some(slot) = t.color_mut(field)
+        {
+            *slot = color;
+        }
+    }
+    // What nobody chose can always be read.
+    // Twice, because text on the accent waits for the accent.
+    for _ in 0..if file.colors.is_empty() { 0 } else { 2 } {
+        for one in faint(t) {
+            if !set(one.field)
+                && let Some(slot) = t.color_mut(one.field)
+            {
+                *slot = one.better;
+            }
+        }
+    }
+}
+
+/// Whether the text of a light or a dark theme can be read on this page.
+pub fn suits(page: Color, dark: bool) -> bool {
+    let (ours, other) = if dark {
+        (Color::WHITE, Color::BLACK)
+    } else {
+        (Color::BLACK, Color::WHITE)
+    };
+    // In the middle both work, and the choice stays as it is.
+    contrast(ours, page) >= contrast(other, page).min(4.5)
+}
+
+/// Text that is too close to what lies behind it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Faint {
+    /// The colour field of the text.
+    pub field: &'static str,
+    pub name: &'static str,
+    /// The closest colour that reads well, or the best there is.
+    pub better: Color,
+}
+
+/// What can't be read easily in this theme, the most used text first.
+pub fn faint(t: &ThemeTokens) -> Vec<Faint> {
+    let page = t.page_card_bg;
+    let on_page = |color: Color| blend(color, page);
+    let pages = vec![page, t.page_bg, on_page(t.raised)];
+    let bar = blend(t.address_bg, t.toolbar_bg);
+    let tabs = vec![t.sidebar_bg, blend(t.tab_active_bg, t.sidebar_bg), bar];
+    let hover = blend(t.tab_hover_bg, t.sidebar_bg);
+    let shell = vec![t.sidebar_bg, t.toolbar_bg, hover, bar];
+    let mut quiet = pages.clone();
+    quiet.push(on_page(crate::ui::group_fill(t)));
+    let mut fields = pages.clone();
+    fields.push(on_page(t.address_bg));
+    #[rustfmt::skip]
+    let all = [
+        ("text", "text", t.text, quiet.clone(), 4.5),
+        ("tab_text", "names on the toolbar and tabs", t.tab_text, tabs, 4.5),
+        ("address_text", "the address", t.address_text, fields.clone(), 4.5),
+        ("text_secondary", "secondary text", t.text_secondary, pages.clone(), 4.5),
+        ("text_muted", "notes", t.text_muted, quiet, 4.5),
+        ("tab_text_muted", "icons and other tabs", t.tab_text_muted, shell, 4.5),
+        ("address_placeholder", "hints in fields", t.address_placeholder, fields, 4.5),
+        ("accent_text", "text on the accent", t.accent_text, vec![t.accent], 4.5),
+        ("danger", "warnings", t.danger, pages.clone(), 4.5),
+        // Mostly rings and switches, which need less.
+        ("accent", "the accent", t.accent, pages, 3.0),
+    ];
+    all.into_iter()
+        .filter_map(|(field, name, ink, grounds, need)| {
+            let worst = |ink: Color| {
+                grounds
+                    .iter()
+                    .map(|ground| contrast(blend(ink, *ground), *ground))
+                    .fold(f32::INFINITY, f32::min)
+            };
+            if worst(ink) >= need {
+                return None;
+            }
+            let pole = if worst(Color::WHITE) > worst(Color::BLACK) {
+                Color::WHITE
+            } else {
+                Color::BLACK
+            };
+            let better = (1..=50)
+                .map(|step| blend(pole.alpha(step as f32 / 50.0), ink.alpha(1.0)))
+                // A little spare, for the way through a hex number.
+                .find(|ink| worst(*ink) >= need + 0.05)
+                .unwrap_or(pole);
+            Some(Faint {
+                field,
+                name,
+                better,
+            })
+        })
+        .collect()
+}
+
+/// Black or white, whichever reads better on `ground`.
+fn ink_on(ground: Color) -> Color {
+    let dark = c("#161619");
+    if contrast(dark, ground) >= contrast(Color::WHITE, ground) {
+        dark
+    } else {
+        Color::WHITE
+    }
 }
 
 /// Read and parse a custom theme file. Errors include the 1-based line for
@@ -714,21 +839,12 @@ mod tests {
             resolve_theme("neutral", AppearanceMode::Dark, false).name,
             "neutral-dark"
         );
-        assert_eq!(
-            resolve_theme("wavestorm", AppearanceMode::Light, false).name,
-            "wavestorm"
-        );
-        assert_eq!(ThemeTokens::wavestorm().radius_card, 0.0);
         assert_eq!(ThemeTokens::neutral_light().spacing, 1.0);
     }
 
     #[test]
     fn text_tokens_meet_wcag_aa_contrast() {
-        for t in [
-            ThemeTokens::neutral_light(),
-            ThemeTokens::neutral_dark(),
-            ThemeTokens::wavestorm(),
-        ] {
+        for t in [ThemeTokens::neutral_light(), ThemeTokens::neutral_dark()] {
             let pairs = [
                 ("text/page", t.text, t.page_bg),
                 ("text/card", t.text, t.page_card_bg),
@@ -782,17 +898,13 @@ mod tests {
 
     #[test]
     fn labels_stay_readable_over_any_wallpaper() {
-        for mut t in [
-            ThemeTokens::neutral_light(),
-            ThemeTokens::neutral_dark(),
-            ThemeTokens::wavestorm(),
-        ] {
+        for mut t in [ThemeTokens::neutral_light(), ThemeTokens::neutral_dark()] {
             for amount in [0.0, 25.0, 50.0, 100.0] {
                 t.shell_alpha = shell_alpha(amount);
                 t.secure_labels();
                 for wall in [Color::BLACK, Color::WHITE] {
                     let ground = blend(t.tab_hover_bg, blend(t.shell(), wall));
-                    for ink in [t.tab_text, t.tab_text_muted, t.address_placeholder] {
+                    for ink in [t.tab_text, t.tab_text_muted] {
                         let ratio = contrast(ink, ground);
                         assert!(ratio >= 4.5, "{} at {amount}: {ratio:.2}", t.name);
                     }
@@ -806,7 +918,6 @@ mod tests {
         for (base, name) in [
             (ThemeTokens::neutral_light(), "neutral-light"),
             (ThemeTokens::neutral_dark(), "neutral-dark"),
-            (ThemeTokens::wavestorm(), "wavestorm"),
         ] {
             for (accent, _) in ACCENTS {
                 let mut t = base.clone();
@@ -894,7 +1005,9 @@ mono = "Example Mono"
         assert_eq!(t.font_sans, "Example Sans");
         assert_eq!(t.font_mono, "Example Mono");
         // Unspecified values come from the dark base.
-        assert_eq!(t.toolbar_bg, ThemeTokens::neutral_dark().toolbar_bg);
+        assert_eq!(t.danger, ThemeTokens::neutral_dark().danger);
+        // The toolbar follows the window.
+        assert_eq!(t.toolbar_bg, t.window_bg);
 
         // Neutral base follows the mode unless dark is pinned.
         std::fs::write(
@@ -909,6 +1022,38 @@ mono = "Example Mono"
         let dark = resolve_theme_with_dir("plain", AppearanceMode::System, true, &themes);
         assert!(dark.dark);
         assert_eq!(dark.text, ThemeTokens::neutral_dark().text);
+    }
+
+    #[test]
+    fn colours_nobody_chose_can_always_be_read() {
+        let paints = ["#000000", "#ffffff", "#202020", "#cfe3d6", "#1d1633"];
+        for window in paints {
+            for page in paints {
+                for dark in [false, true] {
+                    let colors = [("window_bg", window), ("page_card_bg", page)];
+                    let file = ThemeFileConfig {
+                        dark: Some(dark),
+                        colors: colors
+                            .map(|(key, value)| (key.to_string(), value.to_string()))
+                            .into(),
+                        ..Default::default()
+                    };
+                    let mode = AppearanceMode::System;
+                    let t = resolve_custom_theme("x", &file, mode, dark, "sunset");
+                    assert_eq!(faint(&t), [], "{window} {page} {dark}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn built_in_themes_have_nothing_faint() {
+        for mut t in [ThemeTokens::neutral_light(), ThemeTokens::neutral_dark()] {
+            for (accent, _) in ACCENTS {
+                t.apply_accent(accent);
+                assert_eq!(faint(&t), [], "{} {accent}", t.name);
+            }
+        }
     }
 
     #[test]
