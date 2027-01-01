@@ -3,65 +3,70 @@
 </p>
 
 <p align="center">
-  <b>A calm web browser for Linux and Windows.</b><br>
-  Written in Rust, using the <a href="https://ladybird.org">Ladybird</a> engine.
+  A web browser for Linux and Windows, written in Rust.<br>
+  Uses the <a href="https://ladybird.org">Ladybird</a> engine.
 </p>
 
 <p align="center">
-  <a href="#install">Install</a> &nbsp;·&nbsp;
-  <a href="#what-it-does">What it does</a> &nbsp;·&nbsp;
-  <a href="docs/features.md">All features</a> &nbsp;·&nbsp;
-  <a href="docs/building.md">Build it</a>
+  <a href="#install"><b>Install</b></a> &nbsp;·&nbsp;
+  <a href="#features">Features</a> &nbsp;·&nbsp;
+  <a href="#build">Build</a> &nbsp;·&nbsp;
+  <a href="https://github.com/WavestormSoftware/Solene/releases">Releases</a>
 </p>
 
 <br>
 
 <p align="center">
-  <img src="docs/art/start.webp" alt="The start page of Solene, seven minutes before sunset: a sun sinks into the sea beside an island, and its reflection is the other half of the logo" width="900">
+  <img src="docs/art/start.webp" alt="The start page: a clock, a search field and favorites above a sea at sunset" width="100%">
 </p>
 
-Open a new tab and you see the sky as it is outside. The sun moves with the day,
-goes down when it does where you live, and for a few minutes each evening it is
-Solene's logo. Then come the stars, and the moon in its real phase. The clouds are
-other ones every day.
-
-The rest of the window stays out of the way. One quiet tone, no lines, and the page
-on top of it.
+> [!NOTE]
+> Solene is at version 0.1. Many websites work, some don't yet. Keep another browser
+> installed.
 
 <img src="docs/art/strip.png" alt="" width="100%">
 
-## What it does
+## Features
 
-**It takes on the colors of the page.** Toolbar and tabs follow the website you are
-on, steadily, without a white flash in between. You choose how far that goes, or turn
-it off.
+### Start page
+
+The sky follows your local time, with the real sunrise, sunset and moon phase. All of
+it is computed on your computer. You can also use your own picture or a plain
+background.
 
 <p align="center">
-  <img src="docs/art/light.webp" alt="Solene in white around a light page" width="49%">
-  <img src="docs/art/dark.webp" alt="Solene in dark grey around a dark page" width="49%">
+  <img src="docs/art/day.webp" alt="The same sea in the morning, by day, at sunset and at night" width="100%">
 </p>
 
-**It keeps your tabs in hand.** In a sidebar or on top, in groups, side by side in a
-split view, asleep when you don't use them.
+### Colors from websites
 
-**It is quiet by default.** Ads and trackers are blocked, connections use HTTPS, and
-there is no telemetry. uBlock Origin and Bitwarden are set up for you, and other
-extensions from the Chrome and Firefox stores can be installed.
+The window can take on the colors of the page you're on. It's off by default. You set
+how strong it is, and can turn it off for single websites.
 
-**It bends to you.** Every color, corner and shortcut can be changed, in a theme
-creator or in a text file. Focus mode hides everything but the page. `Ctrl+Shift+P`
-finds any command by name.
+<p align="center">
+  <img src="docs/art/light.webp" alt="A white window around the Rust website" width="49%">
+  <img src="docs/art/dark.webp" alt="A dark window around MDN" width="49%">
+</p>
 
-Solene uses the [Ladybird](https://ladybird.org) engine, with a few
-[patches](engine/patches), and [Rune](https://github.com/anomalyco/rune) for the
-interface.
+### More
+
+| | |
+|---|---|
+| **Tabs** | Sidebar or top bar, groups, split view, search, and sleeping tabs |
+| **Blocking** | Ads and trackers are blocked, with uBlock Origin included |
+| **Passwords** | Bitwarden is included, or use the keyring of your desktop |
+| **Extensions** | From the Firefox and Chrome stores. Not every Chrome extension works |
+| **Privacy** | HTTPS first, optional encrypted DNS, private windows, no telemetry |
+| **Themes** | Change colors, corners, spacing and fonts in the theme creator |
+| **Keyboard** | Change any shortcut, or press `Ctrl+Shift+P` to find a command |
+| **Pages** | Reader view, screenshots, save as PDF, picture in picture, developer tools |
+
+[docs/features.md](docs/features.md) lists everything, with what was tested and what
+doesn't work yet.
 
 <img src="docs/art/strip.png" alt="" width="100%">
 
 ## Install
-
-Solene is young. Many websites work well, some don't yet, and it is wise to keep
-another browser around.
 
 ### Linux
 
@@ -69,9 +74,10 @@ another browser around.
 curl -fsSL https://github.com/WavestormSoftware/Solene/releases/latest/download/install.sh | sh
 ```
 
-This installs Solene for you alone, without root, and it keeps itself up to date. Add
-`-s -- --package` after `sh` to install the package of your distribution instead, or
-`-s -- --uninstall` to remove it. You can also download a file yourself:
+Installs Solene for your user, without root. To remove it again, add `-s -- --uninstall`
+after `sh`.
+
+Or use a package:
 
 | System | File | Install with |
 |---|---|---|
@@ -83,15 +89,17 @@ This installs Solene for you alone, without root, and it keeps itself up to date
 
 ### Windows
 
-Download [solene-windows-x86_64-setup.exe][exe] and open it. It works without an
-internet connection or an administrator, on 64-bit Windows 10 and 11. The installer has
-no paid certificate, so Windows warns about it: choose *More info*, then *Run anyway*.
+Download and open [solene-windows-x86_64-setup.exe][exe]. It needs 64-bit Windows 10 or
+11, and works offline and without an administrator.
+
+The installer isn't signed with a paid certificate, so Windows shows a warning. Choose
+*More info*, then *Run anyway*.
 
 ### Updates
 
-Solene looks for a new version twice a day, checks its signature, and installs it for
-the next start. In *Settings, General, Updates* you can have it only tell you, or not
-look at all. Installed as a package, it tells you and leaves the rest to your system.
+Solene checks for updates twice a day and installs them at the next start. You can
+change that in *Settings, General, Updates*. If you installed a package, Solene only
+tells you about a new version.
 
 [deb]: https://github.com/WavestormSoftware/Solene/releases/latest/download/solene_amd64.deb
 [rpm]: https://github.com/WavestormSoftware/Solene/releases/latest/download/solene_x86_64.rpm
@@ -101,19 +109,21 @@ look at all. Installed as a package, it tells you and leaves the rest to your sy
 
 <img src="docs/art/strip.png" alt="" width="100%">
 
-## Build it
+## Build
 
 ```sh
-cargo xtask dev --mock     # the interface alone, with pictures of pages
-cargo xtask engine fetch   # the page engine, built by CI
-cargo xtask dev            # the real thing
+cargo xtask dev --mock     # only the interface, with fake pages
+cargo xtask engine fetch   # download the engine, built by CI
+cargo xtask dev            # the full browser
 ```
 
-[docs/building.md](docs/building.md) covers releases, packages and the Windows installer,
-which is built on Linux. [docs/design.md](docs/design.md) explains how Solene should look
-and why.
+- [docs/building.md](docs/building.md): releases, packages and the Windows installer
+- [docs/design.md](docs/design.md): how the interface should look
+- [engine/patches](engine/patches): our changes to Ladybird
+
+The interface is made with [Rune](https://github.com/anomalyco/rune).
 
 ## License
 
-[Mozilla Public License 2.0](LICENSE). Ladybird and the other parts have their own
-licenses, see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[Mozilla Public License 2.0](LICENSE). Other parts have their own licenses, see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

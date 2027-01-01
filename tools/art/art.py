@@ -5,6 +5,9 @@ ordered dither. Needs numpy, Pillow and rsvg-convert.
     tools/art/art.py                 everything in docs/art
     tools/art/art.py setup FILE.bmp  the side of the Windows installer
     tools/art/art.py window SHOT OUT.webp WIDTH
+    tools/art/art.py day OUT.webp SHOT SHOT SHOT SHOT
+                                     the sky at four hours, from screenshots of a
+                                     start page of 1400x860 at scale 2 without clock
 """
 import io
 import pathlib
@@ -159,7 +162,23 @@ def window(shot, out, width):
     """A screenshot with the round corners that the desktop gives it."""
     shot = Image.open(shot).convert("RGBA")
     shot = shot.resize((width, round(width * shot.height / shot.width)), Image.LANCZOS)
-    rounded(shot, round(width / 100)).save(out, quality=90, method=6)
+    shot = rounded(shot, round(width / 100))
+    # A hairline, so that a white window has an edge on a white page.
+    line = Image.new("RGBA", shot.size)
+    box = (0, 0, shot.width - 1, shot.height - 1)
+    ImageDraw.Draw(line).rounded_rectangle(box, round(width / 100), outline=(128, 128, 128, 110), width=max(1, width // 900))
+    shot.alpha_composite(line)
+    shot.save(out, quality=90, method=6)
+
+
+def day(out, shots):
+    """Two by two, from below the search field down."""
+    wide, tall, gap = 990, 374, 20
+    sheet = Image.new("RGBA", (2 * wide + gap, 2 * tall + gap))
+    for i, shot in enumerate(shots):
+        part = Image.open(shot).convert("RGB").crop((404, 800, 2784, 1699)).resize((wide, tall), Image.LANCZOS)
+        sheet.paste(rounded(part, 20), (i % 2 * (wide + gap), i // 2 * (tall + gap)))
+    sheet.save(out, quality=90, method=6)
 
 
 if __name__ == "__main__":
@@ -168,6 +187,8 @@ if __name__ == "__main__":
         enlarge(dusk(82, 157, horizon=0.7, radius=24), 2).save(sys.argv[2])
     elif sys.argv[1:2] == ["window"]:
         window(sys.argv[2], sys.argv[3], int(sys.argv[4]))
+    elif sys.argv[1:2] == ["day"]:
+        day(sys.argv[2], sys.argv[3:7])
     else:
         banner()
         strip()
