@@ -252,6 +252,15 @@ impl State {
         self.navigate_active(trimmed);
     }
 
+    /// What another app asked for. Only an empty tab makes room for it.
+    pub(crate) fn open_from_outside(&mut self, address: &str) {
+        let tab = self.browser.active_tab();
+        if tab.is_none_or(|tab| !is_new_tab_url(&tab.url)) {
+            self.new_tab();
+        }
+        self.navigate_active(address);
+    }
+
     pub(crate) fn search_in_new_tab(&mut self, query: &str) {
         let query = query.trim();
         if query.is_empty() {

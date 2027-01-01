@@ -120,6 +120,7 @@ pub(crate) fn build_app(state: State, initial_scheme: ColorScheme) -> App<Shell>
         .keep_running()
         .on_close(shell::closed)
         .on_quit(shell::quit)
+        .on_open_args(crate::started::again)
         .on_modifiers(shell::modifiers)
         .on_focus(shell::focus)
         .on_visibility(shell::visibility)
@@ -253,7 +254,7 @@ pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, opti
         }
     }
     if let Some(url) = options.initial_url.as_deref() {
-        state.set_pending_initial_url(url.to_string());
+        state.pending_addresses.push(url.to_string());
     }
     let initial_scheme = state.desired_color_scheme();
     if options.private_window {

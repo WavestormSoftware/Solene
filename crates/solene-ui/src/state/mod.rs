@@ -232,7 +232,8 @@ pub(crate) struct State {
     view_cursors: HashMap<ViewId, Cursor>,
     view_ime: HashMap<ViewId, PageImeState>,
     clipboard_primed: bool,
-    pending_initial_url: Option<String>,
+    /// Pages that Solene was started for.
+    pub(crate) pending_addresses: Vec<String>,
     /// Whatever the settings say: Solene closed itself.
     pub(crate) always_restore: bool,
     defer_session_restore: bool,
@@ -285,8 +286,8 @@ pub(crate) fn poll_state(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             s.refresh_address_if_idle();
             changed = true;
         }
-        if let Some(url) = s.pending_initial_url.take() {
-            s.navigate_active(&url);
+        for address in std::mem::take(&mut s.pending_addresses) {
+            s.open_from_outside(&address);
             changed = true;
         }
     }
@@ -414,7 +415,7 @@ impl State {
             view_cursors: HashMap::new(),
             view_ime: HashMap::new(),
             clipboard_primed: false,
-            pending_initial_url: None,
+            pending_addresses: Vec::new(),
             defer_session_restore: false,
             always_restore: false,
             startup_gpu_wait_ticks: 0,
@@ -437,10 +438,6 @@ impl State {
         }
         state.sync_address_text_now();
         state
-    }
-
-    pub(crate) fn set_pending_initial_url(&mut self, url: String) {
-        self.pending_initial_url = Some(url);
     }
 
     pub(crate) fn set_private_window(&mut self, private: bool) {

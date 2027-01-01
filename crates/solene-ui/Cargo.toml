@@ -19,6 +19,7 @@ solene-services = { path = "../solene-services" }
 solene-update = { path = "../solene-update" }
 solene-store = { path = "../solene-store" }
 solene-engine = { path = "../solene-engine", default-features = false }
+url = "2"
 # Notifications of pages, `parts/site/notify.rs`. The keyring brings it along anyway.
 zbus = { version = "6", default-features = false, features = ["default-rt"] }
 

@@ -7,8 +7,10 @@ pub(crate) mod keyring;
 pub(crate) mod launch;
 pub(crate) mod parts;
 mod shell;
+mod started;
 pub(crate) mod state;
 pub(crate) mod ui;
 pub(crate) mod view;
 
 pub use app::{RunOptions, run, run_with_options};
+pub use started::address_from_args;

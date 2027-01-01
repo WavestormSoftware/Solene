@@ -95,9 +95,16 @@ impl Shell {
         }
     }
 
-    /// Links from other apps and the like go to a window with tabs.
     fn has_tabs(&self, at: usize) -> bool {
         self.windows[at].1.has_tab_strip()
+    }
+
+    /// The window for links from other apps, by its key.
+    pub(crate) fn front_with_tabs(&mut self) -> (&str, &mut State) {
+        let with_tabs = (0..self.windows.len()).find(|at| self.has_tabs(*at));
+        let front = Some(self.focused).filter(|at| self.has_tabs(*at));
+        let (key, state) = &mut self.windows[front.or(with_tabs).unwrap_or(0)];
+        (key, state)
     }
 
     pub(crate) fn remove(&mut self, key: &str) -> Option<State> {
@@ -312,6 +319,7 @@ pub(crate) fn closed(shell: &mut Shell, tx: &mut Tx) {
 pub(crate) fn quit(shell: &mut Shell, _tx: &mut Tx) {
     shell.leave();
     // The engine has stopped, and nothing uses the profile any more.
+    rune::release_instance();
     solene_update::finish();
 }
 

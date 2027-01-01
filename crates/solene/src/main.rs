@@ -84,39 +84,14 @@ fn theme_name() -> Option<String> {
     theme_name_from_args(std::env::args().skip(1))
 }
 
-fn initial_url_from_args(mut args: impl Iterator<Item = String>) -> Option<String> {
-    while let Some(arg) = args.next() {
-        if let Some(value) = arg.strip_prefix("--url=") {
-            if !value.trim().is_empty() {
-                return Some(value.trim().to_string());
-            }
-            continue;
-        }
-        if arg == "--url"
-            && let Some(value) = args.next()
-            && !value.trim().is_empty()
-        {
-            return Some(value.trim().to_string());
-        }
-        if arg.starts_with("http://")
-            || arg.starts_with("https://")
-            || arg.starts_with("about:")
-            || arg.starts_with("data:")
-            || arg.starts_with("file://")
-        {
-            return Some(arg);
-        }
-    }
-    None
-}
-
 fn initial_url() -> Option<String> {
     if let Ok(url) = std::env::var("SOLENE_URL")
         && !url.trim().is_empty()
     {
         return Some(url.trim().to_string());
     }
-    initial_url_from_args(std::env::args().skip(1))
+    let folder = std::env::current_dir().ok();
+    solene_ui::address_from_args(std::env::args().skip(1), folder.as_deref())
 }
 
 fn mock_requested() -> bool {
@@ -552,6 +527,17 @@ fn absolute_profile_path(path: PathBuf) -> PathBuf {
     }
 }
 
+/// Whether this process may go on. If a Solene for the same profile runs, that
+/// one got the arguments and opens the page.
+#[cfg(feature = "real")]
+fn is_first() -> bool {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    profile_dir().hash(&mut hasher);
+    solene_core::default_data_dir().hash(&mut hasher);
+    rune::single_instance(&format!("solene-{:016x}", hasher.finish()))
+}
+
 #[cfg(feature = "real")]
 fn profile_dir() -> PathBuf {
     if let Ok(path) = std::env::var("SOLENE_PROFILE")
@@ -875,6 +861,10 @@ fn main() {
     // Rune owns its own tooling flags (`--snap`, `--tree`, `--scene`, ...);
     // app arguments stay in extra_args().
     let private_window = private_requested();
+    #[cfg(feature = "real")]
+    if !private_window && !mock_requested() && !is_first() {
+        return;
+    }
     let (private_profile, _private_profile_lock) = if private_window {
         match create_private_profile_dir() {
             Ok((path, lock)) => (Some(path), Some(lock)),
@@ -987,23 +977,6 @@ mod tests {
         );
         let absolute = absolute_profile_path(PathBuf::from("/tmp/prof"));
         assert_eq!(absolute, PathBuf::from("/tmp/prof"));
-    }
-
-    #[test]
-    fn initial_url_argument_accepts_url_forms() {
-        assert_eq!(
-            initial_url_from_args(args(&["--url", "https://example.com/"])),
-            Some("https://example.com/".to_string())
-        );
-        assert_eq!(
-            initial_url_from_args(args(&["--mock", "--url=https://github.com/"])),
-            Some("https://github.com/".to_string())
-        );
-        assert_eq!(
-            initial_url_from_args(args(&["https://www.wikipedia.org/"])),
-            Some("https://www.wikipedia.org/".to_string())
-        );
-        assert_eq!(initial_url_from_args(args(&["--mock", "not-a-url"])), None);
     }
 
     #[test]
