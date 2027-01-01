@@ -3,6 +3,9 @@
 Facts checked against pinned sources so they do not need looking up twice.
 Line numbers are from the pinned source tree; paths are relative to each repo.
 
+Line numbers for Ladybird are from the commit named at each section. The engine is at
+`2026.53.1` (`bfaa25584bf46c235452176ab9225e4927d68e03`) now; see the end of `engine-capabilities.md`.
+
 ## Ladybird `2026.52.0` (`839165a3e293f736395ac4268ce3c5ea1f489e99`)
 
 ### LibWebView host API
@@ -324,7 +327,7 @@ applied. Files are in `Libraries/LibWebView` unless named.
   in `did_accept_presented_backing_store`; `set_presents_from_cpu_memory(true)`.
   `release_backing_store` stays with the base implementation after the copy.
   BGRx/RGBx bitmaps are emitted as opaque formats (the x byte is ignored)
-  rather than mislabelled premultiplied formats.
+  rather than mislabeled premultiplied formats.
 - `DisableZygote::Yes` in the headless bridge avoids a surviving zygote after
   `solene_bridge_shutdown`; XDG env overrides are restored on engine-thread exit.
   In normal mode the zygote is left on and helpers/descendants are reaped after
@@ -687,7 +690,7 @@ Ladybird `839165a3e293f736395ac4268ce3c5ea1f489e99`:
   returning from `run()`; Solene calls it for `--private` so the ephemeral data
   directory and engine profile cleanup after `run()` execute. This was verified
   live: before adding it, `/tmp/solene-private-*` directories remained after a
-  clean quit; afterwards none remained.
+  clean quit; afterward none remained.
 - Rune frame-profile JSON (`RUNE_FRAME_LOG`) fields used for Phase 3
   measurements: `t` (ns monotonic), `inputs`, `wakes`, `build`, `paint`,
   `upload`, `encode`, `submit`, `present`, `total`, `cpu` (and `_cpu` variants).
@@ -839,7 +842,7 @@ Ladybird `839165a3e293f736395ac4268ce3c5ea1f489e99`, SDK headers under
 - Built-in accents: `sunset` (default), `ocean`, `forest`, `amethyst`, `mono`
   applied to neutral light/dark; all accent/accent_text pairs
   keep >= 4.5 contrast (unit-tested). `ThemeTokens` owns `String` name/fonts
-  and `spacing` (default 1.0) while preserving existing built-in colours,
+  and `spacing` (default 1.0) while preserving existing built-in colors,
   radii and fonts exactly. `widgets::sp` scales layout paddings/gaps/row
   heights by `spacing`; `ui_font`/`input_font` select `Family::Named` via
   `Family::try_intern` for custom sans/mono names; `view()` applies

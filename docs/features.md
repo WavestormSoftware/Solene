@@ -13,7 +13,7 @@ keyboard in the running browser with the real engine, in a private desktop.
 | Mute, sound icon | works | real, mute by test |  |
 | Middle click, double click, `Ctrl+1` to `9` | works | real |  |
 | `Ctrl+Tab` in recent order with pictures | works | real |  |
-| Groups, multi-select, close others or below | works | real | Groups can be named, coloured and folded |
+| Groups, multi-select, close others or below | works | real | Groups can be named, colored and folded |
 | Search in open tabs | works | real |  |
 | Sleeping tabs | works | real | Tabs with typed text or sound stay awake |
 | Sidebar left, right, icons only, or tabs on top | works | real |  |
@@ -26,7 +26,7 @@ keyboard in the running browser with the real engine, in a private desktop.
 | Suggestions, completion, switch to tab, bangs, sums | works | real |  |
 | Remove a suggestion with `Shift+Delete` | works | real |  |
 | Paste and go, copy clean link | works | test |  |
-| Start page with sky, clock and favourites | works | real | Dropping a tab on it is not built |
+| Start page with sky, clock and favorites | works | real | Dropping a tab on it is not built |
 | Own picture, plain, greeting | works | test |  |
 
 ## Page
@@ -43,9 +43,9 @@ keyboard in the running browser with the real engine, in a private desktop.
 | Reader view, view source, developer tools | works | real |  |
 | Autoscroll | works | real |  |
 | Reload without cache | works | real |  |
-| Dark colours for light pages | works | real | Done with a script, can miss parts |
+| Dark colors for light pages | works | real | Done with a script, can miss parts |
 | Lists on pages | works | real |  |
-| Colour and date pickers | works | test | Open at the pointer |
+| Color and date pickers | works | test | Open at the pointer |
 
 ## Windows
 
@@ -92,7 +92,8 @@ keyboard in the running browser with the real engine, in a private desktop.
 | Install from a file, switch on and off | works | real |  |
 | Remove | works | real | Asks first. The Extensions page offers the two again |
 | Popups, also on the start page | works | real |  |
-| Tabs and windows of extensions | works | real | A window shows as a tab |
+| Tabs of extensions | works | real |  |
+| Windows of extensions | works | real | A small window with only the page, in the size that the extension asks for. Wayland lets no app choose the place |
 | Entries in the page menu | works | real | More than two get a menu of their own |
 | With only a service worker | works | real | Runs as a background page that stays |
 
@@ -101,7 +102,8 @@ keyboard in the running browser with the real engine, in a private desktop.
 | Feature | State | Tested | Note |
 |---|---|---|---|
 | Settings with search, reset, toolbar editor, shortcut recorder | works | real |  |
-| Theme creator: colours, corners, spacing, transparency, fonts, undo | works | mock | A theme has one set of colours for light and dark |
+| Colors from websites: subtle or full, off per site | works | real | Off until you turn it on. Names stay readable on every color |
+| Theme creator: colors, corners, spacing, transparency, fonts, undo | works | mock | A theme has one set of colors for light and dark |
 | Command palette, task manager | works | real |  |
 | Default browser | works | real |  |
 | Motion: full, reduced, off | works | test |  |
@@ -134,7 +136,7 @@ All can be changed in Settings, Shortcuts. `Ctrl+/` shows them in the browser.
 |  | Split view | `Ctrl+Alt+S` |
 |  | Go to the other side | `Ctrl+Alt+O` |
 |  | Toggle sidebar | `Ctrl+\` |
-|  | Hide toolbar and tabs | `Ctrl+Alt+H` |
+|  | Focus mode | `Ctrl+Alt+H` |
 | Address bar | Focus address bar | `Ctrl+L`, `Alt+D`, `F6` |
 |  | Search the web | `Ctrl+K` |
 |  | Copy link | `Ctrl+Shift+C` |

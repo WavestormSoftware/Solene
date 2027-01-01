@@ -24,7 +24,7 @@ browser on the real engine. **Test** = only an automatic test or a rendered scen
 | 12 focus ring | Only after a key press | Seen |
 | 13 new window | Real second window | Seen |
 | 14 profile menu | Removed. It was fake; the old toolbar item name still loads | Test |
-| 15 lists, colour and date pickers | Built | Lists seen, colour and date test |
+| 15 lists, color and date pickers | Built | Lists seen, color and date test |
 | 16 full screen page | Built | Seen |
 | 17 notifications | Go to the desktop | Seen |
 | 18 leave this page | Asks | Test |
@@ -47,7 +47,7 @@ browser on the real engine. **Test** = only an automatic test or a rendered scen
 |---|---|---|---|---|
 | 1 | Back after an internal page | broken | R | Alpha → Beta → Settings → Back: Back looks enabled, nothing happens. `state/tabs.rs` closes the view |
 | 2 | Dragging the window by the left or right part of the toolbar | broken | R | Only the gaps beside the address bar move the window |
-| 3 | Site panel: cookies, permissions | fake | R `site-panel` | Labelled "Phase 3", both only close the menu |
+| 3 | Site panel: cookies, permissions | fake | R `site-panel` | Labeled "Phase 3", both only close the menu |
 | 4 | Lock icon | broken | R `certificate-error` | Shown on a refused certificate, on New Tab and on `solene://` pages. It only looks at `https://` |
 | 5 | Middle click on a link | broken | R | Nothing opens |
 | 6 | Middle click on a tab | missing | R | Tab stays |
@@ -59,13 +59,13 @@ browser on the real engine. **Test** = only an automatic test or a rendered scen
 | 12 | Focus ring after a mouse click | broken | R `main-menu` | Menus open with an orange ring on the first item, and it stays on the button after Escape |
 | 13 | New window, Ctrl+N | fake | R | Listed as an action, returns without doing anything |
 | 14 | Profile menu header | fake | R `profile-menu` | "Local profile. Not signed in. Profiles and sync arrive later." |
-| 15 | `<select>` lists, colour and date pickers on pages | missing | R | LibWebView asks the host, the bridge never answers |
+| 15 | `<select>` lists, color and date pickers on pages | missing | R | LibWebView asks the host, the bridge never answers |
 | 16 | Page fullscreen (video) | missing | R | Not connected in the bridge |
 | 17 | Notifications a site was allowed to show | missing | C | No notification backend is returned |
 | 18 | "Leave this page?" | broken | C | Always answered with yes |
 | 19 | Links to other apps (`mailto:` and so on) | broken | C | Always refused, without a message |
 | 20 | Enter in the address bar | broken | C | Takes the first suggestion, search is last. A plain word can open an old page |
-| 21 | Mock page drawn with the real engine | fake | C | Grey blocks labelled "Secure" for a loaded tab without a surface |
+| 21 | Mock page drawn with the real engine | fake | C | Gray blocks labeled "Secure" for a loaded tab without a surface |
 | 22 | Hardcoded recent sites | fake | C | Wikipedia, GitHub and others when the engine lacks dma-buf |
 | 23 | Copy, open and save image | broken | C | Uses the page address as the image address |
 | 24 | Paste from the page menu | broken | C | Dropped, because focus was in the menu |
@@ -83,7 +83,7 @@ browser on the real engine. **Test** = only an automatic test or a rendered scen
 | Mouse back button | partial | R | Works on web pages, dead on internal pages |
 | Minimize, Maximize, Close, double click | works | R | Double click only in the two gaps |
 | Window edges resize | works | R | Top edge covers 4 to 5 px of the toolbar |
-| Star | partial | C | Colour change only, active on internal pages, dead in private windows |
+| Star | partial | C | Color change only, active on internal pages, dead in private windows |
 | Zoom label | partial | C | Only shown when it isn't 100% |
 | Suggestions | partial | R `suggestions` | No tab switching, no inline completion, no remove |
 | Tooltips | missing | C | None on any icon button |

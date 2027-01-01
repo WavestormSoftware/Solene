@@ -1,13 +1,13 @@
 # Solene status
 
-Last updated: 1 January 2027, branch `main`. Older detail: `docs/history.md`.
+Last updated: 1 January 2027, branch `engine-2026.53`, not merged yet. Older detail: `docs/history.md`.
 
 ## Pins
 
 | Component | Version |
 |---|---|
-| Ladybird | `2026.52.0`, `839165a3e293f736395ac4268ce3c5ea1f489e99`, ten patches |
-| Engine key | `e1fc6cf56574feb274ba7a0cb7d60a50ad1fd3a9123f5f9441964d5e6220b1e9`, built by CI |
+| Ladybird | `2026.53.1`, `bfaa25584bf46c235452176ab9225e4927d68e03`, thirteen patches |
+| Engine key | `79642883464a3d36907533b5aab587e8fc4edca03b9ceaa41b353b9857dea298`, built on this computer with `engine/build-sdk.sh`, in the pinned image |
 | Rune | `dev`, `46d482a99c575cacd11a435662526dd2b35d618f` |
 
 ## Where we are
@@ -42,16 +42,20 @@ it without being asked.
 - **uBlock Origin and Bitwarden** are downloaded from Mozilla, so a first start
   without a network has neither until there is one. Bitwarden was tested against
   a self-hosted server, never with an account on bitwarden.com.
-- **Theme creator.** A theme has one set of colours, also when it follows the
+- **Theme creator.** A theme has one set of colors, also when it follows the
   system between light and dark. `sidebar_border` and `page_card_border` in a
   theme file draw nothing. A theme file with `base = "wavestorm"` is an error now.
-- **Extension scripts** get only plain values from `wrappedJSObject`, no objects
-  or functions. An extension that needs those doesn't work fully.
-- **Windows of extensions** show as tabs.
+- **Windows of extensions** open at the size they ask for, without tabs or an
+  address field. Wayland lets no app choose where its window goes, so the
+  position only counts on X11. `drawAttention` does nothing.
+- **Websites can still ask for a captcha.** Solene tells them honestly that it is
+  Ladybird. Posing as Chrome was tried and is worse: the Cloudflare check failed 4 of 4
+  times, against 1 of 4 with the honest name.
 - **Extensions of the Chrome Web Store.** Dark Reader, Vimium, Google Translate
   and React Developer Tools were tried and work. MetaMask is added, but its button
-  opens nothing. Rule-based blocking (`declarativeNetRequest`) is missing, so ad
-  blockers from there don't block. `importScripts` needs literal file names.
+  opens nothing. The engine has rule-based blocking (`declarativeNetRequest`)
+  since 2026.53; no ad blocker from there was tried yet. `importScripts` needs
+  literal file names.
 - **Extension stores** offer nothing in private windows. Daily updates of
   extensions from the stores are only covered by unit tests.
 - **A page can cancel a load** by stepping back in its history while the next page
@@ -65,14 +69,26 @@ it without being asked.
   locally, `socks5h` doesn't.
 - **Reload** restores no form text. A tab with typed text never goes to sleep.
 - A page from the cache says "Connection not checked" until it is reloaded.
-- Not built: match case in find, undo and redo in menus, a colour dropper,
+- Not built: match case in find, undo and redo in menus, a color dropper,
   dropping a tab on the start page, autoplay per site, which extensions act on
   a site in the site panel.
 - Old dialogs left in the old code style: `view/prompts.rs`, `view/basics.rs`.
 
 ## Measured
 
-Release builds, 60 Hz, private KWin desktop, real engine. Old is `dd16bc6`.
+From starting Solene until a local page is asked for and painted. Release builds, medians
+of 5, 1 January 2027. "Old" is `019df44` with the engine 2026.52.0.
+
+| | Old | New |
+|---|---|---|
+| New profile | 644 / 687 ms | 365 / 393 ms |
+| Next start, uBlock Origin has its lists ready | 2746 / 2803 ms | 597 / 654 ms |
+| Next start, the session before was under a minute | 4045 / 4169 ms | 1568 / 1678 ms |
+
+In the last row uBlock Origin builds its lists again and holds the page until it has them.
+
+
+Older measurements: release builds, 60 Hz, private KWin desktop, real engine. Old is `dd16bc6`.
 
 | | Old | New |
 |---|---|---|
@@ -104,9 +120,24 @@ cargo xtask protocol                                write both sides of the sche
 target/solene-bridge/bridge-features                engine commands on local pages
 ```
 
+## Checked with engine 2026.53.1
+
+- `bridge-smoke`, `bridge-features`, and `bridge-features --profile`, which alone runs the
+  extension tests.
+- Ladybird's own tests with the patches: 25,000 page tests pass. What fails needs a
+  desktop, D-Bus or AT-SPI that the build container lacks.
+- A test extension opens a popup window from a web page and from a start page, hears that
+  it closes, and sees both windows of a restored session. No process stays behind.
+- example.com, a long Wikipedia article and a video page load. The video was not played. Closing
+  a tab during its load and killing all page processes both leave Solene running.
+- Not tried: a passkey with a real Bitwarden account, and AddressSanitizer on the bridge.
+
 ## Notes for the next session
 
-- Debug builds optimise the dependencies and, lightly, `solene-ui` (`Cargo.toml`).
+- Measure a second start with extensions that really run, and after a session of more than
+  a minute. uBlock Origin saves its prepared lists only then.
+
+- Debug builds optimize the dependencies and, lightly, `solene-ui` (`Cargo.toml`).
   Without it 60 pointer moves cost 1200 to 2200 ms of CPU, with it 150 to 210 ms
   (1 January 2027, real window, mock and real engine). The version before the
   theme creator measured the same as the one after it.

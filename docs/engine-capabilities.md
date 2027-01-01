@@ -1,7 +1,10 @@
 # LibWebView capabilities at Ladybird 839165a3e293f736395ac4268ce3c5ea1f489e99
 
+> Read at 2026.52.0. The engine is at `2026.53.1` (`bfaa25584bf46c235452176ab9225e4927d68e03`) now, so line numbers have moved.
+> What changed since is at the end.
+
 Method: read headers and sources in a sparse checkout of that commit and checked symbols with `nm -DC --defined-only liblagom-webview.so` from the prebuilt SDK.
-Nothing was compiled or run, so no behaviour here is measured. "Exported" means the symbol is defined in the .so.
+Nothing was compiled or run, so no behavior here is measured. "Exported" means the symbol is defined in the .so.
 
 Abbreviations: VI = `Libraries/LibWebView/ViewImplementation`, App = `Libraries/LibWebView/Application`, Settings.h etc. are in `Libraries/LibWebView`, LWC = `Libraries/LibWebCommon`. Bridge paths are in `bridge/src`.
 Work sizes: small = one or two calls or callbacks; medium = a flow with state or several events; large = a new subsystem.
@@ -14,7 +17,7 @@ General facts
 ## Page features that are silently missing today (not asked, but relevant)
 The bridge does not set these callbacks, so the page feature has no UI:
 - `<select>` dropdown: `on_request_select_dropdown` VI.h:872-873, answer `select_dropdown_closed` :638
-- colour picker :841 (answer :635), date picker :842 (answer :636)
+- color picker :841 (answer :635), date picker :842 (answer :636)
 - form validation message :871, pointer lock notice :840
 - passkey prompts :855-868, wake lock :884, drag, spell checker
 - `before_unload` is auto-accepted (view.cpp:145-147); external URLs are always denied (view.cpp:154-156)
@@ -114,8 +117,8 @@ The bridge does not set these callbacks, so the page feature has no UI:
 | Find | current and total wired (:881) | - | case sensitivity exists (:515), bridge fixes it to insensitive (find_zoom_context.cpp:45) |
 | Zoom | in/out/reset wired; `set_zoom` :388 | small | per host zoom saved in Settings.h:362-371 |
 | Favicon | `on_favicon_change(bitmap, url)` :780; `HistoryStore::update_favicon` :73, `favicon_for_origin` :78 | small | |
-| Theme colour | `on_theme_color_change` :882, background :883 | small | |
-| Colour scheme | `Settings::set_appearance` Settings.h:346, per view `set_preferred_color_scheme` VI.h:467; force dark per host Settings.h:352-361 | small | |
+| Theme color | `on_theme_color_change` :882, background :883 | small | |
+| Color scheme | `Settings::set_appearance` Settings.h:346, per view `set_preferred_color_scheme` VI.h:467; force dark per host Settings.h:352-361 | small | |
 | Contrast, motion | App.h:549-550 | small | |
 | Translation | needs a `Translator` (Translator.h:24); none found for Linux | large | |
 
@@ -135,7 +138,7 @@ The bridge does not set these callbacks, so the page feature has no UI:
 - Work: small.
 
 ## 12. Settings that can be surfaced (Settings.h, setters exported)
-- languages :338, appearance :346, content settings and default zoom :349, tab settings (sleep time, processes) :374-375, browsing behaviour (autoscroll, primary paste) :378-379, search engines :381-388, autoplay :390-394, permissions :397, Global Privacy Control :402, background networking :407, content blocker :419-431, DNS :433-442 (system, TLS, UDP, HTTPS; Options.h:56-75), config variables :177-201 and :444-447 (disk cache size, connections per download, ...).
+- languages :338, appearance :346, content settings and default zoom :349, tab settings (sleep time, processes) :374-375, browsing behavior (autoscroll, primary paste) :378-379, search engines :381-388, autoplay :390-394, permissions :397, Global Privacy Control :402, background networking :407, content blocker :419-431, DNS :433-442 (system, TLS, UDP, HTTPS; Options.h:56-75), config variables :177-201 and :444-447 (disk cache size, connections per download, ...).
 - Not in Settings, runtime only: user agent App.h:551, compatibility mode :552, scripting :554, pop-up blocking :555.
 - Proxy: only at launch (Options.h:146, :221). Do Not Track: not found (only an extension setting name).
 - Changes: `SettingsObserver` Settings.h:218-240.
@@ -148,5 +151,17 @@ The bridge does not set these callbacks, so the page feature has no UI:
 - Import: not available. Bookmarks are not in LibWebView at all (UI/Qt/BookmarksPage.cpp:53,107).
 
 ## Not verified
-- All runtime behaviour, including the `trust_certificate` + reload route, speed of back/forward, and how much memory sleeping frees.
+- All runtime behavior, including the `trust_certificate` + reload route, speed of back/forward, and how much memory sleeping frees.
 - Whether the IPC encoding of history entries can be reused for saving to disk.
+
+## Since 2026.53.1
+- `wrappedJSObject`, `cloneInto` and `exportFunction` work as in Firefox
+  (`LibWeb/Bindings/Rust/src/web_extensions/page_access.rs`). Our own small version is gone.
+  A page that gets a raw object of an extension can only hold it ("Permission denied").
+- Background pages wait for `ExtensionTabs::ui_did_start()` (`ExtensionTabs.cpp:2081`). The bridge
+  calls it once every restored window was reported (`is_starting` in the report).
+- `on_withdraw_dialog` and `on_withdraw_file_picker` (VI.h:880, :883): the page that asked is gone.
+  The bridge has to forget its question, or the answer reaches the next page that asks.
+- Screen sharing goes through the picker of the desktop (`DisplayCaptureManager.cpp:400`).
+- Not used: `on_update_select_dropdown` (an open select keeps its old items),
+  `on_refresh_extension_menu`, `tabs.keepSpareWebContentProcess` (off, costs memory).

@@ -160,7 +160,7 @@ page at startup.
 - Real window and pages: CPU frames arrive in the bridge and move into Rune
   `NativeSurface` (`push_bytes`/`push_strided_bytes`; RGBA is swizzled to BGRA
   per padded row, and BGRx/RGBx are carried as opaque formats instead of being
-  mislabelled premultiplied). Only the visible tab's frames are pushed; every
+  mislabeled premultiplied). Only the visible tab's frames are pushed; every
   emitted frame is released once, including frames for closed/hidden tabs, and
   the bridge keeps all outstanding frame IDs until released or until the view
   closes (no 256-frame eviction). Page viewport is measured on the page
@@ -450,9 +450,9 @@ page at startup.
 - `reference/helium.png` review at matching 16:9 proportions (1280×720 @2×):
   before `target/phase1-review/before-1280x720.png`, after
   `target/phase1-review/after-1280x720.png`. Fixed unintentional differences:
-  address bar now uses a filled neutral-grey field with centered idle text (was
+  address bar now uses a filled neutral-gray field with centered idle text (was
   white outlined, left-aligned); the page card is flush against the sidebar and
-  toolbar (was inset by an 8 px grey gutter). Intentional differences kept:
+  toolbar (was inset by an 8 px gray gutter). Intentional differences kept:
   Solene's palette and split-sun logo, accessible Lucide icons, mock page
   content, right-side window buttons on Linux, and prescribed 40 px toolbar.
 
@@ -508,7 +508,7 @@ page at startup.
 - `crates/solene-ui/src/state.rs` split into `state/{mod,tabs,address,frames,
   input,dialogs,config,actions,scenes}.rs` with tests split under
   `state/tests/{core,tabs,address,frames,input,dialogs,config,actions}.rs`
-  (behaviour preserved; all 62 UI tests still pass before new tests).
+  (behavior preserved; all 62 UI tests still pass before new tests).
   `state/dialogs.rs` now owns page dialogs, clipboard, errors, popups and the
   shared prompt queue.
 - `bridge/src/engine.cpp` split into `engine.cpp` (host/lifecycle), 
@@ -527,7 +527,7 @@ page at startup.
 - Shared prompt system in `state/dialogs.rs` +
   `view/prompts.rs`: one queue/renderer for clipboard, popups and future
   permissions/downloads/extensions; modal prompts are rendered last at the root
-  over a hit-blocking scrim, labelled `alertdialog`, with the safe action
+  over a hit-blocking scrim, labeled `alertdialog`, with the safe action
   autofocused and the site named; prompts are tied to their tab/view and closed
   on navigation/crash/close.
 - Popup blocker: popups need a deliberate recent user gesture on the active,
@@ -543,7 +543,7 @@ page at startup.
   pages and extensions cannot open `solene://` or unsafe schemes via popups,
   context-menu links, or `windows.create`.
   Review fixes: crash cancels pending clipboard reads, view destruction detaches
-  handlers before cancelling reads (and detached/no-callback views deny
+  handlers before canceling reads (and detached/no-callback views deny
   immediately), and `PopupRequest` keeps the opener's private flag so a popup
   whose opener closed before `ViewCreated` still opens private.
 - Action list in `solene-core/src/actions.rs` (36 named actions, labels, default
@@ -985,7 +985,7 @@ D-Config was already in the Part C commit alongside its side-by-side work).
 #### Live gate verification (Phase 5)
 
 Using an isolated config `/tmp/opencode/p5-config/solene.toml` with comments and
-custom theme `themes/aurora.toml` (spacing 1.1, custom colours/radii/font):
+custom theme `themes/aurora.toml` (spacing 1.1, custom colors/radii/font):
 - **Reachable from Settings alone + survive restart:** Settings → Classic
   preset wrote vertical/left/neutral/centered values, tree showed `sidebar` and
   no `tab-bar`; quit/relaunch same config/data still showed vertical sidebar and
