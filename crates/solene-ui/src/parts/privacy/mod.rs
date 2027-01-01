@@ -102,7 +102,7 @@ pub(crate) struct Ui {
     shared: Rc<RefCell<Shared>>,
     seat: Seat,
     jobs: jobs::Jobs,
-    /// Whether the window is dark. Known once it is drawn.
+    /// Whether the theme is dark. Known once it is drawn.
     dark: Cell<Option<bool>>,
     https: https::Tabs,
     views: sites::Views,
@@ -158,6 +158,11 @@ impl Ui {
     /// Called while drawing.
     pub(crate) fn drawn(&self, dark: bool) {
         self.dark.set(Some(dark));
+    }
+
+    /// Whether the theme is dark, whatever colors a site lends to the window.
+    pub(crate) fn is_dark(&self) -> Option<bool> {
+        self.dark.get()
     }
 
     /// Whether this window speaks for the browser.

@@ -134,6 +134,9 @@ target/solene-bridge/bridge-features                engine commands on local pag
 
 ## Notes for the next session
 
+- Colors from websites: a page counts once it has painted something, and a change between light
+  and dark needs two looks that agree. Websites hear whether the theme is dark, never whether
+  the colored window is. Tried on GitHub, Wikipedia, rust-lang.org and MDN.
 - Measure a second start with extensions that really run, and after a session of more than
   a minute. uBlock Origin saves its prepared lists only then.
 

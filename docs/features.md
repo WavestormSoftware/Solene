@@ -102,7 +102,7 @@ keyboard in the running browser with the real engine, in a private desktop.
 | Feature | State | Tested | Note |
 |---|---|---|---|
 | Settings with search, reset, toolbar editor, shortcut recorder | works | real |  |
-| Colors from websites: subtle or full, off per site | works | real | Off until you turn it on. Names stay readable on every color |
+| Colors from websites: subtle or full, off per site | works | real | Off until you turn it on. Choose the strength, where the color comes from, and whether a light site may turn a dark theme light. Names stay readable on every color |
 | Theme creator: colors, corners, spacing, transparency, fonts, undo | works | mock | A theme has one set of colors for light and dark |
 | Command palette, task manager | works | real |  |
 | Default browser | works | real |  |

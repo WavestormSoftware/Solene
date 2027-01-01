@@ -121,14 +121,22 @@ fn every_section_draws_and_is_accessible() {
     }
 }
 
-/// Several sections have rows made by hand, which a new setting can miss.
 #[test]
 fn every_setting_has_a_place_in_its_section() {
+    // Some settings go with one kind of colors and some with the other.
+    let with_full = without_a_place("full");
+    let mut missing = without_a_place("subtle");
+    missing.retain(|key| with_full.contains(key));
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+/// Several sections have rows made by hand, which a new setting can miss.
+fn without_a_place(site_colors: &str) -> Vec<&'static str> {
     // What a setting needs before it does anything.
-    let dir = Dir::new(
-        "[appearance]\ntransparency = \"subtle\"\n[start]\nbackground = \"image\"\n\
+    let dir = Dir::new(&format!(
+        "[appearance]\nsite_colors = \"{site_colors}\"\ntransparency = \"subtle\"\n[start]\nbackground = \"image\"\n\
          [privacy]\ndns = \"custom\"\n[network]\nproxy = \"manual\"\n",
-    );
+    ));
     let mut page = Page::new(&dir, "general", TALL);
     assert!(page.rt.state.config_store.last_error().is_none());
     let mut missing = Vec::new();
@@ -156,7 +164,7 @@ fn every_setting_has_a_place_in_its_section() {
             }
         }
     }
-    assert!(missing.is_empty(), "{missing:?}");
+    missing
 }
 
 #[test]

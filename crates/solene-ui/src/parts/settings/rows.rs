@@ -72,6 +72,11 @@ pub(super) fn applies(s: &State, key: &str) -> bool {
     let text = |key: &str| s.config.text(key);
     match key {
         "appearance.transparency_amount" => text("appearance.transparency") != "off",
+        "appearance.site_colors_amount" => text("appearance.site_colors") == "subtle",
+        "appearance.site_colors_keep" => text("appearance.site_colors") == "full",
+        "appearance.site_colors_from" | "appearance.site_colors_accent" => {
+            text("appearance.site_colors") != "off"
+        }
         "start.image" => text("start.background") == "image",
         "tabs.sleep_after" | "tabs.sleep_pinned" => s.config.on("tabs.sleep"),
         "layout.sidebar_width" | "layout.collapsed" | "layout.sidebar_side" => {

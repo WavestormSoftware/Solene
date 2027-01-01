@@ -13,7 +13,6 @@ use crate::theme::{Motion, ThemeTokens};
 
 pub(crate) fn view(s: &State, cx: &mut Cx<Shell>) -> El {
     let t = s.tokens(cx.system_dark());
-    s.parts.privacy.drawn(t.dark);
     cx.caption_color(if t.dark { Color::WHITE } else { Color::BLACK });
     cx.press_on_return();
     // Rune shows its focus ring only for keyboard focus, never after a mouse

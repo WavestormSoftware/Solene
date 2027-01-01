@@ -256,7 +256,6 @@ pub(super) fn themes(s: &State, t: &ThemeTokens) -> El {
         .theme_file()
         .is_some_and(|file| file.colors.contains_key("accent"));
     let mut list: Vec<El> = (!fixed).then(|| accents(s, t)).into_iter().collect();
-    list.push(rows::by_key(s, t, "appearance.site_colors"));
     list.push(rows::by_key(s, t, "appearance.density"));
     list.push(ui::setting_row(
         t,

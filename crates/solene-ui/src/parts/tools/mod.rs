@@ -239,7 +239,8 @@ fn unescape(text: &str) -> Option<String> {
 }
 
 pub(crate) fn overlays(s: &State, t: &ThemeTokens, _cx: &mut Cx<Shell>) -> Vec<El> {
-    s.parts.tools.dark.set(t.dark);
+    let dark = s.parts.privacy.is_dark().unwrap_or(t.dark);
+    s.parts.tools.dark.set(dark);
     [
         find::overlay(s, t),
         zoom::overlay(s, t),

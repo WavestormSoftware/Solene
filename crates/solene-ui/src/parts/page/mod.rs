@@ -47,9 +47,9 @@ pub(crate) struct Ui {
 }
 
 impl Ui {
-    /// The user pressed something in this page, which can change its colors.
-    pub(crate) fn clicked(&mut self, view: ViewId) {
-        self.colors.clicked(view);
+    /// The user did something in this page, which can change its colors.
+    pub(crate) fn touched(&mut self, view: ViewId) {
+        self.colors.touched(view);
     }
 
     pub(crate) fn forget_colors(&mut self) {

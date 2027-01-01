@@ -241,8 +241,8 @@ impl State {
     }
 
     pub(crate) fn send_mouse_to_view(&mut self, view_id: ViewId, event: MouseInput) {
-        if event.event_type == MouseEventType::Up {
-            self.parts.page.clicked(view_id);
+        if matches!(event.event_type, MouseEventType::Up | MouseEventType::Wheel) {
+            self.parts.page.touched(view_id);
         }
         let request_id = self.next_request();
         self.send_untracked(EngineCommand::MouseInput {

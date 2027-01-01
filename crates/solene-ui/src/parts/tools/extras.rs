@@ -211,6 +211,7 @@ pub(crate) fn darken(s: &mut State) {
         return problem(s, "Only web pages can be darkened");
     };
     let on = !darkens(s, &url);
+    s.parts.page.touched(view);
     script(
         s,
         view,

@@ -1,9 +1,22 @@
 // What colors does this page show? Runs beside the page, which can't see it.
-// Answers [theme, top, page, [[color, weight], ..]] with colors as 0xrrggbb,
-// and null for what it can't tell.
+// Answers [stage, plain, theme, top, page, [[color, weight], ..]] with colors as
+// 0xrrggbb, and null for what it can't tell. Stage 1 still loads and 2 is done.
+// Plain means that the page paints no ground of its own, or not yet.
 (() => {
   const root = document.documentElement;
   if (!root || !document.body) return null;
+  // Before the first picture the styles are missing, and everything looks white.
+  const done = document.readyState === "complete";
+  if (!done && performance.getEntriesByType("paint").length === 0) return null;
+
+  // Many pages are white and empty until their scripts run.
+  const empty = [0.1, 0.3, 0.5, 0.7, 0.9].every((down) =>
+    [0.1, 0.35, 0.65, 0.9].every((along) => {
+      const at = document.elementFromPoint(innerWidth * along, innerHeight * down);
+      return !at || at === root || at === document.body;
+    }),
+  );
+  if (empty && !document.body.innerText.trim()) return null;
 
   let pen;
   // [0xrrggbb, opacity] of any CSS color.
@@ -44,14 +57,19 @@
   };
 
   const rootStyle = getComputedStyle(root);
-  const scheme = rootStyle.colorScheme;
+  const named = document.querySelector('meta[name="color-scheme" i]')?.content ?? "";
+  const scheme = /light|dark/.test(rootStyle.colorScheme) ? rootStyle.colorScheme : named;
   const dark =
     /dark/.test(scheme) &&
     (!/light/.test(scheme) || matchMedia("(prefers-color-scheme: dark)").matches);
   let page = dark ? 0x121212 : 0xffffff;
+  let plain = !dark;
   for (const style of [rootStyle, getComputedStyle(document.body)]) {
     const own = paint(style);
-    if (own && own !== "picture") page = over(own, page);
+    if (own && own !== "picture" && own[1] > 0) {
+      page = over(own, page);
+      plain = false;
+    }
   }
 
   // The color behind a point, through everything that is see-through.
@@ -67,6 +85,7 @@
       layers.push([own[0], own[1] * Number(style.opacity)]);
       if (layers.at(-1)[1] > 0.97) break;
     }
+    if (layers.length > 0) plain = false;
     return layers.reduceRight((under, layer) => over(layer, under), page);
   };
   const votes = new Map();
@@ -109,5 +128,5 @@
     if (filled && filled !== "picture") mark(filled, Math.min(box.width * box.height, 20000) / 4000);
     mark(read(style.color), 0.3);
   }
-  return [theme, top, page, [...marks].sort((a, b) => b[1] - a[1]).slice(0, 32)];
+  return [done ? 2 : 1, plain, theme, top, page, [...marks].sort((a, b) => b[1] - a[1]).slice(0, 32)];
 })()

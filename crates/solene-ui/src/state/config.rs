@@ -79,7 +79,10 @@ impl State {
 
     /// The theme with the window settings applied.
     pub(crate) fn tokens(&self, system_dark: bool) -> ThemeTokens {
-        let mut tokens = crate::parts::page::colors::apply(self, self.theme_tokens(system_dark));
+        let own = self.theme_tokens(system_dark);
+        // Sites hear how dark the theme is, never what another site made of it.
+        self.parts.privacy.drawn(own.dark);
+        let mut tokens = crate::parts::page::colors::apply(self, own);
         tokens.motion = crate::theme::Motion::from_setting(&self.config.text("appearance.motion"));
         tokens.shell_alpha = self.wanted_alpha(&tokens);
         if !self.see_through {

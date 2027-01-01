@@ -58,15 +58,49 @@ pub(crate) enum Mark<'a> {
     Letter { title: &'a str, host: &'a str },
 }
 
+/// Whether a see-through icon is all white (`true`) or all black (`false`).
+fn one_tone(rgba: &[u8]) -> Option<bool> {
+    let (mut all, mut drawn, mut light, mut dark) = (0, 0, 0, 0);
+    for [r, g, b, alpha] in rgba.as_chunks::<4>().0.iter().step_by(3) {
+        all += 1;
+        if *alpha > 128 {
+            drawn += 1;
+            light += usize::from(*r.min(g).min(b) > 205);
+            dark += usize::from(*r.max(g).max(b) < 64);
+        }
+    }
+    // Without gaps it has a ground of its own.
+    let nearly = |part: usize, whole: usize| part * 20 >= whole * 19;
+    if drawn == 0 || nearly(drawn, all) {
+        None
+    } else if nearly(light, drawn) {
+        Some(true)
+    } else {
+        nearly(dark, drawn).then_some(false)
+    }
+}
+
 /// The icon in front of a tab, a favorite or a list entry.
 pub(crate) fn favicon(t: &ThemeTokens, mark: Mark, size: f32) -> El {
     let corner = radius(t, size * 0.22);
     match mark {
-        Mark::Picture(handle) => el()
-            .pixels(handle)
-            .size(size, size)
-            .radius(corner)
-            .a11y_hidden(),
+        Mark::Picture(handle) => {
+            // A white icon on a light window needs something behind it, and so
+            // does a black one on a dark window.
+            let lost = one_tone(&handle.rgba()) == Some(!t.dark);
+            let side = if lost { (size * 0.76).round() } else { size };
+            let picture = el().pixels(handle).size(side, side).a11y_hidden();
+            if !lost {
+                return picture.radius(corner);
+            }
+            let tile = if t.dark { 0xe6e6e6 } else { 0x2b2d31 };
+            el().size(size, size)
+                .center()
+                .radius(corner)
+                .fill(Color::srgb(tile))
+                .child(picture)
+                .a11y_hidden()
+        }
         Mark::Letter { title, host } => {
             let hue = host.bytes().fold(7u32, |sum, byte| {
                 sum.wrapping_mul(31).wrapping_add(byte.into())
@@ -162,4 +196,23 @@ pub(crate) fn empty_state(
         state = state.child(el().h(sp(t, 8.0))).child(action);
     }
     state
+}
+
+#[cfg(test)]
+mod tests {
+    use super::one_tone;
+
+    #[test]
+    fn only_icons_that_can_vanish_get_a_tile() {
+        let icon = |color: [u8; 4], gap: usize| {
+            let mut all = color.repeat(300);
+            all.extend([0, 0, 0, 0].repeat(gap));
+            all
+        };
+        assert_eq!(one_tone(&icon([255, 255, 255, 255], 90)), Some(true));
+        assert_eq!(one_tone(&icon([20, 20, 24, 255], 90)), Some(false));
+        assert_eq!(one_tone(&icon([220, 40, 40, 255], 90)), None);
+        assert_eq!(one_tone(&icon([255, 255, 255, 255], 0)), None);
+        assert_eq!(one_tone(&[]), None);
+    }
 }
