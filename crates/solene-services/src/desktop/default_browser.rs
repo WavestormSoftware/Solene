@@ -1,4 +1,5 @@
-//! Asking for and becoming the default browser through the xdg tools.
+//! Asking for and becoming the default browser: through the xdg tools, and in
+//! the settings of Windows.
 
 use super::Cmd;
 use solene_core::write_atomic;
@@ -35,15 +36,53 @@ pub fn set_default() -> Vec<Cmd> {
     ]
 }
 
+/// `None` when this computer doesn't say.
+#[cfg(not(windows))]
+pub fn is_default() -> Option<bool> {
+    let reply = is_default_query().run().ok()?;
+    Some(is_default_reply(&reply))
+}
+
+#[cfg(windows)]
+pub fn is_default() -> Option<bool> {
+    super::windows::is_default()
+}
+
+/// Makes Solene the default browser, or says what the user has to do. `exec`
+/// is the program to start, `None` when a package brought its own launcher.
+#[cfg(not(windows))]
+pub fn ask_to_be_default(exec: Option<&Path>) -> Result<(), String> {
+    if let Some(exec) = exec {
+        let dir = applications_dir().ok_or("There is no home folder.")?;
+        install_desktop_entry(&dir, exec).map_err(|error| error.to_string())?;
+    }
+    let ran = set_default()
+        .iter()
+        .map(|command| command.run().is_ok())
+        .fold(false, |any, ok| any | ok);
+    // Some desktops write the choice a moment later.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    if ran && is_default() == Some(true) {
+        Ok(())
+    } else {
+        Err("Choose it in the settings of your desktop.".into())
+    }
+}
+
+/// Only the user can choose a browser on Windows, so this opens the page for it.
+#[cfg(windows)]
+pub fn ask_to_be_default(_: Option<&Path>) -> Result<(), String> {
+    let page = "ms-settings:defaultapps?registeredAppUser=Solene";
+    std::process::Command::new("explorer.exe")
+        .arg(page)
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    Err("Choose it in the Windows settings that open now.".into())
+}
+
 /// `$XDG_DATA_HOME/applications`, normally `~/.local/share/applications`.
 pub fn applications_dir() -> Option<PathBuf> {
-    let set = |name| {
-        std::env::var_os(name)
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-    };
-    let data = set("XDG_DATA_HOME").or_else(|| Some(set("HOME")?.join(".local/share")))?;
-    Some(data.join("applications"))
+    Some(solene_core::dirs::data()?.join("applications"))
 }
 
 /// The launcher file for a browser binary at `exec`.

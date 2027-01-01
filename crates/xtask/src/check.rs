@@ -196,6 +196,7 @@ fn check_no_unsafe_in_safe_crates(root: &Path) -> Result<(), String> {
         "solene-services",
         "solene-store",
         "solene-ui",
+        "solene-update",
         "xtask",
     ] {
         let dir = root.join("crates").join(crate_name);

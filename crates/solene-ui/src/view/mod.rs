@@ -13,6 +13,9 @@ use crate::theme::{Motion, ThemeTokens};
 
 pub(crate) fn view(s: &State, cx: &mut Cx<Shell>) -> El {
     let t = s.tokens(cx.system_dark());
+    // A window of a test never has a graphics chip.
+    s.software
+        .set(!cfg!(test) && cx.gpu_adapter_info().is_none());
     cx.caption_color(if t.dark { Color::WHITE } else { Color::BLACK });
     cx.press_on_return();
     // Rune shows its focus ring only for keyboard focus, never after a mouse

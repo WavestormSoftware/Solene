@@ -22,6 +22,7 @@ pub(crate) mod start;
 pub(crate) mod tabs;
 pub(crate) mod toolbar;
 pub(crate) mod tools;
+pub(crate) mod updates;
 
 use rune::{Cx, El, Tx};
 use solene_engine::EngineEvent;
@@ -77,5 +78,5 @@ macro_rules! parts {
 // The order is the order of the layers.
 parts!(
     toolbar, tabs, page, tools, start, settings, library, downloads, site, passwords, privacy,
-    extras
+    extras, updates
 );

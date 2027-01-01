@@ -12,7 +12,7 @@ use crate::state::{Notice, State};
 /// The folder for downloads: yours, else the desktop's, else `~/Downloads`.
 pub(crate) fn downloads(s: &State) -> Option<PathBuf> {
     let chosen = s.config.text("downloads.folder");
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = solene_core::dirs::home();
     if let Some(rest) = chosen.strip_prefix("~/") {
         return Some(home?.join(rest));
     }
@@ -20,11 +20,8 @@ pub(crate) fn downloads(s: &State) -> Option<PathBuf> {
         return Some(PathBuf::from(chosen));
     }
     let home = home?;
-    let config = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|path| !path.is_empty())
-        .map_or_else(|| home.join(".config"), PathBuf::from);
-    let named = std::fs::read_to_string(config.join("user-dirs.dirs"))
-        .ok()
+    let named = solene_core::dirs::config()
+        .and_then(|config| std::fs::read_to_string(config.join("user-dirs.dirs")).ok())
         .and_then(|text| user_dir(&text, &home));
     Some(named.unwrap_or_else(|| home.join("Downloads")))
 }

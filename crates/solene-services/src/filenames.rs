@@ -566,7 +566,10 @@ mod tests {
         let (_, second) = create_unique(dir.path(), "a.tar.gz").unwrap();
         assert_eq!(second.file_name().unwrap(), "a (1).tar.gz");
         assert_eq!(std::fs::read(first).unwrap(), b"one");
+        #[cfg(unix)]
         std::os::unix::fs::symlink("/nonexistent/target", dir.path().join("b.txt")).unwrap();
+        #[cfg(not(unix))]
+        std::fs::write(dir.path().join("b.txt"), "").unwrap();
         let (_, path) = create_unique(dir.path(), "b.txt").unwrap();
         assert_eq!(path.file_name().unwrap(), "b (1).txt");
         let (_, path) = create_unique(dir.path(), "../../c").unwrap();

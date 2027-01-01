@@ -2,6 +2,7 @@
 name = "solene-services"
 version = "0.1.0"
 edition = "2024"
+license = "MPL-2.0"
 publish = false
 description = "Browser logic without UI, engine or network: address bar, sun, filter lists, tabs, desktop, reader, downloads, passwords."
 
@@ -12,3 +13,6 @@ serde_json = { version = "1", default-features = false, features = ["std"] }
 sha2 = "0.11"
 solene-core = { path = "../solene-core" }
 toml = { version = "1", default-features = false, features = ["parse", "display", "serde", "std"] }
+
+[target."cfg(windows)".dependencies]
+windows-registry = "0.101.0"

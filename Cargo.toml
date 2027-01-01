@@ -6,6 +6,8 @@ members = [
     "crates/solene-services",
     "crates/solene-store",
     "crates/solene-ui",
+    "crates/solene-update",
+    "crates/solene-windows",
     "crates/xtask",
 ]
 resolver = "3"

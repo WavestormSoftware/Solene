@@ -311,6 +311,8 @@ pub(crate) fn closed(shell: &mut Shell, tx: &mut Tx) {
 
 pub(crate) fn quit(shell: &mut Shell, _tx: &mut Tx) {
     shell.leave();
+    // The engine has stopped, and nothing uses the profile any more.
+    solene_update::finish();
 }
 
 /// What a window asks of the app, because it needs more than itself.

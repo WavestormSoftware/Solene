@@ -121,7 +121,8 @@ impl State {
     /// Open what was open last time. The other windows come back through
     /// [`crate::shell::Ask`].
     pub(crate) fn restore_session_on_start(&mut self) {
-        if self.private_window || self.config.text("general.startup") != "restore" {
+        let wanted = self.always_restore || self.config.text("general.startup") == "restore";
+        if self.private_window || !wanted {
             return;
         }
         let mut windows = self.store.session().previous().to_vec();

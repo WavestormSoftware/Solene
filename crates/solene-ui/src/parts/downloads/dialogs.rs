@@ -73,8 +73,8 @@ fn place(s: &State, suggested: &str) -> Result<PathBuf, String> {
 }
 
 fn name_of(suggested: &str) -> String {
-    let name = suggested.rsplit('/').next().unwrap_or_default();
-    let name = filenames::sanitize(name);
+    let name = Path::new(suggested).file_name().unwrap_or_default();
+    let name = filenames::sanitize(&name.to_string_lossy());
     if name.is_empty() {
         "download".into()
     } else {

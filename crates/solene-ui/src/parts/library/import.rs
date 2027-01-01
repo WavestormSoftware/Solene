@@ -39,10 +39,7 @@ pub(super) fn open(s: &mut State, tx: &mut Tx) {
     // Only looks whether the profiles are there. Nothing is read yet.
     if !cfg!(test) {
         s.background(
-            || match std::env::var_os("HOME") {
-                Some(home) => detect(&PathBuf::from(home)),
-                None => Vec::new(),
-            },
+            || solene_core::dirs::home().map_or_else(Vec::new, |home| detect(&home)),
             |s, found| s.parts.library.import.found = Some(found),
         );
     }

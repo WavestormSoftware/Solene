@@ -2,6 +2,7 @@
 name = "solene-ui"
 version = "0.1.0"
 edition = "2024"
+license = "MPL-2.0"
 publish = false
 
 [features]
@@ -15,9 +16,14 @@ rune = { workspace = true, features = ["native-file-dialog"] }
 serde_json = "1"
 solene-core = { path = "../solene-core" }
 solene-services = { path = "../solene-services" }
+solene-update = { path = "../solene-update" }
 solene-store = { path = "../solene-store" }
 solene-engine = { path = "../solene-engine", default-features = false }
-# Passwords go to the desktop keyring. Only `src/keyring.rs` uses it.
-secret-service = { version = "6", default-features = false, features = ["rt-default", "crypto-rust"] }
 # Notifications of pages, `parts/site/notify.rs`. The keyring brings it along anyway.
 zbus = { version = "6", default-features = false, features = ["default-rt"] }
+
+# Passwords go to the desktop keyring. Only `src/keyring/` uses these.
+[target.'cfg(not(windows))'.dependencies]
+secret-service = { version = "6", default-features = false, features = ["rt-default", "crypto-rust"] }
+[target.'cfg(windows)'.dependencies]
+solene-windows = { path = "../solene-windows" }

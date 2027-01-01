@@ -4,6 +4,8 @@
 //! `cargo xtask dev --mock` (and a default `cargo build`) uses the mock engine.
 
 #![forbid(unsafe_code)]
+// No console window next to a released Solene.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(feature = "real")]
 use std::collections::VecDeque;
@@ -21,6 +23,7 @@ use solene_engine::Engine;
 use solene_engine::{
     BufferRecycler, EngineCapabilities, EngineCommand, EngineError, EngineEvent, WakeCallback,
 };
+use solene_update::Installed;
 
 #[cfg(any(feature = "mock", not(feature = "real")))]
 use solene_engine::mock::MockEngine;
@@ -253,6 +256,7 @@ fn cleanup_stale_private_dirs_in(base: &std::path::Path) -> usize {
     let Ok(entries) = std::fs::read_dir(base) else {
         return 0;
     };
+    #[cfg_attr(not(unix), allow(unused_variables))]
     let my_uid = current_uid();
     let mut removed = 0usize;
     for entry in entries.flatten() {
@@ -832,7 +836,7 @@ fn build_engine(
         {
             let profile = profile_override.clone().unwrap_or_else(profile_dir);
             let options = RealEngineOptions {
-                sdk_directory: None,
+                sdk_directory: Installed::find().map(|installed| installed.engine()),
                 profile_directory: Some(profile),
                 mode: RealEngineMode::Normal,
                 private_profile,
@@ -852,9 +856,21 @@ fn build_engine(
 }
 
 fn main() {
+    let installed = Installed::find();
+    // Held until the end, so that no update takes the files away.
+    let _in_use = installed.as_ref().and_then(Installed::hold);
+
     // Reclaim any temporary private profile/data folders left behind by
     // previously crashed private windows without touching live ones.
     let _ = cleanup_stale_private_dirs_in(&std::env::temp_dir());
+
+    // The same name as `solene.desktop`, so a taskbar shows the right icon.
+    rune::set_app_id("solene");
+    #[cfg(windows)]
+    rune::set_app_icon_resource(1);
+    #[cfg(not(windows))]
+    let _ =
+        rune::set_app_icon(&include_bytes!("../../../solene-logos/icon-sizes/solene-256.png")[..]);
 
     // Rune owns its own tooling flags (`--snap`, `--tree`, `--scene`, ...);
     // app arguments stay in extra_args().
@@ -901,6 +917,8 @@ fn main() {
         initial_url: initial_url(),
         private_window,
         commit: option_env!("SOLENE_COMMIT"),
+        installed,
+        restarted: std::env::args().any(|arg| arg == "--restarted"),
     };
     solene_ui::run_with_options(engine, store, options);
     if let Some(path) = private_profile {

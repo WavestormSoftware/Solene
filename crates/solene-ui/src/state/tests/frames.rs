@@ -118,6 +118,26 @@ fn frames_accept_rgba_and_strided_pixel_layouts() {
 }
 
 #[test]
+fn a_window_without_a_graphics_chip_gets_plain_pictures() {
+    let view_id = ViewId::new(30);
+    let (mut state, _, _) = state_with_active_view(view_id, true);
+    state.software.set(true);
+    let frame = CpuFrame {
+        width: 1,
+        height: 2,
+        stride: 8,
+        format: PixelFormat::Bgra8888Premultiplied,
+        pixels: vec![1, 2, 3, 255, 0, 0, 0, 0, 4, 5, 6, 255, 0, 0, 0, 0],
+    };
+    let frame = FrameData::Cpu(frame);
+    state.handle_frame_ready(view_id, FrameId::new(1), frame, false);
+    let picture = &state.plain_pictures[&view_id];
+    assert_eq!(picture.size(), (1, 2));
+    let rgba = picture.rgba();
+    assert_eq!(rgba, [3, 2, 1, 255, 6, 5, 4, 255]);
+}
+
+#[test]
 fn draining_releases_every_queued_frame_beyond_256_events() {
     let (mut state, commands, events) = state_with_active_view(ViewId::new(30), true);
     for frame_id in 1..=300u64 {
@@ -546,6 +566,7 @@ fn viewport_scale_passes_through_high_dpi_and_changes_resize() {
     assert!(take_commands(&commands).is_empty());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn invalid_dmabuf_frame_requests_cpu_fallback_and_releases() {
     use solene_engine::{DmaBufFrame, DmaBufPlane};
@@ -593,6 +614,7 @@ fn invalid_dmabuf_frame_requests_cpu_fallback_and_releases() {
     )));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn dmabuf_overallocated_buffer_imports_at_full_size_and_attaches_clean_crop() {
     use solene_engine::{DmaBufFrame, DmaBufPlane};

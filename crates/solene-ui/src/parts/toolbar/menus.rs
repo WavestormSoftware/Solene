@@ -108,6 +108,12 @@ fn main_menu<'t>(s: &State, t: &'t ThemeTokens, hidden: &[Shown]) -> Menu<'t> {
     menu = run(menu, s, "extensions.manage", &icons::PUZZLE);
     menu = run(menu, s, "settings.open", &icons::SETTINGS);
     menu = run(menu, s, "shortcuts.open", &icons::KEYBOARD).line();
+    if s.parts.updates.is_ready() {
+        menu = menu.item(
+            Item::new("menu-update", "Restart to update").icon(&icons::REFRESH_CW),
+            crate::parts::updates::restart,
+        );
+    }
     run(menu, s, "window.quit", &icons::POWER)
 }
 

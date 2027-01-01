@@ -1,7 +1,6 @@
 //! What Solene is, where it keeps its files, and the default browser.
 
 use std::sync::{LazyLock, OnceLock};
-use std::time::Duration;
 
 use rune::{Cx, El, Tx, col, row};
 use solene_engine::build;
@@ -16,36 +15,15 @@ pub(super) fn ask_default(s: &mut State) {
     if cfg!(test) || s.private_window {
         return;
     }
-    s.background(
-        || {
-            let reply = desktop::is_default_query().run().ok()?;
-            Some(desktop::is_default_reply(&reply))
-        },
-        |s, answer| s.parts.settings.default_browser = answer,
-    );
+    s.background(desktop::is_default, |s, answer| {
+        s.parts.settings.default_browser = answer
+    });
 }
 
 fn become_default(s: &mut State, _: &mut Tx) {
+    let launcher = s.parts.updates.launcher();
     s.background(
-        || {
-            let dir = desktop::applications_dir().ok_or("There is no home folder.")?;
-            let exec = std::env::current_exe().map_err(|error| error.to_string())?;
-            desktop::install_desktop_entry(&dir, &exec).map_err(|error| error.to_string())?;
-            let ran = desktop::set_default()
-                .iter()
-                .map(|command| command.run().is_ok())
-                .fold(false, |any, ok| any | ok);
-            // Some desktops write the choice a moment later.
-            std::thread::sleep(Duration::from_millis(300));
-            let now = desktop::is_default_query()
-                .run()
-                .is_ok_and(|reply| desktop::is_default_reply(&reply));
-            if ran && now {
-                Ok(())
-            } else {
-                Err("Choose it in the settings of your desktop.".to_string())
-            }
-        },
+        move || desktop::ask_to_be_default(launcher.as_deref()),
         |s, result: Result<(), String>| {
             s.parts.settings.default_browser = Some(result.is_ok());
             s.notify(match result {
@@ -93,11 +71,11 @@ fn version() -> String {
     }
 }
 
-/// "Fedora Linux 43", from the file every distribution has for it.
+/// "Fedora Linux 43", from the file every Linux distribution has for it.
 fn system() -> &'static str {
     static NAME: LazyLock<String> = LazyLock::new(|| {
         let text = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
-        name_in(&text).unwrap_or_else(|| "Linux".into())
+        name_in(&text).unwrap_or_else(|| if cfg!(windows) { "Windows" } else { "Linux" }.into())
     });
     // A picture must look the same on every computer.
     if cfg!(test) { "Linux" } else { &NAME }
@@ -260,7 +238,7 @@ pub(super) fn view(s: &State, t: &ThemeTokens, cx: &Cx<Shell>) -> El {
                 .child(ui::words(t, "Solene", size::TITLE, STRONG, t.text))
                 .child(ui::words(
                     t,
-                    "A web browser for Linux.",
+                    "A web browser for Linux and Windows.",
                     size::BODY,
                     MEDIUM,
                     t.text_secondary,
@@ -280,10 +258,17 @@ pub(super) fn view(s: &State, t: &ThemeTokens, cx: &Cx<Shell>) -> El {
     let diagnostics = ui::button(t, "settings-diagnostics", "Show", Tone::Normal, |s, _| {
         s.navigate_active("solene://diagnostics")
     });
+    let licenses = ui::button(t, "settings-licenses", "Show", Tone::Normal, |s, _| {
+        s.navigate_active("about:licenses")
+    });
     let groups = facts.into_iter().map(|(title, facts)| {
         let rows = facts.into_iter().map(|fact| shown(t, fact)).collect();
         super::rows::titled(t, title, rows)
     });
+    let setting = solene_core::settings::setting("general.updates");
+    let updates = std::iter::once(crate::parts::updates::status(s, t))
+        .chain(setting.map(|setting| super::rows::row_of(s, t, setting)))
+        .collect();
     let files = vec![
         ui::setting_row(
             t,
@@ -297,11 +282,18 @@ pub(super) fn view(s: &State, t: &ThemeTokens, cx: &Cx<Shell>) -> El {
             "How pages reach the screen, for a bug report.",
             diagnostics,
         ),
+        ui::setting_row(
+            t,
+            "Licenses",
+            "Solene is under the Mozilla Public License 2.0. The page engine and its libraries have their own.",
+            licenses,
+        ),
     ];
     col()
         .w_full()
         .gap(sp(t, 28.0))
         .child(head)
+        .child(super::rows::titled(t, "Updates", updates))
         .children(groups)
         .child(super::rows::titled(t, "Files and help", files))
 }

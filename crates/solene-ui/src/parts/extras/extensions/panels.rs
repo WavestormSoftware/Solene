@@ -1,8 +1,8 @@
 //! Extension popup overlay and side panel surfaces.
 
 use rune::{
-    Align, Drag, El, KeyEvent, PointerButton, PointerEvent, Side, SurfaceFit, Transition, Tx,
-    WheelEvent, col, el, row,
+    Align, Drag, El, KeyEvent, PointerButton, PointerEvent, Side, Transition, Tx, WheelEvent, col,
+    el, row,
 };
 use solene_core::ViewId;
 
@@ -73,9 +73,7 @@ fn aux_surface_el(key: &'static str, label: &'static str, view_id: ViewId, s: &S
                 tx.focused() == Some(key) && s.on_aux_key_up(view_id, ev, tx)
             },
         ));
-    if let Some(surface) = s.extension_aux_surface(view_id) {
-        surface_el = surface_el.native_surface(surface, SurfaceFit::Stretch);
-    }
+    surface_el = s.show_page(surface_el, view_id);
     if let Some([x, y, w, h]) = s.aux_ime_cursor_for(view_id) {
         surface_el = surface_el.child(
             el().key(format!("{key}-ime-cursor"))

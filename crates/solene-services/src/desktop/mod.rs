@@ -2,14 +2,16 @@
 
 mod default_browser;
 mod proxy;
+#[cfg(windows)]
+pub(crate) mod windows;
 
 pub use default_browser::{
-    DESKTOP_FILE, applications_dir, desktop_entry, install_desktop_entry, is_default_query,
-    is_default_reply, set_default,
+    DESKTOP_FILE, applications_dir, ask_to_be_default, desktop_entry, install_desktop_entry,
+    is_default, is_default_query, is_default_reply, set_default,
 };
 pub use proxy::{
     Proxy, ProxySettings, SystemProxy, gnome_proxy_query, parse_gnome_proxy, parse_kde_proxy,
-    proxy_from_env, system_proxy,
+    parse_windows_proxy, proxy_from_env, system_proxy,
 };
 
 use std::io;

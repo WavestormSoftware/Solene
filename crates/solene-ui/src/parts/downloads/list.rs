@@ -171,8 +171,8 @@ pub(super) fn look_for_files(s: &mut State) {
 }
 
 pub(super) fn file_name(path: &str) -> String {
-    let name = path.rsplit('/').next().unwrap_or_default();
-    crate::state::sanitize_filename_for_display(name)
+    let name = Path::new(path).file_name().unwrap_or_default();
+    crate::state::sanitize_filename_for_display(&name.to_string_lossy())
 }
 
 /// A program asks first; everything else opens at once.

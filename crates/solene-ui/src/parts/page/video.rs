@@ -2,7 +2,7 @@
 
 use std::f32::consts::PI;
 
-use rune::{Color, Cx, Drag, El, Key, KeyEvent, Phase, PointerEvent, SurfaceFit, Tx, col, el, row};
+use rune::{Color, Cx, Drag, El, Key, KeyEvent, Phase, PointerEvent, Tx, col, el, row};
 use solene_core::{LoadState, TabId, TabState, Trail, ViewId};
 use solene_engine::{
     EngineCommand, EngineEvent, KeyModifiers, MouseButton, MouseButtons, MouseEventType,
@@ -149,8 +149,8 @@ pub(crate) fn view(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, square: bool)
         .w_full()
         .h_full()
         .a11y_hidden();
-    if let Some(surface) = s.video.as_ref().and_then(|video| s.surface_of(video.view)) {
-        picture = picture.native_surface(surface, SurfaceFit::Stretch);
+    if let Some(video) = &s.video {
+        picture = s.show_page(picture, video.view);
     }
     let page = el()
         .key("video-page")

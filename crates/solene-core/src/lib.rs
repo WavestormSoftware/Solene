@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod config;
+pub mod dirs;
 pub mod ids;
 pub mod keys;
 pub mod settings;

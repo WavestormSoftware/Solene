@@ -1,6 +1,8 @@
 //! The proxy the user set for the whole system.
 
-use super::{Cmd, Desktop};
+use super::Cmd;
+#[cfg(not(windows))]
+use super::Desktop;
 use std::net::IpAddr;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -268,6 +270,36 @@ pub fn parse_kde_proxy(text: &str, get: impl Fn(&str) -> Option<String>) -> Syst
     }
 }
 
+/// Reads the Internet settings of Windows. `server` is `proxy:3128` for
+/// everything, or `http=proxy:3128;socks=proxy:1080`.
+pub fn parse_windows_proxy(enabled: bool, server: &str, bypass: &str, script: &str) -> SystemProxy {
+    if !script.trim().is_empty() {
+        return SystemProxy::Script(script.trim().to_string());
+    }
+    if !enabled {
+        return SystemProxy::Direct;
+    }
+    let one = |name: &str, scheme: &str| {
+        server
+            .split(';')
+            .find_map(|part| match part.split_once('=') {
+                Some((key, address)) => key
+                    .trim()
+                    .eq_ignore_ascii_case(name)
+                    .then(|| Proxy::parse(address, scheme))?,
+                None if name == "socks" => None,
+                None => Proxy::parse(part, scheme),
+            })
+    };
+    ProxySettings {
+        http: one("http", "http"),
+        https: one("https", "http"),
+        socks: one("socks", "socks5"),
+        bypass: split_hosts(&bypass.replace(';', ",")),
+    }
+    .into_system()
+}
+
 /// The environment first, then the desktop's own settings.
 pub fn system_proxy() -> SystemProxy {
     let get = |name: &str| std::env::var(name).ok();
@@ -275,18 +307,13 @@ pub fn system_proxy() -> SystemProxy {
     if from_env != SystemProxy::Direct {
         return from_env;
     }
+    #[cfg(windows)]
+    return super::windows::proxy();
+    #[cfg(not(windows))]
     match Desktop::current() {
-        Desktop::Kde => {
-            let config = std::env::var_os("XDG_CONFIG_HOME")
-                .filter(|dir| !dir.is_empty())
-                .map(std::path::PathBuf::from)
-                .or_else(|| {
-                    Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".config"))
-                });
-            config
-                .and_then(|dir| std::fs::read_to_string(dir.join("kioslaverc")).ok())
-                .map_or(SystemProxy::Direct, |text| parse_kde_proxy(&text, get))
-        }
+        Desktop::Kde => solene_core::dirs::config()
+            .and_then(|dir| std::fs::read_to_string(dir.join("kioslaverc")).ok())
+            .map_or(SystemProxy::Direct, |text| parse_kde_proxy(&text, get)),
         desktop if desktop.uses_gnome_settings() => gnome_proxy_query()
             .run()
             .map_or(SystemProxy::Direct, |text| parse_gnome_proxy(&text)),
@@ -304,6 +331,31 @@ mod tests {
             SystemProxy::Manual(settings) => settings,
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn windows() {
+        let one = manual(parse_windows_proxy(true, "proxy:3128", "*.lan;<local>", ""));
+        assert_eq!(
+            one.proxy_for("https", "a.org").unwrap().url(),
+            "http://proxy:3128"
+        );
+        assert!(one.bypasses("nas.lan") && one.bypasses("nas") && one.socks.is_none());
+        let each = parse_windows_proxy(true, "http=a:1;socks=c:3", "", "");
+        let each = manual(each);
+        assert_eq!(each.proxy_for("http", "a.org").unwrap().url(), "http://a:1");
+        assert_eq!(
+            each.proxy_for("https", "a.org").unwrap().url(),
+            "socks5://c:3"
+        );
+        assert_eq!(
+            parse_windows_proxy(false, "a:1", "", ""),
+            SystemProxy::Direct
+        );
+        assert_eq!(
+            parse_windows_proxy(false, "", "", "http://a/p.pac"),
+            SystemProxy::Script("http://a/p.pac".into())
+        );
     }
 
     #[test]

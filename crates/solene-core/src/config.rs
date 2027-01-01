@@ -249,9 +249,8 @@ fn default_config_path_from(xdg_config_home: Option<&OsStr>, home: Option<&OsStr
 }
 
 pub fn default_config_path() -> PathBuf {
-    let xdg = std::env::var_os("XDG_CONFIG_HOME");
-    let home = std::env::var_os("HOME");
-    default_config_path_from(xdg.as_deref(), home.as_deref())
+    let config = crate::dirs::config();
+    default_config_path_from(config.as_deref().map(Path::as_os_str), None)
 }
 
 fn absolute_profile_path(path: PathBuf) -> PathBuf {
@@ -285,9 +284,8 @@ fn default_profile_dir_from(
 /// Persistent LibWebView profile directory in Solene's own data folder
 /// (`$XDG_DATA_HOME/solene/profile`, normally `~/.local/share/solene/profile`).
 pub fn default_profile_dir() -> PathBuf {
-    let xdg = std::env::var_os("XDG_DATA_HOME");
-    let home = std::env::var_os("HOME");
-    default_profile_dir_from(xdg.as_deref(), home.as_deref())
+    let data = crate::dirs::data();
+    default_profile_dir_from(data.as_deref().map(Path::as_os_str), None)
 }
 
 /// Intermediate TOML value for a known section so invalid section types can

@@ -216,6 +216,10 @@ pub(crate) struct State {
     pub extensions: ExtensionsUi,
     pub(crate) dialogs: DialogsState,
     surfaces: HashMap<ViewId, NativeSurface>,
+    /// Copies of the pages, only while [`Self::software`].
+    plain_pictures: HashMap<ViewId, rune::Pixels>,
+    /// The window is drawn without a graphics chip. Found while drawing.
+    pub(crate) software: std::cell::Cell<bool>,
     buffer_recycler: Option<BufferRecycler>,
     plane_recycler: Option<Arc<dyn PlaneRecycler>>,
     render_waker: Option<Waker>,
@@ -229,6 +233,8 @@ pub(crate) struct State {
     view_ime: HashMap<ViewId, PageImeState>,
     clipboard_primed: bool,
     pending_initial_url: Option<String>,
+    /// Whatever the settings say: Solene closed itself.
+    pub(crate) always_restore: bool,
     defer_session_restore: bool,
     startup_gpu_wait_ticks: u8,
     pub(crate) popup_allowlist: HashSet<String>,
@@ -396,6 +402,8 @@ impl State {
             extensions: ExtensionsUi::default(),
             dialogs: DialogsState::default(),
             surfaces: HashMap::new(),
+            plain_pictures: HashMap::new(),
+            software: std::cell::Cell::new(false),
             buffer_recycler,
             plane_recycler,
             render_waker: None,
@@ -408,6 +416,7 @@ impl State {
             clipboard_primed: false,
             pending_initial_url: None,
             defer_session_restore: false,
+            always_restore: false,
             startup_gpu_wait_ticks: 0,
             popup_allowlist: HashSet::new(),
             user_action_at: HashMap::new(),

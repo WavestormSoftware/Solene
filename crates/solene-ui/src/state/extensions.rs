@@ -1283,10 +1283,6 @@ impl State {
         None
     }
 
-    pub(crate) fn extension_aux_surface(&self, view_id: ViewId) -> Option<&NativeSurface> {
-        self.surfaces.get(&view_id)
-    }
-
     pub(crate) fn extension_aux_has_frame(&self, view_id: ViewId) -> bool {
         self.surfaces
             .get(&view_id)

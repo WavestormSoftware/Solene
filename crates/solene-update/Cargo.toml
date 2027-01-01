@@ -1,0 +1,20 @@
+[package]
+name = "solene-update"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+description = "New versions of Solene: reading what was released, checking it, and putting it in place."
+
+[dependencies]
+ed25519-dalek = { version = "3", features = ["pem"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+
+[target.'cfg(unix)'.dependencies]
+tar = { version = "0.4", default-features = false }
+zstd = { version = "0.14", default-features = false }
+
+[dev-dependencies]
+ed25519-dalek = { version = "3", features = ["pem"] }

@@ -23,6 +23,10 @@ pub struct RunOptions {
     pub private_window: bool,
     /// Which commit this build is, for the About page.
     pub commit: Option<&'static str>,
+    /// Where Solene was installed, if it was.
+    pub installed: Option<solene_update::Installed>,
+    /// Solene closed itself a moment ago, for an update.
+    pub restarted: bool,
 }
 
 /// Run the Solene UI against `engine`.
@@ -241,6 +245,12 @@ pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, opti
     if !options.private_window {
         let dir = solene_services::addons::default_addon_dir();
         state.parts.extras.use_computer(dir);
+        state.always_restore = options.restarted;
+        let cache = solene_core::dirs::cache();
+        if let (Some(installed), Some(cache)) = (options.installed, cache) {
+            let folder = cache.join("solene/updates");
+            state.parts.updates.use_computer(installed, folder);
+        }
     }
     if let Some(url) = options.initial_url.as_deref() {
         state.set_pending_initial_url(url.to_string());

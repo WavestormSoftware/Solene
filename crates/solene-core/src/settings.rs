@@ -194,6 +194,9 @@ pub const SETTINGS: &[Setting] = &[
         Choice("newtab", &[("newtab", "Shows the start page"), ("window", "Closes the window")]), "quit"),
     s("general.confirm_close", S::General, "Windows", "Ask before closing several tabs", "", Toggle(false), "warn quit window"),
 
+    s("general.updates", S::General, "Updates", "New versions of Solene", "Solene looks on GitHub twice a day.",
+        Choice("install", &[("install", "Install automatically"), ("tell", "Tell me"), ("off", "Don't look")]), "update upgrade release automatic"),
+
     s("appearance.mode", S::Appearance, "Theme", "Colors", "",
         Choice("system", &[("system", "Auto"), ("light", "Light"), ("dark", "Dark")]), "dark light mode night"),
     s("appearance.theme", S::Appearance, "Theme", "Theme", "", Text("neutral", ""), "neutral custom creator"),

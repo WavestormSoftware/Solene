@@ -78,7 +78,6 @@ pub(super) struct Spool(PathBuf);
 
 impl Spool {
     pub(super) fn new() -> std::io::Result<Self> {
-        use std::os::unix::fs::DirBuilderExt;
         use std::sync::atomic::{AtomicU32, Ordering};
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let base = std::env::var_os("XDG_RUNTIME_DIR")
@@ -91,7 +90,14 @@ impl Spool {
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
         let folder = base.join(name);
-        std::fs::DirBuilder::new().mode(0o700).create(&folder)?;
+        #[allow(
+            unused_mut,
+            reason = "only Unix has modes; the folder of Windows is private already"
+        )]
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&folder)?;
         Ok(Self(folder))
     }
 
@@ -143,11 +149,14 @@ mod tests {
 
     #[test]
     fn the_spool_is_private_and_leaves_nothing() {
-        use std::os::unix::fs::PermissionsExt;
         let spool = Spool::new().unwrap();
         let folder = spool.0.clone();
-        let mode = std::fs::metadata(&folder).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o700);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&folder).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
         std::fs::write(spool.file(), b"%PDF").unwrap();
         drop(spool);
         assert!(!folder.exists());

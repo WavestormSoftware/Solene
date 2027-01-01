@@ -249,7 +249,10 @@ fn file(
     none: &str,
     choose: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    let shown = shown.rsplit('/').next().unwrap_or(shown);
+    let shown = shown
+        .rsplit(std::path::MAIN_SEPARATOR)
+        .next()
+        .unwrap_or(shown);
     let shown = if shown.is_empty() { none } else { shown };
     row()
         .gap(sp(t, 12.0))

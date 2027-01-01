@@ -2,8 +2,8 @@
 //! clipped to the corner.
 
 use rune::{
-    Align, Color, Cx, Drag, El, KeyEvent, PointerButton, PointerEvent, Shadow, SurfaceFit,
-    Transition, Tx, WheelEvent, col, el, row,
+    Align, Color, Cx, Drag, El, KeyEvent, PointerButton, PointerEvent, Shadow, Transition, Tx,
+    WheelEvent, col, el, row,
 };
 use solene_core::{LayoutConfig, LoadState, SidebarSide, TabId, TabState, TabsLayout};
 
@@ -229,15 +229,15 @@ fn content(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, tab: &TabState) -> El
     );
     if shows_picture
         && let Some(view) = tab.shown_view()
-        && let Some(surface) = s.surface_of(view)
+        && s.surface_of(view).is_some()
     {
-        let picture = el()
+        let canvas = el()
             .key("page-surface-canvas")
             .w_full()
             .h_full()
             .min_h(0.0)
-            .native_surface(surface, SurfaceFit::Stretch)
             .a11y_hidden();
+        let picture = s.show_page(canvas, view);
         return if s.picture_is_exact(view) {
             // Pixel for pixel from the top left: a card that grows shows more
             // page as soon as there is more, and never a stretched one.

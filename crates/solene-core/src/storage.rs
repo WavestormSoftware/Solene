@@ -120,13 +120,7 @@ fn preserve_corrupt_backup(path: &Path) -> io::Result<PathBuf> {
 /// Default Solene data directory (`$XDG_DATA_HOME/solene` or
 /// `~/.local/share/solene`).
 pub fn default_data_dir() -> PathBuf {
-    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
-        PathBuf::from(xdg).join("solene")
-    } else if let Some(home) = std::env::var_os("HOME").filter(|value| !value.is_empty()) {
-        PathBuf::from(home).join(".local/share/solene")
-    } else {
-        PathBuf::from("solene-data")
-    }
+    crate::dirs::data().map_or_else(|| PathBuf::from("solene-data"), |dir| dir.join("solene"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

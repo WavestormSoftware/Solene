@@ -93,6 +93,36 @@ impl Zone {
         })
     }
 
+    /// Reads the zone in the registry of Windows: minutes to add to get UTC,
+    /// and the two moments the clock changes, each as eight little-endian
+    /// numbers: year, month, week, hour, minute, second, millisecond, weekday.
+    pub fn from_windows(
+        bias: i32,
+        summer_bias: i32,
+        standard_start: &[u8],
+        summer_start: &[u8],
+    ) -> Option<Self> {
+        let change = |bytes: &[u8]| {
+            let (numbers, _) = bytes.as_chunks::<2>();
+            let numbers: Vec<u16> = numbers.iter().map(|two| u16::from_le_bytes(*two)).collect();
+            let [0, month, week, hour, minute, _, _, weekday] = numbers[..] else {
+                return None;
+            };
+            (month > 0).then(|| format!("M{month}.{week}.{weekday}/{hour}:{minute}"))
+        };
+        let clock = |minutes: i32| {
+            let sign = if minutes < 0 { "-" } else { "" };
+            format!("{sign}{}:{:02}", minutes.abs() / 60, minutes.abs() % 60)
+        };
+        let standard = format!("STD{}", clock(bias));
+        Self::from_posix(&match (change(summer_start), change(standard_start)) {
+            (Some(summer), Some(back)) => {
+                format!("{standard}DST{},{summer},{back}", clock(bias + summer_bias))
+            }
+            _ => standard,
+        })
+    }
+
     /// Loads `Europe/Amsterdam` from the system's zone files.
     pub fn named(name: &str) -> Option<Self> {
         let path = Path::new(name);
@@ -114,10 +144,13 @@ impl Zone {
                 .or_else(|| Self::from_posix(tz))
                 .unwrap_or(Self::UTC);
         }
-        std::fs::read("/etc/localtime")
+        #[cfg(windows)]
+        let zone = crate::desktop::windows::zone();
+        #[cfg(not(windows))]
+        let zone = std::fs::read("/etc/localtime")
             .ok()
-            .and_then(|bytes| Self::from_tzif(&bytes))
-            .unwrap_or(Self::UTC)
+            .and_then(|bytes| Self::from_tzif(&bytes));
+        zone.unwrap_or(Self::UTC)
     }
 }
 
@@ -370,6 +403,20 @@ mod tests {
         out.extend(b"CET\0");
         out.extend(b"\nCET-1CEST,M3.5.0,M10.5.0/3\n");
         out
+    }
+
+    #[test]
+    fn windows_registry_zone() {
+        let start = |numbers: [u16; 8]| numbers.map(u16::to_le_bytes).concat();
+        let amsterdam = Zone::from_windows(
+            -60,
+            -60,
+            &start([0, 10, 5, 3, 0, 0, 0, 0]),
+            &start([0, 3, 5, 2, 0, 0, 0, 0]),
+        );
+        assert_eq!(amsterdam, Zone::from_posix("STD-1DST-2,M3.5.0/2,M10.5.0/3"));
+        let india = Zone::from_windows(-330, -60, &[0; 16], &[0; 16]).unwrap();
+        assert_eq!(india.offset_at(0), 19_800);
     }
 
     #[test]

@@ -422,7 +422,7 @@ impl State {
                     Some("Enter a path to save the download.".to_string())
                 } else if path.contains('\0') {
                     Some("The path cannot contain NUL bytes.".to_string())
-                } else if !path.starts_with('/') {
+                } else if !Path::new(path).is_absolute() {
                     Some("Enter an absolute path.".to_string())
                 } else if path.len() > MAX_PICKER_PATH_LEN {
                     Some("The path is too long.".to_string())
@@ -430,7 +430,7 @@ impl State {
                     None
                 };
                 input.error = error;
-                input.path.text.starts_with('/')
+                Path::new(&input.path.text).is_absolute()
                     && !input.path.text.contains('\0')
                     && !input.path.text.trim().is_empty()
                     && input.path.text.len() <= MAX_PICKER_PATH_LEN
@@ -904,7 +904,7 @@ impl State {
                 format!("Open {}?", assessment.display_name),
                 "Open file".to_string(),
                 format!(
-                    "Solene will hand this downloaded file to your desktop handler (xdg-open). Only open files you trust. Path: {path}"
+                    "Solene will hand this downloaded file to the program your computer has for it. Only open files you trust. Path: {path}"
                 ),
             )
         };
@@ -1423,17 +1423,17 @@ fn strip_nul(value: String) -> String {
 
 fn valid_download_path(path: &str) -> bool {
     !path.trim().is_empty()
-        && path.starts_with('/')
+        && Path::new(path).is_absolute()
         && !path.contains('\0')
         && path.len() <= MAX_PICKER_PATH_LEN
 }
 
 fn default_picker_dir() -> PathBuf {
-    if let Some(home) = std::env::var_os("HOME") {
-        let path = PathBuf::from(home);
-        if path.is_absolute() && path.is_dir() {
-            return path;
-        }
+    if let Some(path) = solene_core::dirs::home()
+        && path.is_absolute()
+        && path.is_dir()
+    {
+        return path;
     }
     PathBuf::from("/")
 }

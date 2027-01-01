@@ -70,8 +70,12 @@ pub(crate) fn other_browser_candidates(env_override: Option<&str>) -> Vec<OtherB
         })
         .collect();
     candidates.push(OtherBrowserCommand {
-        program: "xdg-open".to_string(),
-        args: Vec::new(),
+        program: crate::launch::OPENER.0.to_string(),
+        args: crate::launch::OPENER
+            .1
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
     });
     candidates
 }

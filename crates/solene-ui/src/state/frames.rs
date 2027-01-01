@@ -1,6 +1,7 @@
 //! Viewport, native surfaces, frame delivery and GPU/CPU presentation.
 
 use super::*;
+use rune::{El, SurfaceFit};
 use std::sync::Mutex;
 
 #[derive(Default)]
@@ -18,6 +19,7 @@ struct FrameCallbackQueueInner {
 }
 
 impl FrameCallbackQueue {
+    #[cfg(target_os = "linux")]
     pub(crate) fn push_release(&self, view_id: ViewId, frame_id: solene_core::FrameId) {
         self.lock().releases.push((view_id, frame_id));
     }
@@ -152,6 +154,42 @@ impl State {
         self.surfaces.get(&view_id)
     }
 
+    /// Shows the page of a view in `element`. Without a graphics chip Rune
+    /// leaves surfaces blank, so then it is a plain image.
+    pub(crate) fn show_page(&self, element: El, view_id: ViewId) -> El {
+        match (
+            self.surfaces.get(&view_id),
+            self.plain_pictures.get(&view_id),
+        ) {
+            (_, Some(picture)) if self.software.get() => element.pixels(picture),
+            (Some(surface), _) => element.native_surface(surface, SurfaceFit::Stretch),
+            (None, _) => element,
+        }
+    }
+
+    /// Keeps a copy for [`Self::show_page`].
+    fn keep_plain_picture(&mut self, view_id: ViewId, frame: &CpuFrame) {
+        self.plain_pictures
+            .retain(|view_id, _| self.surfaces.contains_key(view_id));
+        let (width, height) = (frame.width as usize, frame.height as usize);
+        let swapped = !matches!(
+            frame.format,
+            PixelFormat::Rgba8888Premultiplied | PixelFormat::Rgbx8888
+        );
+        let mut pixels = Vec::with_capacity(width * height * 4);
+        for row in frame.pixels.chunks(frame.stride as usize).take(height) {
+            for &[a, b, c, _] in row.as_chunks::<4>().0.iter().take(width) {
+                pixels.extend(if swapped {
+                    [c, b, a, 255]
+                } else {
+                    [a, b, c, 255]
+                });
+            }
+        }
+        let picture = self.plain_pictures.entry(view_id).or_default();
+        picture.set(frame.width, frame.height, pixels);
+    }
+
     /// The last size a view was given.
     pub(crate) fn told_size(&self, view_id: ViewId) -> Option<ViewportSize> {
         self.view_viewports.get(&view_id).copied()
@@ -213,6 +251,9 @@ impl State {
                 self.gpu.frames_cpu += 1;
                 if !superseded && allowed {
                     self.note_picture(view_id, &cpu);
+                    if self.software.get() {
+                        self.keep_plain_picture(view_id, &cpu);
+                    }
                     let packed = cpu.width.saturating_mul(4) == cpu.stride;
                     let (byte_frame, stride) = cpu_frame_to_byte_frame(cpu);
                     let recycler = self.plane_recycler.clone();

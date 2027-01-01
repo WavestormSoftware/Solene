@@ -17,8 +17,15 @@ pub(crate) fn start(command: &mut Command) -> std::io::Result<()> {
     Ok(())
 }
 
+/// What opens a file or link with the program that is set for it.
+#[cfg(not(windows))]
+pub(crate) const OPENER: (&str, &[&str]) = ("xdg-open", &[]);
+#[cfg(windows)]
+pub(crate) const OPENER: (&str, &[&str]) = ("rundll32.exe", &["url.dll,FileProtocolHandler"]);
+
 /// Hand a file or link to the program that the desktop has for it. The caller
-/// checks that it starts with `/` or a scheme, so it is never an option.
+/// checks that it is an absolute path or has a scheme, so it is never an option.
 pub(crate) fn open(what: impl AsRef<std::ffi::OsStr>) -> std::io::Result<()> {
-    start(Command::new("xdg-open").arg(what))
+    let (program, arguments) = OPENER;
+    start(Command::new(program).args(arguments).arg(what))
 }

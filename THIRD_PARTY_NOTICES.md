@@ -1,8 +1,14 @@
 # Third-party notices
 
-Solene itself does not have a chosen license yet (see `plan.md` section 1).
-Until one is chosen, the notices below cover the third-party material that is
-present in this repository or will be linked into Solene.
+Solene is distributed under the Mozilla Public License 2.0, see `LICENSE`. The
+notices below cover the third-party material in this repository.
+
+A release carries more: `share/solene/LICENSES-RUST.txt` lists the Rust
+packages, and `share/Lagom/ladybird/LICENSES.txt.br` (`about:licenses` in
+Solene) lists the page engine and its libraries. Four of those are under the GNU
+Lesser General Public License: FFmpeg, libdwarf, libidn2 and libunistring.
+Solene loads them from separate files, so they can be replaced, and every
+release has their source code in `solene-third-party-sources.tar`.
 
 ## Rune
 
