@@ -27,5 +27,10 @@ pub(crate) const OPENER: (&str, &[&str]) = ("rundll32.exe", &["url.dll,FileProto
 /// checks that it is an absolute path or has a scheme, so it is never an option.
 pub(crate) fn open(what: impl AsRef<std::ffi::OsStr>) -> std::io::Result<()> {
     let (program, arguments) = OPENER;
-    start(Command::new(program).args(arguments).arg(what))
+    let mut command = Command::new(program);
+    // Windows can't replace the folder of Solene while a program works in it.
+    if let Some(home) = solene_core::dirs::home() {
+        command.current_dir(home);
+    }
+    start(command.args(arguments).arg(what))
 }

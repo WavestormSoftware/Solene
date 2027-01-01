@@ -13,4 +13,4 @@ pub(crate) mod ui;
 pub(crate) mod view;
 
 pub use app::{RunOptions, run, run_with_options};
-pub use started::address_from_args;
+pub use started::{addresses_from_args, are_safe};

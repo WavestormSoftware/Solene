@@ -17,8 +17,8 @@ pub struct RunOptions {
     /// Theme name override (e.g. `midnight`) applied after loading config and before
     /// the first frame; snapshot scenes and app arguments use this.
     pub theme: Option<String>,
-    /// Optional URL to open at startup in the active tab.
-    pub initial_url: Option<String>,
+    /// Pages to open at startup.
+    pub addresses: Vec<String>,
     /// Open this window as a private window (no session/history writes).
     pub private_window: bool,
     /// Which commit this build is, for the About page.
@@ -253,9 +253,7 @@ pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, opti
             state.parts.updates.use_computer(installed, folder);
         }
     }
-    if let Some(url) = options.initial_url.as_deref() {
-        state.pending_addresses.push(url.to_string());
-    }
+    state.pending_addresses = options.addresses;
     let initial_scheme = state.desired_color_scheme();
     if options.private_window {
         // Rune's default fast exit skips code after `run()`. Private windows

@@ -39,6 +39,9 @@ pub fn finish() {
             command.arg("/S");
             if restart.is_some() {
                 command.arg("/RESTART");
+                // The installer starts Solene, which finds these in its surroundings.
+                command.envs(kept_variables(std::env::args().skip(1)));
+                command.env_remove("SOLENE_URL");
             }
             command
         }
@@ -64,6 +67,28 @@ fn kept_arguments(mut arguments: impl Iterator<Item = String>) -> Vec<String> {
     kept
 }
 
+/// The same as [`kept_arguments`], for a program that starts Solene itself.
+fn kept_variables(arguments: impl Iterator<Item = String>) -> Vec<(&'static str, String)> {
+    let mut kept = kept_arguments(arguments).into_iter().skip(1);
+    let mut found = Vec::new();
+    while let Some(argument) = kept.next() {
+        let (name, value) = match argument.split_once('=') {
+            Some((name, value)) => (name.to_string(), Some(value.to_string())),
+            None => (argument, kept.next()),
+        };
+        let Some(value) = value else { break };
+        let full = |path: String| {
+            std::path::absolute(&path).map_or(path, |path| path.display().to_string())
+        };
+        found.push(match name.as_str() {
+            "--profile-dir" => ("SOLENE_PROFILE", full(value)),
+            "--config" => ("SOLENE_CONFIG", full(value)),
+            _ => ("SOLENE_THEME", value),
+        });
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,5 +98,17 @@ mod tests {
         let given = "--url https://a.org --profile-dir /p --config=/c https://b.org --private";
         let kept = kept_arguments(given.split(' ').map(str::to_string));
         assert_eq!(kept, ["--restarted", "--profile-dir", "/p", "--config=/c"]);
+        let (profile, config) = (
+            std::path::absolute("/p").unwrap(),
+            std::path::absolute("/c").unwrap(),
+        );
+        let variables = [
+            ("SOLENE_PROFILE", profile.display().to_string()),
+            ("SOLENE_CONFIG", config.display().to_string()),
+        ];
+        assert_eq!(
+            kept_variables(given.split(' ').map(str::to_string)),
+            variables
+        );
     }
 }

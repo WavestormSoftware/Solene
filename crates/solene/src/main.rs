@@ -84,14 +84,14 @@ fn theme_name() -> Option<String> {
     theme_name_from_args(std::env::args().skip(1))
 }
 
-fn initial_url() -> Option<String> {
+fn addresses() -> Vec<String> {
     if let Ok(url) = std::env::var("SOLENE_URL")
         && !url.trim().is_empty()
     {
-        return Some(url.trim().to_string());
+        return vec![url.trim().to_string()];
     }
     let folder = std::env::current_dir().ok();
-    solene_ui::address_from_args(std::env::args().skip(1), folder.as_deref())
+    solene_ui::addresses_from_args(std::env::args().skip(1), folder.as_deref())
 }
 
 fn mock_requested() -> bool {
@@ -527,15 +527,40 @@ fn absolute_profile_path(path: PathBuf) -> PathBuf {
     }
 }
 
-/// Whether this process may go on. If a Solene for the same profile runs, that
-/// one got the arguments and opens the page.
+/// Makes this the only Solene for its profile, for as long as the file lives.
+/// `None` when another one runs: that one got the arguments and opens the page.
 #[cfg(feature = "real")]
-fn is_first() -> bool {
+fn claim_profile() -> Option<std::fs::File> {
     use std::hash::{DefaultHasher, Hash, Hasher};
+    let profile = profile_dir();
     let mut hasher = DefaultHasher::new();
-    profile_dir().hash(&mut hasher);
+    profile.hash(&mut hasher);
     solene_core::default_data_dir().hash(&mut hasher);
-    rune::single_instance(&format!("solene-{:016x}", hasher.finish()))
+    if !rune::single_instance(&format!("solene-{:016x}", hasher.finish())) {
+        return None;
+    }
+    // The name alone is not enough: Rune gives it away when the other one is
+    // too slow to answer. That one may also be on its way out.
+    let lock = std::fs::create_dir_all(&profile)
+        .and_then(|()| std::fs::File::create(profile.join("solene.lock")));
+    let lock = match lock {
+        Ok(lock) => lock,
+        Err(error) => {
+            eprintln!("solene: can't use {}: {error}", profile.display());
+            std::process::exit(1);
+        }
+    };
+    for _ in 0..100 {
+        match lock.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            // Some network folders know no locks.
+            _ => return Some(lock),
+        }
+    }
+    eprintln!("solene: another Solene uses this profile and doesn't answer");
+    std::process::exit(1);
 }
 
 #[cfg(feature = "real")]
@@ -842,6 +867,11 @@ fn build_engine(
 }
 
 fn main() {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if !solene_ui::are_safe(&arguments) {
+        eprintln!("solene: --link takes one address and nothing else");
+        std::process::exit(2);
+    }
     let installed = Installed::find();
     // Held until the end, so that no update takes the files away.
     let _in_use = installed.as_ref().and_then(Installed::hold);
@@ -862,9 +892,14 @@ fn main() {
     // app arguments stay in extra_args().
     let private_window = private_requested();
     #[cfg(feature = "real")]
-    if !private_window && !mock_requested() && !is_first() {
-        return;
-    }
+    let _profile_lock = if private_window || mock_requested() {
+        None
+    } else {
+        let Some(lock) = claim_profile() else {
+            return;
+        };
+        Some(lock)
+    };
     let (private_profile, _private_profile_lock) = if private_window {
         match create_private_profile_dir() {
             Ok((path, lock)) => (Some(path), Some(lock)),
@@ -904,7 +939,7 @@ fn main() {
     let store = ConfigStore::new(config_path());
     let options = solene_ui::RunOptions {
         theme: theme_name(),
-        initial_url: initial_url(),
+        addresses: addresses(),
         private_window,
         commit: option_env!("SOLENE_COMMIT"),
         installed,
