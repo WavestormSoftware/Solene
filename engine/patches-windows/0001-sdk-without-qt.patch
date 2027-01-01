@@ -1,0 +1,109 @@
+diff --git a/Meta/CMake/check_for_dependencies.cmake b/Meta/CMake/check_for_dependencies.cmake
+index 3b044a693..a174273a5 100644
+--- a/Meta/CMake/check_for_dependencies.cmake
++++ b/Meta/CMake/check_for_dependencies.cmake
+@@ -201,7 +201,7 @@ else()
+     set(HAS_DIRECTX OFF CACHE BOOL "" FORCE)
+ endif()
+ 
+-if (ENABLE_GUI_TARGETS AND NOT ANDROID)
++if (ENABLE_GUI_TARGETS AND NOT ANDROID AND NOT WIN32)
+     set(LADYBIRD_QT_COMPONENTS Core Gui Widgets)
+     if (LINUX)
+         list(APPEND LADYBIRD_QT_COMPONENTS DBus)
+diff --git a/Meta/CMake/compile_options.cmake b/Meta/CMake/compile_options.cmake
+index 53f22caaa..ae9a6ff7f 100644
+--- a/Meta/CMake/compile_options.cmake
++++ b/Meta/CMake/compile_options.cmake
+@@ -181,7 +181,9 @@ elseif (MSVC)
+     set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
+ 
+     # full symbolic debugginng information
+-    add_cxx_compile_options(/Z7)
++    if (NOT CMAKE_BUILD_TYPE STREQUAL "Release")
++        add_cxx_compile_options(/Z7)
++    endif()
+ 
+     # Compiler options
+     # disable exceptions
+diff --git a/UI/CMakeLists.txt b/UI/CMakeLists.txt
+index 96b64e3b4..744a66fbe 100644
+--- a/UI/CMakeLists.txt
++++ b/UI/CMakeLists.txt
+@@ -191,7 +191,15 @@ function(create_ladybird_bundle target_name)
+     copy_resources_to_build(${resource_base_dir} ${target_name})
+ endfunction()
+ 
+-add_subdirectory("Qt")
++if (WIN32)
++    # The SDK has no browser window. This program only stands in for it in the build and install rules.
++    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/sdk_stand_in.cpp" "int main() { return 0; }\n")
++    add_executable(ladybird "${CMAKE_CURRENT_BINARY_DIR}/sdk_stand_in.cpp")
++    create_ladybird_bundle(ladybird)
++    ladybird_windows_bin(ladybird)
++else()
++    add_subdirectory("Qt")
++endif()
+ 
+ if (NOT TARGET ladybird)
+     message(FATAL_ERROR "UI Framework selection must declare a ladybird target")
+diff --git a/UI/cmake/InstallRules.cmake b/UI/cmake/InstallRules.cmake
+index b7e60245c..130bec26b 100644
+--- a/UI/cmake/InstallRules.cmake
++++ b/UI/cmake/InstallRules.cmake
+@@ -141,20 +141,6 @@ if (vcpkg_runtime_dependencies)
+         endif()
+     elseif (WIN32)
+         set(vcpkg_library_install_dir ${ladybird_executable_install_dir})
+-        set(qt_plugins_dir ${ladybird_executable_install_dir}/plugins)
+-        set(qt_conf_dir ${ladybird_executable_install_dir})
+-        set(qt_conf_plugins plugins)
+-        set(qt_plugins
+-            imageformats/QGifPlugin
+-            imageformats/QICOPlugin
+-            imageformats/QJpegPlugin
+-            platforms/QOffscreenIntegrationPlugin
+-            platforms/QWindowsIntegrationPlugin
+-            styles/QModernWindowsStylePlugin
+-        )
+-        if (TARGET Qt6::Positioning)
+-            list(APPEND qt_plugins position/QGeoPositionInfoSourceFactoryWinRTPlugin)
+-        endif()
+     elseif (LINUX AND "qt" IN_LIST VCPKG_MANIFEST_FEATURES)
+         # Keep the vcpkg plugin layout, whose relative runtime paths point to lib/.
+         set(qt_plugins_dir Qt6/plugins)
+diff --git a/vcpkg.json b/vcpkg.json
+index 18e71657d..b6a28aa20 100644
+--- a/vcpkg.json
++++ b/vcpkg.json
+@@ -155,29 +155,9 @@
+         "zstd"
+       ]
+     },
+-    {
+-      "name": "qtbase",
+-      "platform": "windows",
+-      "default-features": false,
+-      "features": [
+-        "doubleconversion",
+-        "freetype",
+-        "gui",
+-        "icu",
+-        "jpeg",
+-        "network",
+-        "opengl",
+-        "pcre2",
+-        "png",
+-        "thread",
+-        "widgets",
+-        "windeployqt",
+-        "zstd"
+-      ]
+-    },
+     {
+       "name": "qtpositioning",
+-      "platform": "windows | freebsd",
++      "platform": "freebsd",
+       "default-features": false
+     },
+     {

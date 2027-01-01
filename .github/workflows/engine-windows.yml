@@ -1,0 +1,153 @@
+name: engine-windows
+
+# Builds the Windows engine SDK on a free GitHub runner. Everything else for
+# Windows is built on a Linux computer, see docs/building.md.
+on:
+  push:
+    branches:
+      - '**'
+    paths:
+      - 'engine/pin.toml'
+      - 'engine/patches/**'
+      - 'engine/build-sdk-windows.sh'
+      - 'engine/patches-windows/**'
+      - '.github/workflows/engine-windows.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: engine-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    name: Look for a finished SDK
+    runs-on: ubuntu-latest
+    outputs:
+      published: ${{ steps.look.outputs.published }}
+      asset: ${{ steps.look.outputs.asset }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare with the release
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          asset="solene-engine-$(engine/build-sdk-windows.sh key)-windows-x86_64.tar.zst"
+          names="$(gh release view engine-sdk --json assets --jq '.assets[].name' || true)"
+          published=false
+          if grep -Fxq "$asset" <<< "$names" && grep -Fxq "$asset.sha256" <<< "$names"; then
+            published=true
+          fi
+          echo "$asset published: $published"
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
+
+  engine:
+    name: Windows engine SDK
+    needs: check
+    if: needs.check.outputs.published != 'true'
+    runs-on: windows-2025
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
+    env:
+      CCACHE_DIR: C:\e\ccache
+      CCACHE_MAXSIZE: 4G
+      SCCACHE_DIR: C:\e\sccache
+      SCCACHE_CACHE_SIZE: 2G
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Free disk space
+        run: |
+          df -h
+          rm -rf "$ANDROID_HOME" /c/hostedtoolcache/windows/CodeQL /c/hostedtoolcache/windows/PyPy /c/hostedtoolcache/windows/go 2>/dev/null || true
+          df -h /c
+
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: 3.12
+
+      - name: Install tools
+        run: |
+          choco install -y --no-progress ccache sccache ninja pkgconfiglite
+          # Ladybird needs the LLVM version its Rust toolchain is built on.
+          LLVM_VERSION=22.1.8
+          if ! clang-cl --version 2>/dev/null | grep -qF "clang version $LLVM_VERSION"; then
+            choco upgrade -y llvm --no-progress --allow-downgrade --version="$LLVM_VERSION"
+          fi
+          echo "C:/Program Files/LLVM/bin" >> "$GITHUB_PATH"
+          "/c/Program Files/LLVM/bin/clang-cl" --version
+
+      - name: Restore caches
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: |
+            C:\e\ccache
+            C:\e\sccache
+            C:\e\l\Build\caches\vcpkg-binary-cache
+          key: solene-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: solene-windows-
+
+      - name: Build engine SDK
+        timeout-minutes: 325
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set VSROOT=%%i
+          call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          set "PATH=C:\Program Files\LLVM\bin;%PATH%"
+          "C:\Program Files\Git\bin\bash.exe" engine/build-sdk-windows.sh build
+
+      - name: Save caches
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: |
+            C:\e\ccache
+            C:\e\sccache
+            C:\e\l\Build\caches\vcpkg-binary-cache
+          key: solene-windows-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # A failed run costs hours, so keep what helps to fix it without another one.
+      - name: Keep build logs
+        if: failure()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: engine-windows-logs
+          path: |
+            C:\e\l\Build\r\CMakeFiles\CMakeConfigureLog.yaml
+            C:\e\l\Build\r\vcpkg-manifest-install.log
+            C:\e\l\Build\r\compile_commands.json
+            C:\e\l\Build\vcpkg-release\buildtrees\*\*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Keep the staging tree
+        if: failure()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: engine-windows-stage
+          path: C:\e\sdk
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Publish engine SDK release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ASSET: ${{ needs.check.outputs.asset }}
+        run: |
+          cd /c/e/dist
+          sha256sum -c "$ASSET.sha256"
+          gh release upload engine-sdk "$ASSET" "$ASSET.sha256"
+          { echo "### Windows engine SDK"; cat "$ASSET.sha256"; } >> "$GITHUB_STEP_SUMMARY"
