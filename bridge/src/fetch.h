@@ -2,6 +2,7 @@
 
 #include "bridge_internal.h"
 
+#include <LibCore/File.h>
 #include <LibHTTP/HeaderList.h>
 
 namespace solene {
@@ -9,11 +10,13 @@ namespace solene {
 // One download from its first address to its last. The engine holds it until it is done.
 class HostFetch final : public RefCounted<HostFetch> {
 public:
-    HostFetch(BridgeEngine& engine, commands::Fetch const& command, URL::URL url)
+    // Without a path the answer brings the bytes.
+    HostFetch(BridgeEngine& engine, u64 request_id, u32 max_bytes, URL::URL url, Optional<ByteString> path = {})
         : m_engine(engine)
-        , m_request_id(command.request_id)
-        , m_max_bytes(command.max_bytes)
+        , m_request_id(request_id)
+        , m_max_bytes(max_bytes)
         , m_url(move(url))
+        , m_path(move(path))
     {
     }
 
@@ -35,7 +38,10 @@ private:
     URL::URL m_url;
     RefPtr<Requests::Request> m_request;
     RefPtr<Core::Timer> m_deadline;
+    Optional<ByteString> m_path;
+    OwnPtr<Core::File> m_file;
     Vector<u8> m_body;
+    size_t m_received { 0 };
     u32 m_status { 0 };
     u32 m_redirects { 0 };
     bool m_redirecting { false };

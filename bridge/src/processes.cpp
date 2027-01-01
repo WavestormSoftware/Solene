@@ -2,9 +2,8 @@
 
 #include "bridge_internal.h"
 
+#include <LibCore/System.h>
 #include <LibWebView/ProcessManager.h>
-
-#include <unistd.h>
 
 namespace solene {
 
@@ -74,7 +73,7 @@ void BridgeEngine::handle(commands::EndProcess const& command)
     auto pid = static_cast<pid_t>(command.pid);
     auto process = manager.find_process(pid);
     // The browser is in the list too, and it is this process.
-    if (!process.has_value() || pid == getpid()) {
+    if (!process.has_value() || pid == Core::System::getpid()) {
         reply_error(command, Failure::InvalidRequest, "not a helper process"sv);
         return;
     }

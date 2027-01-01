@@ -13,7 +13,6 @@
 #include <AK/Vector.h>
 #include <LibCore/AnonymousBuffer.h>
 #include <LibCore/EventLoop.h>
-#include <LibCore/Notifier.h>
 #include <LibGfx/Bitmap.h>
 #include <LibCore/Promise.h>
 #include <LibCore/Timer.h>
@@ -346,6 +345,9 @@ struct PendingFilePicker {
     bool allow_multiple { false };
 };
 
+// Smoke tests keep their downloads out of the real download folder.
+ByteString smoke_test_download_directory();
+
 class BridgeDownloadObserver final : public WebView::FileDownloaderObserver {
 public:
     explicit BridgeDownloadObserver(BridgeEngine& engine);
@@ -518,6 +520,8 @@ public:
 
     // Downloads for the browser itself (fetch.cpp).
     bool forget_fetch(u64 request_id);
+    template<typename Command>
+    void start_fetch(Command const&, Optional<ByteString> path);
     void shutdown_fetches();
 
     // Find, zoom, context menus (find_zoom_context.cpp).
@@ -554,7 +558,9 @@ public:
     bool gpu_frames_enabled() const { return m_gpu_enabled; }
     Optional<Gfx::DrmRenderNode> presentation_render_node() const;
     Vector<u64> presentation_drm_format_modifiers() const;
+#ifdef USE_VULKAN_DMABUF_IMAGES
     void emit_frame_ready_dmabuf(u64 view_id, Gfx::LinuxDmaBufHandle const& dmabuf, Gfx::IntSize frame_size, Optional<i32> bitmap_id);
+#endif
     void defer_or_release_backing_store(BridgeView& view, i32 bitmap_id);
     void clear_view_frame_accounting(u64 view_id);
 
@@ -573,7 +579,6 @@ private:
     };
 
     void run();
-    void drain_wake_pipe();
     void process_commands();
     static bool is_superseded_resize(std::deque<QueuedCommand> const& batch, size_t index);
     void apply_resize(commands::Resize const& command, bool is_latest);
@@ -586,7 +591,7 @@ private:
     void deliver(Attachment const& attachment);
     void destroy_all_views(bool notify);
     bool destroy_view(u64 view_id, bool notify_closed, bool prepare_close = true);
-    void write_wake_byte();
+    void wake_engine_thread();
     void join_thread();
 
     solene_event_callback m_callback { nullptr };
@@ -605,17 +610,15 @@ private:
     std::condition_variable m_condition;
     std::deque<QueuedCommand> m_commands;
     State m_state { State::Starting };
+    // Set while the engine thread takes commands.
+    RefPtr<Core::WeakEventLoopReference> m_wake_target;
 
     std::mutex m_join_mutex;
     std::thread m_thread;
 
-    int m_wake_read_fd { -1 };
-    int m_wake_write_fd { -1 };
-
     // Only touched on the engine thread.
     Core::EventLoop* m_event_loop { nullptr };
     Core::AnonymousBuffer m_theme;
-    RefPtr<Core::Notifier> m_wake_notifier;
     std::unordered_map<u64, std::unique_ptr<BridgeView>> m_views;
     std::unordered_map<u64, u64> m_pending_popups;
     std::unordered_map<u64, std::unordered_set<u64>> m_outstanding_frames;

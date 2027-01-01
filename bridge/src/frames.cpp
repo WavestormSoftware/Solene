@@ -1,7 +1,9 @@
 #include "bridge_internal.h"
 
 #include <algorithm>
-#include <libdrm/drm_fourcc.h>
+#ifdef USE_VULKAN_DMABUF_IMAGES
+#    include <libdrm/drm_fourcc.h>
+#endif
 
 namespace solene {
 
@@ -191,6 +193,7 @@ void BridgeEngine::emit_frame_ready(u64 view_id, Gfx::Bitmap const& bitmap, Gfx:
         { .pixels = { pixels, pixels_len } });
 }
 
+#ifdef USE_VULKAN_DMABUF_IMAGES
 void BridgeEngine::emit_frame_ready_dmabuf(u64 view_id, Gfx::LinuxDmaBufHandle const& dmabuf, Gfx::IntSize frame_size, Optional<i32> bitmap_id)
 {
     if (!m_callback)
@@ -249,6 +252,7 @@ void BridgeEngine::emit_frame_ready_dmabuf(u64 view_id, Gfx::LinuxDmaBufHandle c
     emit(events::FrameReady { .view_id = view_id, .frame_id = frame_id, .frame = { protocol::FrameData::DmaBuf { move(frame) } } },
         { .fds = fds.span().slice(0, dmabuf.objects.size()) });
 }
+#endif
 
 Optional<Gfx::DrmRenderNode> BridgeEngine::presentation_render_node() const
 {

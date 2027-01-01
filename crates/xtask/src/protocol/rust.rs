@@ -8,11 +8,11 @@ use std::process::{Command, Stdio};
 pub fn render(schema: &Schema) -> Result<String, String> {
     let mut out = String::from(NOTE);
     out.push_str("#![allow(clippy::clone_on_copy)]\n\n");
-    out.push_str("use crate::wire::{DecodeError, Reader, Wire};\nuse solene_core::{");
+    out.push_str("use crate::memory_handle::OwnedFd;\nuse crate::wire::{DecodeError, Reader, Wire};\nuse solene_core::{");
     for (_, id) in IDS {
         out.push_str(&format!("{id}, "));
     }
-    out.push_str("};\nuse std::os::fd::OwnedFd;\n\n");
+    out.push_str("};\n\n");
     out.push_str(&format!(
         "/// Changes with the schema. The bridge refuses to start when its hash differs.\n\
          pub const PROTOCOL_HASH: u64 = {:#018x};\n\n",

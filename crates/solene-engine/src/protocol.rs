@@ -1,14 +1,14 @@
 // Generated from bridge/protocol.schema by `cargo xtask protocol`. Do not edit.
 #![allow(clippy::clone_on_copy)]
 
+use crate::memory_handle::OwnedFd;
 use crate::wire::{DecodeError, Reader, Wire};
 use solene_core::{
     AuthId, ClipboardReadId, DownloadPathId, FilePickerId, FrameId, PermissionId, RequestId, ViewId,
 };
-use std::os::fd::OwnedFd;
 
 /// Changes with the schema. The bridge refuses to start when its hash differs.
-pub const PROTOCOL_HASH: u64 = 0x58ba83c1db90701c;
+pub const PROTOCOL_HASH: u64 = 0x6cb61905e63fb8c5;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewportSize {
@@ -3379,6 +3379,15 @@ pub enum EngineCommand {
         url: String,
         max_bytes: u32,
     },
+    /// Like `Fetch`, into a new file at an absolute path, for what is too large to
+    /// keep in memory. `Fetched` has no bytes then, and after a failure the file is
+    /// gone.
+    FetchFile {
+        request_id: RequestId,
+        url: String,
+        max_bytes: u32,
+        path: String,
+    },
     FillLogin {
         request_id: RequestId,
         view_id: ViewId,
@@ -3561,6 +3570,7 @@ impl EngineCommand {
             | Self::SetBlockRules { request_id, .. }
             | Self::SetBlockingForSite { request_id, .. }
             | Self::Fetch { request_id, .. }
+            | Self::FetchFile { request_id, .. }
             | Self::FillLogin { request_id, .. }
             | Self::GetProcesses { request_id, .. }
             | Self::EndProcess { request_id, .. }
@@ -4423,6 +4433,18 @@ impl EngineCommand {
                 url.encode(out);
                 max_bytes.encode(out);
             }
+            Self::FetchFile {
+                request_id,
+                url,
+                max_bytes,
+                path,
+            } => {
+                94u16.encode(out);
+                request_id.encode(out);
+                url.encode(out);
+                max_bytes.encode(out);
+                path.encode(out);
+            }
             Self::FillLogin {
                 request_id,
                 view_id,
@@ -4431,7 +4453,7 @@ impl EngineCommand {
                 username,
                 password,
             } => {
-                94u16.encode(out);
+                95u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
                 document.encode(out);
@@ -4440,11 +4462,11 @@ impl EngineCommand {
                 password.encode(out);
             }
             Self::GetProcesses { request_id } => {
-                95u16.encode(out);
+                96u16.encode(out);
                 request_id.encode(out);
             }
             Self::EndProcess { request_id, pid } => {
-                96u16.encode(out);
+                97u16.encode(out);
                 request_id.encode(out);
                 pid.encode(out);
             }
@@ -4452,7 +4474,7 @@ impl EngineCommand {
                 request_id,
                 enabled,
             } => {
-                97u16.encode(out);
+                98u16.encode(out);
                 request_id.encode(out);
                 enabled.encode(out);
             }
@@ -5323,6 +5345,18 @@ impl EngineCommand {
             }
             94 => {
                 let request_id = Wire::decode(reader)?;
+                let url = Wire::decode(reader)?;
+                let max_bytes = Wire::decode(reader)?;
+                let path = Wire::decode(reader)?;
+                Self::FetchFile {
+                    request_id,
+                    url,
+                    max_bytes,
+                    path,
+                }
+            }
+            95 => {
+                let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 let document = Wire::decode(reader)?;
                 let origin = Wire::decode(reader)?;
@@ -5337,16 +5371,16 @@ impl EngineCommand {
                     password,
                 }
             }
-            95 => {
+            96 => {
                 let request_id = Wire::decode(reader)?;
                 Self::GetProcesses { request_id }
             }
-            96 => {
+            97 => {
                 let request_id = Wire::decode(reader)?;
                 let pid = Wire::decode(reader)?;
                 Self::EndProcess { request_id, pid }
             }
-            97 => {
+            98 => {
                 let request_id = Wire::decode(reader)?;
                 let enabled = Wire::decode(reader)?;
                 Self::SetDevTools {

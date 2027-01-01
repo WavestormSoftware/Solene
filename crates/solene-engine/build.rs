@@ -38,6 +38,7 @@ fn main() {
     for variable in [
         "SOLENE_ENGINE_SDK",
         "SOLENE_BRIDGE_LIB_DIR",
+        "SOLENE_BRIDGE_RPATH",
         "SOLENE_BRIDGE_BUILD_DIR",
         "SOLENE_BRIDGE_SKIP_BUILD",
         "SOLENE_BRIDGE_CXX",
@@ -46,10 +47,14 @@ fn main() {
         println!("cargo:rerun-if-env-changed={variable}");
     }
 
+    let target_os = env::var("CARGO_CFG_TARGET_OS").expect("CARGO_CFG_TARGET_OS");
     if let Some(lib_dir) = env::var_os("SOLENE_BRIDGE_LIB_DIR") {
         let lib_dir = PathBuf::from(lib_dir);
-        emit_link(&lib_dir);
+        emit_link(&lib_dir, &target_os);
         return;
+    }
+    if target_os != "linux" {
+        panic!("set SOLENE_BRIDGE_LIB_DIR for {target_os}; `cargo xtask dist windows` does that");
     }
 
     let build_dir = env::var_os("SOLENE_BRIDGE_BUILD_DIR")
@@ -102,7 +107,7 @@ fn main() {
             library_path.display()
         );
     }
-    emit_link(&build_dir);
+    emit_link(&build_dir, &target_os);
 }
 
 /// What `solene_engine::build` says about the engine.
@@ -134,11 +139,13 @@ fn tell_facts(workspace_root: &Path) {
     println!("cargo:rustc-env=SOLENE_ENGINE_PATCHES={}", names.join(","));
 }
 
-fn emit_link(lib_dir: &Path) {
+fn emit_link(lib_dir: &Path, target_os: &str) {
     println!("cargo:rustc-link-search=native={}", lib_dir.display());
     println!("cargo:rustc-link-lib=dylib=solene_bridge");
-    if cfg!(target_os = "linux") {
-        println!("cargo:rustc-link-arg=-Wl,-rpath,{}", lib_dir.display());
+    if target_os == "linux" {
+        // An installed Solene finds the bridge relative to itself.
+        let rpath = env::var("SOLENE_BRIDGE_RPATH").unwrap_or(lib_dir.display().to_string());
+        println!("cargo:rustc-link-arg=-Wl,-rpath,{rpath}");
     }
 }
 

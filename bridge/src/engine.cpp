@@ -6,10 +6,6 @@
 #include <LibGfx/SystemTheme.h>
 #include <LibMain/Main.h>
 
-#include <cerrno>
-#include <cstring>
-#include <fcntl.h>
-
 #ifndef SOLENE_BRIDGE_DEFAULT_SDK_DIR
 #    error "SOLENE_BRIDGE_DEFAULT_SDK_DIR must be defined by the build"
 #endif
@@ -32,24 +28,10 @@ BridgeEngine::BridgeEngine(solene_bridge_options const& options, solene_event_ca
         { options.presentation_render_node_major, options.presentation_render_node_minor }, move(modifiers));
 }
 
-BridgeEngine::~BridgeEngine()
-{
-    if (m_wake_read_fd >= 0)
-        ::close(m_wake_read_fd);
-    if (m_wake_write_fd >= 0)
-        ::close(m_wake_write_fd);
-}
+BridgeEngine::~BridgeEngine() = default;
 
 bool BridgeEngine::start()
 {
-    int fds[2] { -1, -1 };
-    if (::pipe2(fds, O_CLOEXEC | O_NONBLOCK) < 0) {
-        warnln("solene-bridge: failed to create wake pipe: {}", strerror(errno));
-        return false;
-    }
-    m_wake_read_fd = fds[0];
-    m_wake_write_fd = fds[1];
-
     {
         std::lock_guard lock(m_mutex);
         m_state = State::Starting;
@@ -91,7 +73,7 @@ solene_status BridgeEngine::shutdown()
 
         m_state = State::Closing;
         m_commands.push_back(Shutdown {});
-        write_wake_byte();
+        wake_engine_thread();
         m_condition.wait(lock, [this] { return m_state == State::Closed; });
     }
     join_thread();
@@ -113,39 +95,16 @@ solene_status BridgeEngine::enqueue(QueuedCommand command)
     if (m_state != State::Running)
         return SOLENE_STATUS_NOT_RUNNING;
     m_commands.push_back(std::move(command));
-    write_wake_byte();
+    wake_engine_thread();
     return SOLENE_STATUS_OK;
 }
 
-void BridgeEngine::write_wake_byte()
+// Called with m_mutex held. The command is in the queue before this, and process_commands() empties the whole queue,
+// so a wake for a command that is already done finds nothing to do.
+void BridgeEngine::wake_engine_thread()
 {
-    if (m_wake_write_fd < 0)
-        return;
-    char byte = 1;
-    for (;;) {
-        ssize_t result = ::write(m_wake_write_fd, &byte, sizeof(byte));
-        if (result >= 0)
-            return;
-        if (errno == EINTR)
-            continue;
-        // EAGAIN/EWOULDBLOCK means the pipe already has a wake pending.
-        return;
-    }
-}
-
-void BridgeEngine::drain_wake_pipe()
-{
-    if (m_wake_read_fd < 0)
-        return;
-    char buffer[64];
-    for (;;) {
-        ssize_t bytes_read = ::read(m_wake_read_fd, buffer, sizeof(buffer));
-        if (bytes_read > 0)
-            continue;
-        if (bytes_read < 0 && errno == EINTR)
-            continue;
-        break;
-    }
+    if (m_wake_target)
+        m_wake_target->deferred_invoke([this] { process_commands(); });
 }
 
 void BridgeEngine::run()
@@ -222,14 +181,9 @@ void BridgeEngine::run()
                     initialize_media();
                     initialize_content_blocking();
 
-                    m_wake_notifier = Core::Notifier::construct(m_wake_read_fd, Core::Notifier::Type::Read);
-                    m_wake_notifier->on_activation = [this] {
-                        drain_wake_pipe();
-                        process_commands();
-                    };
-
                     {
                         std::lock_guard lock(m_mutex);
+                        m_wake_target = Core::EventLoop::current_weak();
                         m_state = State::Running;
                     }
                     m_condition.notify_all();
@@ -246,11 +200,8 @@ void BridgeEngine::run()
                     shutdown_history();
                     shutdown_autocomplete();
                     helper_pids = collect_helper_processes();
-                    if (m_wake_notifier) {
-                        m_wake_notifier->on_activation = nullptr;
-                        m_wake_notifier->close();
-                        m_wake_notifier = nullptr;
-                    }
+                    std::lock_guard lock(m_mutex);
+                    m_wake_target = nullptr;
                 }
             }
             static_cast<BridgeApplication&>(*application).detach_engine();

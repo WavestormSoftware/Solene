@@ -13,7 +13,7 @@
 
 namespace solene::protocol {
 
-inline constexpr u64 HASH = 0x58ba83c1db90701c;
+inline constexpr u64 HASH = 0x6cb61905e63fb8c5;
 
 struct ViewportSize {
     u32 width { 0 };
@@ -1353,8 +1353,19 @@ struct Fetch {
     u32 max_bytes { 0 };
 };
 
-struct FillLogin {
+// Like `Fetch`, into a new file at an absolute path, for what is too large to
+// keep in memory. `Fetched` has no bytes then, and after a failure the file is
+// gone.
+struct FetchFile {
     static constexpr u16 TAG = 94;
+    u64 request_id { 0 };
+    String url {};
+    u32 max_bytes { 0 };
+    String path {};
+};
+
+struct FillLogin {
+    static constexpr u16 TAG = 95;
     u64 request_id { 0 };
     u64 view_id { 0 };
     String document {};
@@ -1365,19 +1376,19 @@ struct FillLogin {
 
 // Answers `Processes`.
 struct GetProcesses {
-    static constexpr u16 TAG = 95;
+    static constexpr u16 TAG = 96;
     u64 request_id { 0 };
 };
 
 struct EndProcess {
-    static constexpr u16 TAG = 96;
+    static constexpr u16 TAG = 97;
     u64 request_id { 0 };
     u32 pid { 0 };
 };
 
 // Starts or stops the server for remote developer tools. Answers `DevTools`.
 struct SetDevTools {
-    static constexpr u16 TAG = 97;
+    static constexpr u16 TAG = 98;
     u64 request_id { 0 };
     bool enabled { false };
 };
@@ -1479,6 +1490,7 @@ using Command = Variant<
     commands::SetBlockRules,
     commands::SetBlockingForSite,
     commands::Fetch,
+    commands::FetchFile,
     commands::FillLogin,
     commands::GetProcesses,
     commands::EndProcess,
@@ -2153,6 +2165,7 @@ void encode(Vector<u8>&, Message const&);
     M(SetBlockRules) \
     M(SetBlockingForSite) \
     M(Fetch) \
+    M(FetchFile) \
     M(FillLogin) \
     M(GetProcesses) \
     M(EndProcess) \

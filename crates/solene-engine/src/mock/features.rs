@@ -146,7 +146,7 @@ pub(super) fn run(state: &mut MockState, command: EngineCommand) {
                 stored_bytes: 48_000,
             }],
         },
-        EngineCommand::Fetch { .. } => EngineEvent::Fetched {
+        EngineCommand::Fetch { .. } | EngineCommand::FetchFile { .. } => EngineEvent::Fetched {
             request_id,
             status: 0,
             bytes: Vec::new(),

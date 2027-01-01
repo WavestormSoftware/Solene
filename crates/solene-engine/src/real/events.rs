@@ -3,9 +3,9 @@ use super::ffi::{SoleneBridge, solene_bridge_release_frame};
 use super::frames::{self, CpuBufferPool};
 use super::lock_or_recover;
 use crate::EngineEvent;
+use crate::memory_handle::BorrowedFd;
 use std::collections::VecDeque;
 use std::ffi::{c_int, c_void};
-use std::os::fd::BorrowedFd;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Arc, Mutex};
@@ -103,6 +103,12 @@ pub(super) unsafe extern "C" fn bridge_event_callback(
                 borrow(pixels.cast::<u8>(), pixels_len),
             )
         };
+        #[cfg(not(unix))]
+        let fds: Vec<BorrowedFd<'_>> = {
+            let _ = fds;
+            Vec::new()
+        };
+        #[cfg(unix)]
         let fds: Vec<_> = fds
             .iter()
             .filter(|fd| **fd >= 0)

@@ -1,6 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+mod memory_handle;
 mod protocol;
 #[cfg(test)]
 mod protocol_tests;

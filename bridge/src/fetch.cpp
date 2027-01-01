@@ -2,6 +2,8 @@
 
 #include "fetch.h"
 
+#include <AK/LexicalPath.h>
+#include <LibCore/System.h>
 #include <LibURL/Parser.h>
 #include <LibWebCommon/Loader/UserAgent.h>
 
@@ -9,6 +11,7 @@ namespace solene {
 
 namespace {
 
+// For the whole answer, or for the next part of a file.
 constexpr auto FETCH_LIMIT = AK::Duration::from_seconds(120);
 constexpr u32 MAX_REDIRECTS = 10;
 
@@ -23,6 +26,15 @@ void HostFetch::start()
 {
     m_deadline = Core::Timer::create_single_shot(FETCH_LIMIT, [this] { fail("the server took too long"sv); });
     m_deadline->start();
+    if (m_path.has_value()) {
+        auto file = Core::File::open(*m_path, Core::File::OpenMode::Write | Core::File::OpenMode::MustBeNew, 0600);
+        if (file.is_error()) {
+            m_path = {};
+            fail("the file could not be made"sv);
+            return;
+        }
+        m_file = file.release_value();
+    }
     request();
 }
 
@@ -33,6 +45,10 @@ void HostFetch::cancel()
         m_deadline->stop();
     if (auto request = move(m_request))
         request->stop();
+    // Only a download that ended well gave up its path.
+    m_file = nullptr;
+    if (auto path = move(m_path); path.has_value())
+        (void)Core::System::unlink(*path);
 }
 
 void HostFetch::request()
@@ -46,6 +62,7 @@ void HostFetch::request()
     headers->set({ "User-Agent"sv, Web::default_user_agent });
     m_status = 0;
     m_body.clear();
+    m_received = 0;
     m_request = client.value()->start_request("GET"sv, m_url, {}, *headers, {}, HTTP::CacheMode::NoStore,
         HTTP::Cookie::IncludeCredentials::No);
     if (!m_request) {
@@ -99,11 +116,19 @@ void HostFetch::did_receive(ReadonlyBytes data)
 {
     if (m_done || m_redirecting)
         return;
-    if (data.size() > m_max_bytes - m_body.size()) {
+    if (data.size() > m_max_bytes - m_received) {
         fail("the file is larger than allowed"sv);
         return;
     }
-    m_body.append(data.data(), data.size());
+    m_received += data.size();
+    if (!m_file) {
+        m_body.append(data.data(), data.size());
+        return;
+    }
+    if (m_file->write_until_depleted(data).is_error())
+        fail("the file could not be written"sv);
+    else
+        m_deadline->restart();
 }
 
 void HostFetch::fail(StringView error)
@@ -120,6 +145,9 @@ void HostFetch::finish(StringView error)
         auto alive = lifetime.lock();
         if (!alive)
             return;
+        // The server's own error page is not the file either.
+        if (error.is_empty() && self->m_status == 200)
+            self->m_path = {};
         self->cancel();
         if (self->m_engine.forget_fetch(self->m_request_id))
             self->m_engine.emit(events::Fetched { .request_id = self->m_request_id, .status = self->m_status, .bytes = move(self->m_body), .error = move(error) });
@@ -138,17 +166,32 @@ void BridgeEngine::shutdown_fetches()
     m_fetches.clear();
 }
 
-void BridgeEngine::handle(commands::Fetch const& command)
+template<typename Command>
+void BridgeEngine::start_fetch(Command const& command, Optional<ByteString> path)
 {
     auto url = URL::Parser::basic_parse(command.url);
     if (!url.has_value() || !url->scheme().is_one_of("http"sv, "https"sv)) {
         reply_error(command, Failure::InvalidRequest, "only http and https addresses can be fetched"sv);
         return;
     }
-    auto fetch = make_ref_counted<HostFetch>(*this, command, url.release_value());
+    auto fetch = make_ref_counted<HostFetch>(*this, command.request_id, command.max_bytes, url.release_value(), move(path));
     m_fetches.emplace(command.request_id, fetch);
     reply_ok(command);
     fetch->start();
+}
+
+void BridgeEngine::handle(commands::Fetch const& command)
+{
+    start_fetch(command, {});
+}
+
+void BridgeEngine::handle(commands::FetchFile const& command)
+{
+    auto path = command.path.to_byte_string();
+    if (!LexicalPath { path }.is_absolute())
+        reply_error(command, Failure::InvalidRequest, "the path is not absolute"sv);
+    else
+        start_fetch(command, move(path));
 }
 
 }

@@ -1,6 +1,8 @@
 // The C ABI: validates what the host passes in and queues it for the engine thread.
 #include "bridge_internal.h"
 
+#include <AK/LexicalPath.h>
+
 #include <atomic>
 
 namespace {
@@ -33,7 +35,7 @@ bool is_valid(solene_bridge_options const& options)
     if (options.profile_directory.len == 0)
         return false;
     StringView profile { options.profile_directory.data, options.profile_directory.len };
-    return profile.starts_with('/') && Utf8View { profile }.validate(AllowLonelySurrogates::No);
+    return LexicalPath { profile }.is_absolute() && Utf8View { profile }.validate(AllowLonelySurrogates::No);
 }
 
 }

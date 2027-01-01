@@ -3,11 +3,12 @@
 #include "bridge_internal.h"
 
 #include <LibCore/Directory.h>
-#include <LibGfx/VulkanContext.h>
+#ifdef USE_VULKAN
+#    include <LibGfx/VulkanContext.h>
+#endif
 #include <LibWebView/Utilities.h>
 
 #include <functional>
-#include <unistd.h>
 
 namespace solene {
 
@@ -40,7 +41,7 @@ public:
         // Smoke tests run with headless_mode set, which bypasses the path
         // prompt and saves into the default downloads directory. Keep those
         // files inside a temporary directory instead of the user's Downloads.
-        auto directory = ByteString::formatted("/tmp/solene-bridge-smoke-{}-downloads", getpid());
+        auto directory = smoke_test_download_directory();
         TRY(Core::Directory::create(directory, Core::Directory::CreateDirectories::Yes));
         return directory;
     }
@@ -144,6 +145,7 @@ public:
         return true;
     }
 
+#ifdef USE_VULKAN
     virtual Optional<Gfx::GpuDeviceIdentity> platform_presentation_gpu_device() const override
     {
         if (m_smoke_test)
@@ -160,6 +162,7 @@ public:
         }
         return m_presentation_gpu_identity;
     }
+#endif
 
     virtual Optional<Gfx::DrmRenderNode> platform_presentation_render_node() const override
     {

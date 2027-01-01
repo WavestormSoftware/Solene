@@ -1,0 +1,10 @@
+LIBRARY solene_bridge
+EXPORTS
+    solene_bridge_api_version
+    solene_bridge_create
+    solene_bridge_destroy
+    solene_bridge_protocol_hash
+    solene_bridge_release_frame
+    solene_bridge_send
+    solene_bridge_shutdown
+    solene_bridge_version

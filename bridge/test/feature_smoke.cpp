@@ -355,6 +355,21 @@ void check_downloads_and_processes(Host& host, Server& server)
     check(!loop.error.is_empty() && server.requests("/loop").size() < 20, "a redirect loop did not end");
     host.run_invalid("a local file", commands::Fetch { .url = "file:///etc/hostname"_string, .max_bytes = 100 });
 
+    auto target = std::filesystem::temp_directory_path() / ("solene-bridge-fetch-" + std::to_string(getpid()));
+    std::filesystem::remove(target);
+    auto fetch_file = [&](std::string const& path, u32 max_bytes) {
+        auto request = host.run_ok("fetch to a file", commands::FetchFile { .url = text(server.url(path)), .max_bytes = max_bytes, .path = text(target.string()) });
+        return host.expect<events::Fetched>(path, [&](auto const& event) { return event.request_id == request; });
+    };
+    auto too_large = fetch_file("/file", 9);
+    check(!too_large.error.is_empty() && !std::filesystem::exists(target), "a file that is too large was kept");
+    check(fetch_file("/missing", 100).status == 404 && !std::filesystem::exists(target), "an error page was kept as the file");
+    auto saved = fetch_file("/redirect", 100);
+    check(saved.status == 200 && saved.error.is_empty() && saved.bytes.is_empty() && std::filesystem::file_size(target) == 10, "wrong file");
+    check(!fetch_file("/file", 100).error.is_empty() && std::filesystem::file_size(target) == 10, "a file that was there was replaced");
+    std::filesystem::remove(target);
+    host.run_invalid("a relative path", commands::FetchFile { .url = text(server.url("/file")), .max_bytes = 100, .path = "file"_string });
+
     auto request = host.run_ok("processes", commands::GetProcesses {});
     auto processes = host.expect<events::Processes>("the processes", [&](auto const& event) { return event.request_id == request; }).processes;
     u32 page_process = 0;

@@ -2882,6 +2882,32 @@ struct Wire<protocol::commands::Fetch> {
 };
 
 template<>
+struct Wire<protocol::commands::FetchFile> {
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<String>::min_size + Wire<u32>::min_size + Wire<String>::min_size;
+    static void write(Writer& writer, protocol::commands::FetchFile const& value)
+    {
+        writer.write(value.request_id);
+        writer.write(value.url);
+        writer.write(value.max_bytes);
+        writer.write(value.path);
+    }
+    static protocol::commands::FetchFile read(Reader& reader)
+    {
+        protocol::commands::FetchFile value;
+        value.request_id = reader.read<u64>();
+        value.url = reader.read<String>();
+        reader.require(is_nonempty(value.url));
+        reader.require(has_no_nul(value.url));
+        value.max_bytes = reader.read<u32>();
+        reader.require(value.max_bytes != 0);
+        value.path = reader.read<String>();
+        reader.require(is_nonempty(value.path));
+        reader.require(has_no_nul(value.path));
+        return value;
+    }
+};
+
+template<>
 struct Wire<protocol::commands::FillLogin> {
     static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size + Wire<String>::min_size + Wire<String>::min_size + Wire<String>::min_size + Wire<String>::min_size;
     static void write(Writer& writer, protocol::commands::FillLogin const& value)
@@ -4218,6 +4244,7 @@ template void encode(Vector<u8>&, commands::RemoveBlockList const&);
 template void encode(Vector<u8>&, commands::SetBlockRules const&);
 template void encode(Vector<u8>&, commands::SetBlockingForSite const&);
 template void encode(Vector<u8>&, commands::Fetch const&);
+template void encode(Vector<u8>&, commands::FetchFile const&);
 template void encode(Vector<u8>&, commands::FillLogin const&);
 template void encode(Vector<u8>&, commands::GetProcesses const&);
 template void encode(Vector<u8>&, commands::EndProcess const&);

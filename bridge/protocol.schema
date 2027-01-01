@@ -1143,6 +1143,15 @@ command Fetch {
     max_bytes: u32 @nonzero
 }
 
+/// Like `Fetch`, into a new file at an absolute path, for what is too large to
+/// keep in memory. `Fetched` has no bytes then, and after a failure the file is
+/// gone.
+command FetchFile {
+    url: str @nonempty @no_nul
+    max_bytes: u32 @nonzero
+    path: str @nonempty @no_nul
+}
+
 command FillLogin {
     view_id: view
     document: str @nonempty @no_nul

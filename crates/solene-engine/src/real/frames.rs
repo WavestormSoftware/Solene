@@ -1,8 +1,8 @@
 //! Page memory that comes beside a `FrameReady` message: checks its shape and
 //! takes ownership of it.
 use super::lock_or_recover;
+use crate::memory_handle::{BorrowedFd, OwnedFd};
 use crate::{CpuFrame, DmaBufFrame, FrameData};
-use std::os::fd::{BorrowedFd, OwnedFd};
 use std::sync::Mutex;
 
 pub(super) const MAX_POOLED_BUFFERS: usize = 4;

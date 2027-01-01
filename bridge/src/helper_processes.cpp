@@ -1,23 +1,36 @@
 #include "helper_processes.h"
 
-#include <AK/ByteString.h>
-#include <AK/StringView.h>
-#include <LibWebView/Application.h>
-#include <LibWebView/Process.h>
-#include <LibWebView/ProcessManager.h>
+#ifdef _WIN32
 
-#include <algorithm>
-#include <cerrno>
-#include <chrono>
-#include <csignal>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <dirent.h>
-#include <fcntl.h>
-#include <sys/wait.h>
-#include <thread>
-#include <unistd.h>
+// LibCore puts every child in a job that ends with this process (LibCore/ProcessWindows.cpp), and Windows has no zygote.
+namespace solene {
+
+std::vector<HelperProcess> collect_helper_processes() { return {}; }
+
+void reap_helper_processes(std::vector<HelperProcess>) { }
+
+}
+
+#else
+
+#    include <AK/ByteString.h>
+#    include <AK/StringView.h>
+#    include <LibWebView/Application.h>
+#    include <LibWebView/Process.h>
+#    include <LibWebView/ProcessManager.h>
+
+#    include <algorithm>
+#    include <cerrno>
+#    include <chrono>
+#    include <csignal>
+#    include <cstdio>
+#    include <cstdlib>
+#    include <cstring>
+#    include <dirent.h>
+#    include <fcntl.h>
+#    include <sys/wait.h>
+#    include <thread>
+#    include <unistd.h>
 
 namespace solene {
 
@@ -208,3 +221,5 @@ void reap_helper_processes(std::vector<HelperProcess> helpers)
 }
 
 }
+
+#endif

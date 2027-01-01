@@ -79,6 +79,9 @@ add_library(solene_bridge SHARED
     src/extension_views.cpp
     src/extension_windows.cpp
 )
+if (WIN32)
+    target_sources(solene_bridge PRIVATE solene_bridge.def)
+endif()
 
 target_compile_features(solene_bridge PRIVATE cxx_std_23)
 target_compile_definitions(solene_bridge PRIVATE "SOLENE_BRIDGE_DEFAULT_SDK_DIR=\"${SOLENE_ENGINE_SDK}\"")
@@ -86,7 +89,11 @@ target_include_directories(solene_bridge
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
-if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+if (MSVC)
+    # The flags Ladybird uses for its own code (Meta/CMake/compile_options.cmake).
+    target_compile_options(solene_bridge PRIVATE /W4 /EHs- /Zc:dllexportInlines- /guard:cf -Wno-microsoft-unqualified-friend)
+    target_link_options(solene_bridge PRIVATE /GUARD:CF)
+elseif (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(solene_bridge PRIVATE -fno-exceptions -Wall -Wextra)
 endif()
 if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
@@ -103,11 +110,9 @@ target_link_libraries(solene_bridge PRIVATE
     Lagom::WebView
 )
 
-# The bridge lives outside the SDK, so point its runtime search path at the SDK shared libraries.
-set_target_properties(solene_bridge PROPERTIES
-    BUILD_RPATH "${SOLENE_ENGINE_SDK}/lib"
-    INSTALL_RPATH "${SOLENE_ENGINE_SDK}/lib"
-)
+# During development the bridge lives outside the SDK. An installed one lies next to the engine's libraries.
+set(SOLENE_BRIDGE_RPATH "${SOLENE_ENGINE_SDK}/lib" CACHE STRING "Where the bridge looks for the engine's libraries")
+set_target_properties(solene_bridge PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "${SOLENE_BRIDGE_RPATH}")
 
 option(SOLENE_BRIDGE_BUILD_TESTS "Build the headless bridge smoke test" ON)
 

@@ -5,6 +5,8 @@
 #include <AK/LexicalPath.h>
 #include <AK/StringView.h>
 #include <LibCore/Promise.h>
+#include <LibCore/StandardPaths.h>
+#include <LibCore/System.h>
 #include <LibURL/Parser.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/FileDownloader.h>
@@ -14,7 +16,6 @@
 #include <LibFileSystem/FileSystem.h>
 #include <filesystem>
 #include <utility>
-#include <unistd.h>
 #include <vector>
 
 namespace solene {
@@ -38,6 +39,11 @@ protocol::DownloadStatus status_of(WebView::FileDownloader::Download const& down
     return protocol::DownloadStatus::Failed;
 }
 
+}
+
+ByteString smoke_test_download_directory()
+{
+    return LexicalPath::join(Core::StandardPaths::tempfile_directory(), ByteString::formatted("solene-bridge-smoke-{}-downloads", Core::System::getpid())).string();
 }
 
 BridgeDownloadObserver::BridgeDownloadObserver(BridgeEngine& engine)
@@ -81,7 +87,7 @@ void BridgeEngine::shutdown_downloads()
     if (m_mode == SOLENE_BRIDGE_MODE_SMOKE_TEST) {
         std::error_code ignored;
         std::filesystem::remove_all(
-            std::filesystem::path("/tmp") / ("solene-bridge-smoke-" + std::to_string(getpid()) + "-downloads"),
+            std::filesystem::path(smoke_test_download_directory().characters()),
             ignored);
     }
     if (m_download_observer) {
