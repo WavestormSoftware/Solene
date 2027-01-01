@@ -96,6 +96,10 @@ target/solene-bridge/bridge-features                engine commands on local pag
 
 ## Notes for the next session
 
+- Debug builds optimise the dependencies and, lightly, `solene-ui` (`Cargo.toml`).
+  Without it 60 pointer moves cost 1200 to 2200 ms of CPU, with it 150 to 210 ms
+  (1 January 2027, real window, mock and real engine). The version before the
+  theme creator measured the same as the one after it.
 - `--inspect-socket` works in debug builds only, and replaces file dialogs with
   virtual ones. Test real dialogs without it.
 - Inspector events skip the compositor. Test window dragging with real pointer input.
