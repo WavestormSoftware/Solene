@@ -1,0 +1,26 @@
+# clang-cl on Linux for Windows. XWIN is the folder with Microsoft's headers and
+# libraries, which cargo-xwin downloads from Microsoft under its license.
+set(CMAKE_SYSTEM_NAME Windows)
+set(CMAKE_SYSTEM_PROCESSOR AMD64)
+set(CMAKE_C_COMPILER clang-cl)
+set(CMAKE_CXX_COMPILER clang-cl)
+set(CMAKE_AR llvm-lib)
+set(CMAKE_LINKER lld-link)
+set(CMAKE_RC_COMPILER llvm-rc)
+set(CMAKE_TRY_COMPILE_CONFIGURATION Release)
+
+list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES XWIN)
+set(compile "--target=x86_64-pc-windows-msvc -fuse-ld=lld-link")
+foreach (folder crt/include sdk/include/ucrt sdk/include/um sdk/include/shared sdk/include/winrt)
+    string(APPEND compile " /imsvc \"${XWIN}/${folder}\"")
+endforeach()
+set(link "/manifest:no")
+foreach (folder crt/lib sdk/lib/um sdk/lib/ucrt)
+    string(APPEND link " -libpath:\"${XWIN}/${folder}/x86_64\"")
+endforeach()
+set(CMAKE_C_FLAGS_INIT "${compile}")
+set(CMAKE_CXX_FLAGS_INIT "${compile}")
+set(CMAKE_EXE_LINKER_FLAGS_INIT "${link}")
+set(CMAKE_SHARED_LINKER_FLAGS_INIT "${link}")
+
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)

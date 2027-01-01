@@ -1,0 +1,33 @@
+# Installs Solene on a real Windows, uses it, updates it and removes it again.
+# dist/windows/test/start.sh puts the installers in a draft release and starts this.
+name: windows-test
+on:
+  workflow_dispatch:
+  push:
+    branches: [windows-test]
+
+permissions:
+  # A draft release is only visible with this.
+  contents: write
+
+jobs:
+  test:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Get the installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: gh release download windows-test --dir files
+      - name: Use Solene
+        shell: pwsh
+        run: ./dist/windows/test/test.ps1
+      - name: Keep the pictures
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pictures
+          path: out
+          retention-days: 5
