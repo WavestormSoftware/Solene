@@ -114,6 +114,13 @@ PY
     PATH="$(cygpath -u "$python_bin"):$PATH"
     (cd "$SRC_DIR" && rustup toolchain install && rustc --version)
 
+    # Git's own `link` makes hard links, and Rust would take it for the linker.
+    PATH="$(cygpath -u "$VCToolsInstallDir")/bin/Hostx64/x64:$PATH"
+    case "$(command -v link)" in
+        */Hostx64/x64/link*) ;;
+        *) die "the linker of Visual Studio is not the first on the PATH" ;;
+    esac
+
     log "Bootstrapping vcpkg"
     (
         cd "$SRC_DIR/Meta"
