@@ -238,7 +238,10 @@ pub(super) fn overlay(s: &State, t: &ThemeTokens) -> Option<El> {
     }
     let id = s.parts.tabs.preview?;
     let tab = s.browser.tab(id)?;
-    let host = host_of_url(&tab.url);
+    let host = match s.extension_of_page(&tab.url) {
+        Some(name) => format!("Extension: {name}"),
+        None => host_of_url(&tab.url),
+    };
     let mut words = col().w_full().px(12.0).py(9.0).gap(2.0).child(
         ui::plain(t, row::title(tab), size::BODY, MEDIUM, t.text)
             .w_full()

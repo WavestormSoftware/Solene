@@ -4,6 +4,7 @@ use rune::{Align, El, Icon, Side, Tx};
 use solene_engine::{
     ContextMenuAction, ContextMenuKind, ContextMenuRequested, EngineCommand, EngineEvent,
 };
+use solene_services::extension_url;
 use solene_services::omnibox::clean_link;
 
 use super::menu_extensions;
@@ -96,6 +97,7 @@ fn named<'t>(
 }
 
 fn copy<'t>(menu: Menu<'t>, key: &str, name: &str, icon: &'static Icon, text: String) -> Menu<'t> {
+    let text = extension_url::shown(&text).into_owned();
     entry(menu, key, name, icon, move |_, tx| tx.copy(text.clone()))
 }
 

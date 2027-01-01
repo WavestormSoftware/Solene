@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use rune::{El, Icon, ScrollSpec, TextStyle, col, el, row};
 use solene_core::{TabId, TabState};
 use solene_engine::EngineEvent;
+use solene_services::extension_url;
 
 use crate::icons;
 use crate::state::{State, host_of_url};
@@ -134,7 +135,11 @@ struct Words {
 }
 
 fn words(problem: Problem, host: &str) -> Words {
-    let site = if host.is_empty() { "The site" } else { host };
+    let (site, start) = if host.is_empty() {
+        ("the site", "The site")
+    } else {
+        (host, host)
+    };
     let (icon, title, what, tries): (_, _, String, &[&str]) = match problem {
         Problem::NoInternet => (
             &icons::WIFI,
@@ -154,13 +159,13 @@ fn words(problem: Problem, host: &str) -> Words {
         Problem::Refused => (
             &icons::CIRCLE_ALERT,
             "The site refused to connect",
-            format!("{site} was found, but it doesn't accept connections."),
+            format!("{start} was found, but it doesn't accept connections."),
             &["Try again in a minute", "Check the address and the port"],
         ),
         Problem::TimedOut => (
             &icons::CLOCK,
             "The site took too long",
-            format!("{site} didn't answer in time."),
+            format!("{start} didn't answer in time."),
             &[
                 "Try again in a minute, the site can be busy",
                 "Check your connection with another site",
@@ -179,7 +184,7 @@ fn words(problem: Problem, host: &str) -> Words {
         Problem::Certificate => (
             &icons::SHIELD_ALERT,
             "This site can't provide a secure connection",
-            format!("{site} couldn't prove that it is the real site, so Solene didn't open it."),
+            format!("{start} couldn't prove that it is the real site, so Solene didn't open it."),
             &[
                 "Check that the date and time of this computer are right",
                 "On hotel or train Wi-Fi, sign in to the network first",
@@ -189,7 +194,7 @@ fn words(problem: Problem, host: &str) -> Words {
         Problem::Blocked => (
             &icons::SHIELD,
             "Blocked by the ad blocker",
-            format!("{site} is on one of your filter lists."),
+            format!("{start} is on one of your filter lists."),
             &["If you trust this site, turn off blocking for it in the site panel"],
         ),
         Problem::HttpsOnly => (
@@ -493,7 +498,7 @@ fn facts(t: &ThemeTokens, tab: &TabState, message: &str) -> El {
         .padding(sp(t, 12.0))
         .gap(sp(t, 6.0))
         .fill(t.address_bg)
-        .child(fact("Address", &tab.url))
+        .child(fact("Address", &extension_url::shown(&tab.url)))
         .child(fact("Engine", said));
     ui::rounded(t, card, t.radius_button)
 }

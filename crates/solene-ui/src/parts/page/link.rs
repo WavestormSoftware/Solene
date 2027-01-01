@@ -167,7 +167,8 @@ fn fade(t: &ThemeTokens, element: El) -> El {
 }
 
 fn preview(t: &ThemeTokens, url: &str, [x, y, w, h]: [f32; 4], aside: bool) -> El {
-    let (before, host, after) = parts(url);
+    let url = solene_services::extension_url::shown(url);
+    let (before, host, after) = parts(&url);
     let (from, to) = (before.len(), before.len() + host.len());
     let line = rich(
         format!("{before}{host}{after}"),

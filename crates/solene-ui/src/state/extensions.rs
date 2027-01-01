@@ -1355,12 +1355,20 @@ impl State {
         self.extensions.install_pending = true;
         self.extensions.install_status = Some(format!("Installing {name}…"));
         let path = text.to_string();
-        let request_id = self.next_request();
-        self.send_untracked(EngineCommand::ExtensionInstall {
-            request_id,
-            path,
-            unattended: false,
-        });
+        self.request(
+            |request_id| EngineCommand::ExtensionInstall {
+                request_id,
+                path,
+                unattended: false,
+            },
+            |s, result| {
+                if let Err(error) = result {
+                    s.extensions.install_pending = false;
+                    s.extensions.install_status = None;
+                    s.extensions.install_error = Some(error.to_string());
+                }
+            },
+        );
         true
     }
 
@@ -1383,6 +1391,7 @@ impl State {
     }
 
     pub(crate) fn extension_remove(&mut self, extension_id: &str) {
+        crate::parts::extras::forget_extension(self, extension_id);
         let request_id = self.next_request();
         self.send_untracked(EngineCommand::ExtensionRemove {
             request_id,
@@ -1645,6 +1654,7 @@ impl State {
         });
         if !accept {
             self.extensions.install_status = None;
+            crate::parts::extras::extension_declined(self);
         }
         self.restore_focus_after_extension_modal();
         true

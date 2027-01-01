@@ -1,6 +1,8 @@
-//! uBlock Origin and Bitwarden come with Solene. Mozilla's signed copies are
-//! downloaded once, at the first start with a network, and added without a
-//! question. Removing one is final; the extensions page offers it again.
+//! uBlock Origin and Bitwarden come with Solene. The signed copies of their
+//! store are downloaded once, at the first start with a network, and added
+//! without a question. Removing one is final; the extensions page offers it
+//! again. Extensions that the user adds from a store are kept up to date in
+//! the same way.
 //!
 //! One window does the work, the one that speaks for the browser. A newer
 //! version is kept for the next start, so that nothing stops in the middle of
@@ -8,6 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rune::El;
@@ -45,21 +48,35 @@ pub(super) struct Defaults {
     /// Newer versions that came in before this start.
     waiting: BTreeMap<String, String>,
     /// The window that works on one, and since when.
-    busy: Option<(u32, Instant, &'static Addon)>,
+    busy: Option<(u32, Instant, Arc<Addon>)>,
     /// When a failed one is tried again, and how often it was.
-    retries: BTreeMap<&'static str, (usize, Instant)>,
+    retries: BTreeMap<String, (usize, Instant)>,
     /// Failed in a way that another try in this session can't change.
-    refused: BTreeSet<&'static str>,
+    refused: BTreeSet<String>,
     next: Option<Instant>,
-    added: Vec<&'static str>,
+    added: Vec<String>,
+    /// The user pressed the button for these. Whether they come in is seen in
+    /// the list of the engine.
+    offered: BTreeMap<String, Offered>,
+    /// Downloads of packages that were added instead.
+    pub(super) taken_downloads: BTreeSet<u64>,
     quiet_until: Option<Instant>,
     /// Said to be installed. The next list of the engine has to show it.
     unproven: Option<Unproven>,
     problem: Option<String>,
 }
 
+/// A package that the engine asks the user about.
+struct Offered {
+    addon: Addon,
+    path: PathBuf,
+    /// The version that was here before.
+    before: Option<String>,
+    is_newest: bool,
+}
+
 struct Unproven {
-    addon: &'static Addon,
+    addon: Arc<Addon>,
     /// The version it had before, if it was there.
     before: Option<String>,
     until: Instant,
@@ -72,6 +89,14 @@ impl Defaults {
         self.dir = Some(dir);
     }
 
+    pub(super) fn is_open(&self) -> bool {
+        self.dir.is_some()
+    }
+
+    pub(super) fn folder(&self) -> Option<PathBuf> {
+        self.dir.clone()
+    }
+
     fn save(&mut self) {
         if let Some(dir) = &self.dir
             && let Err(error) = self.saved.save(dir)
@@ -81,8 +106,8 @@ impl Defaults {
     }
 
     fn is_waiting(&self, addon: &Addon, now: Instant) -> bool {
-        self.refused.contains(addon.id)
-            || self.retries.get(addon.id).is_some_and(|(_, at)| *at > now)
+        self.refused.contains(&addon.id)
+            || self.retries.get(&addon.id).is_some_and(|(_, at)| *at > now)
     }
 
     #[cfg(test)]
@@ -98,7 +123,7 @@ impl Defaults {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Work {
-    /// Get it from Mozilla and add it.
+    /// Get it from its store and add it.
     Add,
     /// Add the newer version that is here.
     Update,
@@ -106,7 +131,7 @@ enum Work {
     Look,
 }
 
-fn with<T>(s: &State, run: impl FnOnce(&mut Defaults) -> T) -> T {
+pub(super) fn with<T>(s: &State, run: impl FnOnce(&mut Defaults) -> T) -> T {
     run(&mut s.parts.extras.extensions.defaults.borrow_mut())
 }
 
@@ -137,11 +162,12 @@ pub(crate) fn poll(s: &mut State) {
     }
     remember_password_manager(s);
     prove(s);
+    take_offered(s);
     let now = Instant::now();
     let window = s.window_id;
     let rests = with(s, |defaults| {
-        if let Some((owner, since, _)) = defaults.busy
-            && (owner != window || now.duration_since(since) >= TOO_LONG)
+        if let Some((owner, since, _)) = &defaults.busy
+            && (*owner != window || now.duration_since(*since) >= TOO_LONG)
         {
             defaults.busy = None;
             defaults.unproven = None;
@@ -151,10 +177,14 @@ pub(crate) fn poll(s: &mut State) {
     if rests {
         return;
     }
-    for addon in DEFAULTS {
+    let from_stores = with(s, |defaults| {
+        let all = defaults.saved.from_stores.values().cloned();
+        all.map(Arc::new).collect::<Vec<_>>()
+    });
+    for addon in DEFAULTS.iter().chain(&from_stores) {
         if let Some(work) = work_for(s, addon, now) {
             with(s, |defaults| {
-                defaults.busy = Some((window, Instant::now(), addon));
+                defaults.busy = Some((window, Instant::now(), Arc::clone(addon)));
             });
             match work {
                 Work::Update => update(s, addon),
@@ -181,30 +211,35 @@ pub(crate) fn poll(s: &mut State) {
     }
 }
 
-fn work_for(s: &State, addon: &'static Addon, now: Instant) -> Option<Work> {
+fn is_default(addon: &Addon) -> bool {
+    DEFAULTS.iter().any(|one| one.id == addon.id)
+}
+
+fn work_for(s: &State, addon: &Addon, now: Instant) -> Option<Work> {
     let found = find(s, addon).map(|extension| (extension.enabled, extension.version.clone()));
     with(s, |defaults| {
         if defaults.is_waiting(addon, now) {
             return None;
         }
-        let given = defaults.saved.given.contains(addon.id);
+        let comes_along = is_default(addon);
+        let given = defaults.saved.given.contains(&addon.id);
         let Some((enabled, version)) = found else {
-            return (!given).then_some(Work::Add);
+            return (comes_along && !given).then_some(Work::Add);
         };
-        if !given {
+        if comes_along && !given {
             // The user had it already.
             defaults.saved.given.insert(addon.id.to_string());
             defaults.save();
         }
-        if !enabled {
+        if !enabled || defaults.saved.held.contains(&addon.id) {
             return None;
         }
-        if let Some(newer) = defaults.waiting.remove(addon.id)
+        if let Some(newer) = defaults.waiting.remove(&addon.id)
             && addons::is_newer(&newer, &version)
         {
             return Some(Work::Update);
         }
-        let checked = defaults.saved.checked.get(addon.id).copied();
+        let checked = defaults.saved.checked.get(&addon.id).copied();
         let clock = solene_store::now() / 1000;
         // A clock that was wrong once must not stop the updates.
         let fresh = checked.is_some_and(|at| (clock - DAY..=clock).contains(&at));
@@ -213,31 +248,31 @@ fn work_for(s: &State, addon: &'static Addon, now: Instant) -> Option<Work> {
 }
 
 /// Over to the next one.
-fn done(s: &mut State, addon: &'static Addon) {
+fn done(s: &mut State, addon: &Arc<Addon>) {
     with(s, |defaults| {
         defaults.busy = None;
         defaults.next = None;
-        defaults.retries.remove(addon.id);
+        defaults.retries.remove(&addon.id);
         defaults.problem = None;
     });
 }
 
-fn failed(s: &mut State, addon: &'static Addon, why: &str) {
+fn failed(s: &mut State, addon: &Arc<Addon>, why: &str) {
     with(s, |defaults| {
         defaults.busy = None;
         defaults.next = None;
         let tries = defaults
             .retries
-            .get(addon.id)
+            .get(&addon.id)
             .map_or(0, |(tries, _)| *tries);
         let wait = RETRIES.get(tries).copied().unwrap_or(RARELY);
         let again = (tries + 1, Instant::now() + wait);
-        defaults.retries.insert(addon.id, again);
+        defaults.retries.insert(addon.id.clone(), again);
         defaults.problem = Some(format!("{} can't be downloaded: {why}.", addon.name));
     });
 }
 
-fn fetch(
+pub(super) fn fetch(
     s: &mut State,
     url: String,
     max_bytes: u32,
@@ -258,7 +293,7 @@ fn fetch(
                     ..
                 } if error.is_empty() => Ok(bytes),
                 EngineEvent::Fetched { status, error, .. } if error.is_empty() => {
-                    Err(format!("Mozilla answered with error {status}"))
+                    Err(format!("the store answered with error {status}"))
                 }
                 EngineEvent::Fetched { error, .. } => Err(error),
                 _ => Err("the engine can't ask for it".into()),
@@ -268,32 +303,35 @@ fn fetch(
     );
 }
 
-fn look(s: &mut State, addon: &'static Addon, work: Work) {
+fn look(s: &mut State, addon: &Arc<Addon>, work: Work) {
+    let one = Arc::clone(addon);
     fetch(
         s,
         addon.listing_url(),
         MAX_LISTING_BYTES,
         move |s, answer| {
+            let addon = &one;
             let listing = match answer.and_then(|json| Listing::read(addon, &json)) {
                 Ok(listing) => listing,
                 Err(why) => return failed(s, addon, &why),
             };
             let here = find(s, addon).map(|extension| extension.version.clone());
-            // The user can have a newer one than Mozilla offers to all.
+            // The user can have a newer one than the store offers to all.
             let is_here = here
                 .as_ref()
                 .is_some_and(|here| !addons::is_newer(&listing.version, here));
             let is_waiting = with(s, |d| {
-                d.saved.waiting.get(addon.id) == Some(&listing.version)
+                d.saved.waiting.get(&addon.id) == Some(&listing.version)
             }) && here.is_some();
             if is_here || is_waiting {
                 checked(s, addon);
                 return done(s, addon);
             }
             let url = listing.url.clone();
+            let one = Arc::clone(addon);
             fetch(s, url, MAX_PACKAGE_BYTES, move |s, answer| match answer {
-                Ok(package) => keep(s, addon, work, listing, package),
-                Err(why) => failed(s, addon, &why),
+                Ok(package) => keep(s, &one, work, listing, package),
+                Err(why) => failed(s, &one, &why),
             });
         },
     );
@@ -307,14 +345,16 @@ fn checked(s: &State, addon: &Addon) {
     });
 }
 
-fn keep(s: &mut State, addon: &'static Addon, work: Work, listing: Listing, package: Vec<u8>) {
+fn keep(s: &mut State, addon: &Arc<Addon>, work: Work, listing: Listing, package: Vec<u8>) {
     let Some(dir) = with(s, |defaults| defaults.dir.clone()) else {
         return;
     };
     let version = listing.version.clone();
+    let (one, addon) = (Arc::clone(addon), Arc::clone(addon));
     s.background(
-        move || addons::keep_package(&dir, addon, &listing, &package),
+        move || addons::keep_package(&dir, &one, &listing, &package),
         move |s, kept| {
+            let addon = &addon;
             let path = match kept {
                 Ok(path) => path,
                 Err(why) => return failed(s, addon, &why),
@@ -332,13 +372,13 @@ fn keep(s: &mut State, addon: &'static Addon, work: Work, listing: Listing, pack
     );
 }
 
-fn update(s: &mut State, addon: &'static Addon) {
+fn update(s: &mut State, addon: &Arc<Addon>) {
     if let Some(dir) = with(s, |defaults| defaults.dir.clone()) {
         install(s, addon, addons::package_path(&dir, addon));
     }
 }
 
-fn install(s: &mut State, addon: &'static Addon, path: PathBuf) {
+fn install(s: &mut State, addon: &Arc<Addon>, path: PathBuf) {
     // The user can have added it from a file while it came in.
     let before = find(s, addon).map(|extension| extension.version.clone());
     let is_new = before.is_none();
@@ -348,6 +388,7 @@ fn install(s: &mut State, addon: &'static Addon, path: PathBuf) {
     if is_new {
         with(s, |d| d.quiet_until = Some(Instant::now() + QUIET));
     }
+    let addon = Arc::clone(addon);
     s.request(
         |request_id| EngineCommand::ExtensionInstall {
             request_id,
@@ -355,22 +396,23 @@ fn install(s: &mut State, addon: &'static Addon, path: PathBuf) {
             unattended: true,
         },
         move |s, result| {
+            let addon = &addon;
             // The engine has a copy of its own, or can't use this one.
             let _ = std::fs::remove_file(&path);
             with(s, |defaults| {
-                defaults.saved.waiting.remove(addon.id);
+                defaults.saved.waiting.remove(&addon.id);
                 defaults.save();
             });
             if let Err(error) = result {
                 failed(s, addon, "the engine refused it");
                 eprintln!("solene: {} can't be added: {error}", addon.name);
                 // The same file again would end the same way.
-                with(s, |defaults| defaults.refused.insert(addon.id));
+                with(s, |defaults| defaults.refused.insert(addon.id.clone()));
                 return;
             }
             with(s, |defaults| {
                 defaults.unproven = Some(Unproven {
-                    addon,
+                    addon: Arc::clone(addon),
                     before,
                     until: Instant::now() + PROOF,
                 });
@@ -392,7 +434,7 @@ fn prove(s: &mut State) {
     else {
         return;
     };
-    let now = find(s, addon).map(|extension| extension.version.clone());
+    let now = find(s, &addon).map(|extension| extension.version.clone());
     if now == before {
         if Instant::now() < until {
             let again = Unproven {
@@ -402,33 +444,110 @@ fn prove(s: &mut State) {
             };
             with(s, |defaults| defaults.unproven = Some(again));
         } else {
-            failed(s, addon, "it could not be saved");
+            failed(s, &addon, "it could not be saved");
         }
         return;
     }
     let is_new = before.is_none();
     with(s, |defaults| {
-        defaults.saved.given.insert(addon.id.to_string());
+        if is_default(&addon) {
+            defaults.saved.given.insert(addon.id.clone());
+        }
         if is_new {
-            defaults.added.push(addon.name);
+            defaults.added.push(addon.name.clone());
         }
     });
-    checked(s, addon);
+    checked(s, &addon);
     if is_new {
         // Without it, private windows would have ads: Solene's own blocker
         // rests while uBlock Origin runs.
-        s.extension_set_private_allowed(addon.id, true);
+        s.extension_set_private_allowed(&addon.id, true);
     }
-    done(s, addon);
+    done(s, &addon);
+}
+
+/// The user agreed to one from a store: from now on it is kept up to date,
+/// unless it is an older version.
+fn take_offered(s: &State) {
+    with(s, |defaults| {
+        let new = s.extensions.installed.iter().find(|one| {
+            let offered = defaults.offered.get(&one.id);
+            // The version from before says nothing about the answer.
+            !one.removed
+                && offered.is_some_and(|offered| offered.before.as_ref() != Some(&one.version))
+        });
+        let Some((extension, mut offered)) =
+            new.and_then(|one| Some((one, defaults.offered.remove(&one.id)?)))
+        else {
+            return;
+        };
+        // The engine has a copy of its own.
+        let _ = std::fs::remove_file(offered.path);
+        let id = extension.id.clone();
+        let saved = &mut defaults.saved;
+        if offered.is_newest {
+            saved.held.remove(&id);
+            offered.addon.name.clone_from(&extension.name);
+            if !is_default(&offered.addon) {
+                saved.from_stores.insert(id.clone(), offered.addon);
+            }
+            saved.checked.insert(id, solene_store::now() / 1000);
+        } else {
+            saved.held.insert(id);
+        }
+        defaults.save();
+    });
+}
+
+/// The engine is about to ask the user about this one.
+pub(super) fn offer(s: &State, addon: &Addon, path: PathBuf, is_newest: bool) {
+    let offered = Offered {
+        addon: addon.clone(),
+        path,
+        before: find(s, addon).map(|extension| extension.version.clone()),
+        is_newest,
+    };
+    with(s, |defaults| {
+        defaults.offered.insert(addon.id.clone(), offered);
+    });
+}
+
+/// The user said no.
+pub(crate) fn declined(s: &State) {
+    with(s, |defaults| {
+        for offered in std::mem::take(&mut defaults.offered).into_values() {
+            let _ = std::fs::remove_file(offered.path);
+        }
+    });
+}
+
+/// The user removes an extension. Nothing about it stays behind.
+pub(crate) fn forget(s: &State, id: &str) {
+    with(s, |defaults| {
+        if defaults.saved.held.remove(id) {
+            defaults.save();
+        }
+        let Some(addon) = defaults.saved.from_stores.remove(id) else {
+            return;
+        };
+        defaults.saved.checked.remove(id);
+        defaults.waiting.remove(id);
+        if defaults.saved.waiting.remove(id).is_some()
+            && let Some(dir) = &defaults.dir
+        {
+            let _ = std::fs::remove_file(addons::package_path(dir, &addon));
+        }
+        defaults.save();
+    });
 }
 
 /// The user wants one back.
-fn add_again(s: &mut State, addon: &'static Addon) {
+fn add_again(s: &mut State, addon: &Arc<Addon>) {
     with(s, |defaults| {
-        defaults.saved.given.remove(addon.id);
+        defaults.saved.given.remove(&addon.id);
         defaults.save();
-        defaults.refused.remove(addon.id);
-        defaults.retries.remove(addon.id);
+        defaults.refused.remove(&addon.id);
+        defaults.retries.remove(&addon.id);
         defaults.problem = None;
         defaults.next = None;
     });
@@ -469,20 +588,22 @@ pub(super) fn missing(s: &State, t: &ThemeTokens) -> Option<El> {
         .iter()
         .filter(|addon| find(s, addon).is_none())
         .map(|addon| {
-            let busy = defaults.busy.is_some_and(|(_, _, one)| one == addon);
-            let wanted = !defaults.saved.given.contains(addon.id);
-            let stuck = defaults.retries.contains_key(addon.id);
+            let busy = defaults.busy.as_ref();
+            let busy = busy.is_some_and(|(_, _, one)| one == addon);
+            let wanted = !defaults.saved.given.contains(&addon.id);
+            let stuck = defaults.retries.contains_key(&addon.id);
             let note = match &defaults.problem {
                 Some(problem) if stuck && !busy => problem.as_str(),
-                _ => addon.about,
+                _ => addon.about.as_str(),
             };
             let coming = busy || (wanted && !stuck);
             let label = if coming { "Adding…" } else { "Add" };
             let key = format!("ext-default-{}", addon.name);
+            let again = Arc::clone(addon);
             let add = ui::button_if(t, key, label, Tone::Normal, !coming, move |s, _| {
-                add_again(s, addon)
+                add_again(s, &again)
             });
-            ui::setting_row(t, addon.name, note, add)
+            ui::setting_row(t, &addon.name, note, add)
         })
         .collect();
     (!rows.is_empty()).then(|| ui::group(t, rows).key("extensions-defaults"))
@@ -574,7 +695,7 @@ mod tests {
     /// Both downloads of one extension.
     fn download(s: &mut State, log: &CommandLog, id: &str, version: &str) {
         tick(s);
-        let (request, url) = fetched(log).expect("asks Mozilla");
+        let (request, url) = fetched(log).expect("asks the store");
         assert!(url.starts_with("https://addons.mozilla.org/api/"), "{url}");
         answer(s, request, &listing(id, version));
         let (request, url) = fetched(log).expect("downloads it");
@@ -607,8 +728,8 @@ mod tests {
         let dir = Dir::new();
         let (mut s, log) = start(&dir, &[]);
         let mut here = Vec::new();
-        for addon in DEFAULTS {
-            download(&mut s, &log, addon.id, "1.0");
+        for addon in DEFAULTS.iter() {
+            download(&mut s, &log, &addon.id, "1.0");
             let (request, path) = installs(&take_commands(&log)).expect("installs it");
             assert_eq!(std::fs::read(&path).unwrap(), b"abc");
             reply(&mut s, request, Ok(solene_engine::EngineReply::Empty));
@@ -616,13 +737,13 @@ mod tests {
             // An answer alone is no proof.
             list(&mut s, &here);
             tick(&mut s);
-            assert!(!Saved::load(&dir.0).given.contains(addon.id));
-            here.push((addon.id, "1.0"));
+            assert!(!Saved::load(&dir.0).given.contains(&addon.id));
+            here.push((&addon.id, "1.0"));
             list(&mut s, &here);
             poll(&mut s);
             let private = log.lock().unwrap().iter().any(|command| {
                 matches!(command, EngineCommand::ExtensionSetPrivateAllowed { extension_id, allowed: true, .. }
-                    if extension_id == addon.id)
+                    if *extension_id == addon.id)
             });
             assert!(private);
         }

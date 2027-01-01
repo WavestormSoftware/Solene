@@ -43,6 +43,36 @@ fn tab_switch_releases_held_pointer_buttons_to_the_press_view() {
     assert_eq!(state.page_buttons.bits(), 0);
 }
 
+/// The Chrome Web Store steps back in its history when it gets the focus, and
+/// that ended the load of the page somebody had just asked for.
+#[test]
+fn the_page_that_is_left_does_not_get_the_focus_again() {
+    let view_id = ViewId::new(4);
+    let focused = |commands: &[EngineCommand]| {
+        commands
+            .iter()
+            .any(|command| matches!(command, EngineCommand::SetFocus { focused: true, .. }))
+    };
+    let (mut state, commands, events) = state_with_active_view(view_id, true);
+    state.navigate_active("https://b.example/");
+    state.on_page_focus_change(true);
+    let progress = |progress| EngineEvent::LoadProgress { view_id, progress };
+    queue(&events, progress(0.0));
+    state.drain_engine();
+    assert!(!focused(&take_commands(&commands)));
+    queue(&events, progress(0.5));
+    state.drain_engine();
+    assert!(focused(&take_commands(&commands)));
+
+    // A click in the old page gives it the focus after all.
+    state.on_page_focus_change(false);
+    state.navigate_active("https://c.example/");
+    state.on_page_focus_change(true);
+    assert!(!focused(&take_commands(&commands)));
+    state.update_page_button(MouseButton::Primary, true);
+    assert!(focused(&take_commands(&commands)));
+}
+
 #[test]
 fn visibility_and_focus_follow_window_and_tab_state() {
     let (mut state, commands, _events) = state_with_active_view(ViewId::new(4), true);

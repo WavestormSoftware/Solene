@@ -86,12 +86,15 @@ keyboard in the running browser with the real engine, in a private desktop.
 |---|---|---|---|
 | uBlock Origin and Bitwarden come along | works | real | The Firefox versions, from Mozilla at the first start with a network |
 | Updates for those two | works | test | Looked for once a day, used at the next start |
+| Add from addons.mozilla.org | works | real | With the button on the page or the strip under the toolbar |
+| Add from the Chrome Web Store | partly | real | The strip only. Not every extension runs, ad blockers from there can't block |
+| Updates for extensions of both stores | works | test | An older version chosen by hand stays |
 | Install from a file, switch on and off | works | real |  |
 | Remove | works | real | Asks first. The Extensions page offers the two again |
 | Popups, also on the start page | works | real |  |
 | Tabs and windows of extensions | works | real | A window shows as a tab |
 | Entries in the page menu | works | real | More than two get a menu of their own |
-| With only a service worker | skipped |  | The engine can not run these |
+| With only a service worker | works | real | Runs as a background page that stays |
 
 ## Browser
 

@@ -125,6 +125,7 @@ Line numbers are from the pinned source tree; paths are relative to each repo.
 - `virtual bool ui_places_tabs_in_windows() const { return false; }`
   `Application.h:470`; Hub override `Services/Hub/Application.cpp:353`.
 - MV3 service-worker-only manifests refused: `Rust/src/web_extensions/manifest.rs:1089-1091`.
+  Since patch 0008 they run as an ordinary background page.
   Unsigned extensions blocked unless `allow_unsigned`:
   `Rust/src/web_extensions/registry.rs:554,1186`, setting wired at
   `Application.cpp:942`.
@@ -888,3 +889,28 @@ Ladybird `839165a3e293f736395ac4268ce3c5ea1f489e99`, SDK headers under
   loads use `contentScripts.register` with `world: "MAIN"`.
 - Bitwarden opens `bitwarden.com/browser-start` when it is installed. Solene
   drops tabs that an extension opens in the 15 seconds after it added one itself.
+
+### Extension stores notes (30 Dec 2026)
+
+- Chrome Web Store: `https://clients2.google.com/service/update2/crx?response=updatecheck&prodversion=…&acceptformat=crx3&x=id%3D<ID>%26uc`
+  answers XML; its `<updatecheck>` has `codebase`, `hash_sha256`, `size` and
+  `version`. The packages are on `clients2.googleusercontent.com/crx/`.
+- `addons.mozilla.org/api/v5/addons/addon/<slug or guid>/` works with both. `type`
+  is `extension` or, for example, `statictheme`.
+- Patch 0008 gives a package of the Chrome Web Store the ID
+  `<32 letters>@chromewebstore`, after it checked the proof of the store in the
+  CRX3 header (`Rust/src/web_extensions/crx.rs`). `importScripts` works with literal
+  names only (`worker_imports.rs`).
+- The scheme stays `moz-extension` inside the engine, because uBlock Origin and
+  Bitwarden look for it. `solene-services/src/extension_url.rs` swaps the name for
+  everything people see and type.
+- When a link turns out to be a file, the tab keeps the address of the file for a
+  moment after `DownloadChanged` `Added`.
+- The pages of the Chrome Web Store call `history.back()` or `forward()` when they
+  get the focus. During a load that cancels it. See `focus_waits` in `state/mod.rs`.
+- `consent.google.com` waits for a POST to `play.google.com/log?format=…`.
+  EasyPrivacy blocks it with `/log?format=`, and the page then refuses every answer.
+  The content blocker runs before `webRequest` (`LibFetch/Fetch/Fetching/Fetching.cpp`,
+  `content_blocker_response`), so Solene's rule with `redirect=nooptext` answers it
+  before uBlock Origin sees it. Patch 0010 allows that for POST.
+

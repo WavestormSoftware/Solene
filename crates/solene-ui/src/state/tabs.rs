@@ -218,6 +218,7 @@ impl State {
             return;
         };
         if let Some(view_id) = view {
+            self.focus_waits = Some(view_id);
             let request_id = self.next_request();
             self.send_tracked(
                 request_id,

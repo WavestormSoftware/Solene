@@ -11,6 +11,7 @@
 
 mod address;
 mod banner;
+pub(crate) use banner::HEIGHT as BANNER_HEIGHT;
 mod buttons;
 mod edit;
 mod menus;
@@ -192,10 +193,13 @@ pub(crate) fn view(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
         .w_full()
         .child(bar)
         .children(banner::banners(s, t, width))
+        .children(crate::parts::extras::strip(s, t, width))
 }
 
 /// How much height [`view`] takes, for what is placed by window coordinates.
 pub(crate) fn height(s: &State) -> f32 {
-    let banners = usize::from(s.config_error.is_some()) + usize::from(s.theme_error.is_some());
+    let banners = usize::from(s.config_error.is_some())
+        + usize::from(s.theme_error.is_some())
+        + usize::from(crate::parts::extras::has_strip(s));
     TOOLBAR_HEIGHT + banners as f32 * banner::HEIGHT
 }

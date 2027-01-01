@@ -42,6 +42,8 @@ pub(crate) struct Ui {
     open: bool,
 }
 
+pub(crate) use about::set_commit;
+
 pub(crate) const SCENES: &[SceneEntry] = &[
     ("settings", |s| scene(s, "general")),
     ("settings-appearance", |s| scene(s, "appearance")),
@@ -346,7 +348,7 @@ fn with_content(
         }
         Section::Themes => return body.child(creator::view(s, t)),
         Section::Shortcuts => return body.child(keys::list(s, t, "")),
-        Section::About => return body.child(about::view(s, t)),
+        Section::About => return body.child(about::view(s, t, cx)),
         _ => &[],
     };
     if section == Section::General {

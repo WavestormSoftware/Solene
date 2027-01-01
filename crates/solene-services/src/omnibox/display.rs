@@ -35,7 +35,8 @@ impl DisplayUrl {
 }
 
 pub fn display_url(link: &str) -> DisplayUrl {
-    let link = link.trim();
+    let link = crate::extension_url::shown(link.trim());
+    let link = link.as_ref();
     let Some(parts) = url::split(link) else {
         return DisplayUrl {
             rest: readable(link),

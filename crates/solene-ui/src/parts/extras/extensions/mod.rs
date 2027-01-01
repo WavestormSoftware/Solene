@@ -4,6 +4,7 @@ mod ask;
 mod defaults;
 mod manager;
 mod panels;
+mod stores;
 #[cfg(test)]
 mod tests;
 
@@ -16,10 +17,11 @@ use rune::{Color, El, Tx};
 use crate::state::{ExtensionActionInfo, State};
 use crate::theme::ThemeTokens;
 
-pub(super) use defaults::{at_start, poll};
-pub(crate) use defaults::{end_quiet, is_quiet};
+pub(super) use defaults::at_start;
+pub(crate) use defaults::{declined, end_quiet, forget, is_quiet};
 pub(super) use manager::page;
 pub(crate) use panels::{sidebar_on_left, sidebar_panel};
+pub(crate) use stores::{has_strip, is_taken, strip, take_download};
 
 #[derive(Default)]
 pub(super) struct Ui {
@@ -27,6 +29,8 @@ pub(super) struct Ui {
     open: Option<String>,
     /// Waits for a yes before it goes.
     removing: Option<String>,
+    /// What the store page in front has.
+    offer: Option<stores::Offer>,
     /// The same for every window.
     defaults: Rc<RefCell<defaults::Defaults>>,
 }
@@ -45,6 +49,11 @@ impl Ui {
             ..Self::default()
         }
     }
+}
+
+pub(super) fn poll(s: &mut State) {
+    defaults::poll(s);
+    stores::poll(s);
 }
 
 pub(crate) fn badge_colors(action: &ExtensionActionInfo, t: &ThemeTokens) -> (Color, Color) {

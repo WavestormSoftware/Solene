@@ -900,6 +900,7 @@ fn main() {
         theme: theme_name(),
         initial_url: initial_url(),
         private_window,
+        commit: option_env!("SOLENE_COMMIT"),
     };
     solene_ui::run_with_options(engine, store, options);
     if let Some(path) = private_profile {

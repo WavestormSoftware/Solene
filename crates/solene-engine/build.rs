@@ -11,10 +11,6 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    if env::var_os("CARGO_FEATURE_REAL").is_none() {
-        return;
-    }
-
     let manifest_dir =
         PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let workspace_root = manifest_dir
@@ -22,6 +18,10 @@ fn main() {
         .and_then(Path::parent)
         .expect("solene-engine lives under crates/")
         .to_path_buf();
+    tell_facts(&workspace_root);
+    if env::var_os("CARGO_FEATURE_REAL").is_none() {
+        return;
+    }
     let bridge_source = workspace_root.join("bridge");
 
     for path in [
@@ -103,6 +103,35 @@ fn main() {
         );
     }
     emit_link(&build_dir);
+}
+
+/// What `solene_engine::build` says about the engine.
+fn tell_facts(workspace_root: &Path) {
+    let engine = workspace_root.join("engine");
+    let (pin, patches) = (engine.join("pin.toml"), engine.join("patches"));
+    println!("cargo:rerun-if-changed={}", pin.display());
+    println!("cargo:rerun-if-changed={}", patches.display());
+    let text = std::fs::read_to_string(&pin).expect("engine/pin.toml");
+    let value = |name: &str| {
+        let mut lines = text.lines().filter_map(|line| line.split_once('='));
+        let (_, value) = lines
+            .find(|(key, _)| key.trim() == name)
+            .unwrap_or_else(|| panic!("engine/pin.toml has no {name}"));
+        value.trim().trim_matches('"').to_string()
+    };
+    // 0001-print-to-pdf.patch
+    let mut names: Vec<String> = std::fs::read_dir(&patches)
+        .expect("engine/patches")
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter_map(|name| {
+            let name = name.strip_suffix(".patch")?;
+            Some(name.to_string())
+        })
+        .collect();
+    names.sort();
+    println!("cargo:rustc-env=SOLENE_ENGINE_VERSION={}", value("version"));
+    println!("cargo:rustc-env=SOLENE_ENGINE_COMMIT={}", value("commit"));
+    println!("cargo:rustc-env=SOLENE_ENGINE_PATCHES={}", names.join(","));
 }
 
 fn emit_link(lib_dir: &Path) {

@@ -1,6 +1,7 @@
 //! The dialog for one bookmark or folder.
 
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col};
+use solene_services::extension_url;
 use solene_store::{BookmarkNode, ROOT_FOLDER};
 
 use crate::state::State;
@@ -35,7 +36,7 @@ pub(super) fn open(s: &mut State, id: i64, tx: &mut Tx) {
         is_folder: mark.is_folder(),
         parent: mark.parent,
         title: all_of(mark.title),
-        url: TextEdit::new(mark.url.unwrap_or_default()),
+        url: TextEdit::new(extension_url::shown(&mark.url.unwrap_or_default()).into_owned()),
     };
     tx.focus("bookmark-name", true);
     tx.motion(s.motion().standard());
@@ -55,13 +56,21 @@ pub(super) fn new_folder(s: &mut State, parent: i64, tx: &mut Tx) {
 
 /// What somebody typed as an address, if it is one a bookmark may have.
 fn address(typed: &str) -> Option<String> {
-    let typed = typed.trim();
+    let typed = extension_url::inner(typed.trim());
     if typed.is_empty() || typed.contains(char::is_whitespace) {
         return None;
     }
     match typed.split_once(':') {
         Some((scheme, rest)) if !rest.is_empty() && !scheme.contains('.') => {
-            let known = ["http", "https", "file", "solene", "about", "ftp"];
+            let known = [
+                "http",
+                "https",
+                "file",
+                "solene",
+                "about",
+                "ftp",
+                "moz-extension",
+            ];
             let port = scheme == "localhost";
             if port {
                 return Some(format!("http://{typed}"));

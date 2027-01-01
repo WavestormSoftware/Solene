@@ -20,6 +20,8 @@ pub struct RunOptions {
     pub initial_url: Option<String>,
     /// Open this window as a private window (no session/history writes).
     pub private_window: bool,
+    /// Which commit this build is, for the About page.
+    pub commit: Option<&'static str>,
 }
 
 /// Run the Solene UI against `engine`.
@@ -189,6 +191,7 @@ pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, opti
     let geometry = store.session().previous().first().and_then(|w| w.geometry);
     let mut state = State::new_for_app(hub.port(0), config_store, store);
     state.hub = Some(hub);
+    crate::parts::settings::set_commit(options.commit);
     state.geometry = geometry;
     if let Some(theme) = options
         .theme

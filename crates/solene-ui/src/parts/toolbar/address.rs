@@ -162,7 +162,7 @@ fn resting(s: &State, t: &ThemeTokens, url: &str, new_tab: bool, room: f32) -> E
         let shown = display_url(url);
         let full = s.config.toolbar.address_shows == AddressShows::Full;
         if shown.host.is_empty() {
-            ui::plain(t, url, ui::size::BODY, ui::REGULAR, t.tab_text)
+            ui::plain(t, shown.text(), ui::size::BODY, ui::REGULAR, t.tab_text)
                 .max_w(room)
                 .truncate()
         } else {

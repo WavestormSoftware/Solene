@@ -67,9 +67,13 @@ pub(crate) fn event(s: &mut State, event: &EngineEvent) -> bool {
     if *change == DownloadChange::Removed || download.is_private != s.private_window {
         return false;
     }
+    if crate::parts::extras::is_taken(s, download.id) {
+        return false;
+    }
     let before = s.downloads.entries.get(&download.id).map(|old| old.status);
     if before.is_none() && is_running(download) && *change == DownloadChange::Added {
-        s.parts.downloads.announce = s.config.on("downloads.panel");
+        let is_file = !crate::parts::extras::take_download(s, *change, download);
+        s.parts.downloads.announce = is_file && s.config.on("downloads.panel");
         s.leave_page_of_download(&download.url);
     }
     let ended = matches!(

@@ -4,6 +4,21 @@
 use std::env;
 use std::path::PathBuf;
 
+/// Which commit this is, for the About page. Without git it stays unknown.
+fn tell_commit() {
+    let git = |arguments: &[&str]| {
+        let output = std::process::Command::new("git").args(arguments).output();
+        let output = output.ok().filter(|output| output.status.success())?;
+        Some(String::from_utf8(output.stdout).ok()?.trim().to_string())
+    };
+    if let Some(log) = git(&["rev-parse", "--git-path", "logs/HEAD"]) {
+        println!("cargo:rerun-if-changed={log}");
+    }
+    if let Some(commit) = git(&["rev-parse", "--short=10", "HEAD"]) {
+        println!("cargo:rustc-env=SOLENE_COMMIT={commit}");
+    }
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     for variable in [
@@ -14,6 +29,7 @@ fn main() {
     ] {
         println!("cargo:rerun-if-env-changed={variable}");
     }
+    tell_commit();
     if env::var_os("CARGO_FEATURE_REAL").is_none() {
         return;
     }
