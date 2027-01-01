@@ -38,16 +38,6 @@ background.
   <img src="docs/art/day.webp" alt="The same sea in the morning, by day, at sunset and at night" width="100%">
 </p>
 
-### Colors from websites
-
-The window can take on the colors of the page you're on. It's off by default. You set
-how strong it is, and can turn it off for single websites.
-
-<p align="center">
-  <img src="docs/art/light.webp" alt="A white window around the Rust website" width="49%">
-  <img src="docs/art/dark.webp" alt="A dark window around MDN" width="49%">
-</p>
-
 ### More
 
 | | |
@@ -57,7 +47,7 @@ how strong it is, and can turn it off for single websites.
 | **Passwords** | Bitwarden is included, or use the keyring of your desktop |
 | **Extensions** | From the Firefox and Chrome stores. Not every Chrome extension works |
 | **Privacy** | HTTPS first, optional encrypted DNS, private windows, no telemetry |
-| **Themes** | Change colors, corners, spacing and fonts in the theme creator |
+| **Themes** | Change colors, corners, spacing and fonts, or let the window follow the colors of a website |
 | **Keyboard** | Change any shortcut, or press `Ctrl+Shift+P` to find a command |
 | **Pages** | Reader view, screenshots, save as PDF, picture in picture, developer tools |
 
