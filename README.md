@@ -4,7 +4,7 @@
 
 <p align="center">
   <b>A calm web browser for Linux and Windows.</b><br>
-  Written in Rust, and not built on Chrome, Firefox or Safari.
+  Written in Rust, on top of the independent <a href="https://ladybird.org">Ladybird</a> engine.
 </p>
 
 <p align="center">
@@ -17,12 +17,13 @@
 <br>
 
 <p align="center">
-  <img src="docs/art/start.webp" alt="The start page of Solene, seven minutes before sunset: a sun sinks into the sea and its reflection is the other half of the logo" width="900">
+  <img src="docs/art/start.webp" alt="The start page of Solene, seven minutes before sunset: a sun sinks into the sea beside an island, and its reflection is the other half of the logo" width="900">
 </p>
 
 Open a new tab and you see the sky as it is outside. The sun moves with the day,
 goes down when it does where you live, and for a few minutes each evening it is
-Solene's logo. Then come the stars, and the moon in its real phase.
+Solene's logo. Then come the stars, and the moon in its real phase. The clouds are
+other ones every day.
 
 The rest of the window stays out of the way. One quiet tone, no lines, and the page
 on top of it.
@@ -51,8 +52,10 @@ extensions from the Chrome and Firefox stores can be installed.
 creator or in a text file. Focus mode hides everything but the page. `Ctrl+Shift+P`
 finds any command by name.
 
-**It has its own engine.** Pages are drawn by [Ladybird](https://ladybird.org), a new
-engine written from scratch. The interface is made with
+**It stands on the work of others.** Pages are drawn by [Ladybird](https://ladybird.org),
+an independent engine that its own community writes from scratch. Solene is not part of
+that project: it is a different browser around the same engine, with a few
+[changes](engine/patches) of its own. The interface is made with
 [Rune](https://github.com/anomalyco/rune).
 
 <img src="docs/art/strip.png" alt="" width="100%">

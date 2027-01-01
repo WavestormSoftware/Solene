@@ -41,7 +41,40 @@ def paint(value, palette):
     return colors[step]
 
 
-def dusk(width, height, sun=None, horizon=0.62, radius=None, seed=7):
+def ridge(x, rough, seed):
+    """Heights from 0 to 1 along a line, from several sizes of noise."""
+    total = np.zeros_like(x)
+    for i in range(5):
+        points = np.random.default_rng(seed + i).random(80)
+        total += np.interp(x * rough * 2**i, np.arange(80), points) * 0.5**i
+    return total / 1.94
+
+
+def land(picture, line, x, y):
+    """The island of the start page, on both sides of the sun, and its double."""
+    height, width = x.shape
+    u = x / width
+    # From, highest point, to, height, how rough, shade.
+    for start, peak, end, tall, rough, shade in [
+        (-0.16, 0.06, 0.37, 0.145, 7, 0.30),
+        (-0.12, 0.17, 0.33, 0.085, 11, 0.16),
+        (0.66, 0.90, 1.16, 0.125, 8, 0.30),
+        (0.72, 1.02, 1.12, 0.080, 12, 0.16),
+    ]:
+        rise = np.clip((u - start) / (peak - start), 0, 1)
+        fall = np.clip((end - u) / (end - peak), 0, 1)
+        slope = np.minimum(rise, fall)
+        slope = slope * slope * (3 - 2 * slope)
+        top = slope * (0.35 + 0.95 * ridge(u + 0.3, rough, int(rough))) * tall * height
+        # Haze lies at the foot of it.
+        haze = np.clip(1 - (line - y) / (tall * height), 0, 1) ** 2
+        above = (y < line) & (line - y < top)
+        picture[above] = paint(shade * (0.55 + 0.75 * haze), DUSK)[above]
+        below = (y >= line) & (y - line < top * 0.5) & (np.floor(y - line) % 4 != 3)
+        picture[below] = paint(np.full_like(x, shade * 0.62), DUSK)[below]
+
+
+def dusk(width, height, sun=None, horizon=0.62, radius=None, seed=7, island=False):
     """The sky, the sun of the logo on the horizon, and the water under it."""
     y, x = np.mgrid[0:height, 0:width].astype(float)
     line = round(height * horizon)
@@ -63,6 +96,9 @@ def dusk(width, height, sun=None, horizon=0.62, radius=None, seed=7):
     path = np.exp(-(((x - cx) / (r * (0.95 + 1.5 * down) + 9 * ripple)) ** 2))
     water = 0.40 * (1 - down) ** 1.7 + 0.03 + 0.42 * path * (1 - down) ** 0.9 + 0.035 * ripple * (1 - down)
     picture = paint(np.where(y < line, sky, water), DUSK)
+
+    if island:
+        land(picture, line, x, y)
 
     rng = np.random.default_rng(seed)
     for _ in range(width * height // 900):
@@ -105,7 +141,7 @@ def small(picture):
 
 
 def banner():
-    picture = enlarge(dusk(640, 250, horizon=0.47, radius=62), 3).convert("RGBA")
+    picture = enlarge(dusk(640, 250, horizon=0.47, radius=62, island=True), 3).convert("RGBA")
     name = svg(ROOT / "solene-logos/wordmark/solene-wordmark-cream.svg", 460)
     picture.alpha_composite(name, ((picture.width - name.width) // 2, 582))
     small(rounded(picture, 36)).save(OUT / "banner.png", optimize=True)
