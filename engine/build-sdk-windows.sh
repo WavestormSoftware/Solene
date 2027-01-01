@@ -38,7 +38,6 @@ pin_string() {
 
 # The Linux key covers the pin and the shared patches. The Windows key adds what
 # only the Windows build uses, so a change here never invalidates the Linux SDK.
-# crates/xtask/src/config.rs computes the same value.
 compute_key() {
     local rel
     (
@@ -198,6 +197,10 @@ PY
     cp "$installed"/lib/*.lib "$STAGE_DIR/deps/lib/"
     cp "$installed/bin/"*.dll "$STAGE_DIR/bin/" -n || true
 
+    # A new Windows lacks the C++ runtime. Microsoft allows to ship these files next to a program.
+    cp "$(cygpath -u "$VCToolsRedistDir")"/x64/Microsoft.VC*.CRT/*.dll "$STAGE_DIR/bin/"
+    [ -f "$STAGE_DIR/bin/vcruntime140.dll" ] || die "the C++ runtime is missing"
+
     cat > "$STAGE_DIR/manifest.toml" <<TOML
 version = "$(pin_string version)"
 commit = "$(pin_string commit)"
@@ -224,7 +227,7 @@ case "${1:-}" in
     key) compute_key ;;
     build)
         command -v clang-cl >/dev/null || die "clang-cl is not on the PATH"
-        [ -n "${VCINSTALLDIR:-}" ] || die "run this inside a Visual Studio x64 command prompt"
+        [ -n "${VCINSTALLDIR:-}" ] && [ -n "${VCToolsRedistDir:-}" ] || die "run this inside a Visual Studio x64 command prompt"
         fetch_source
         build
         package
