@@ -4,7 +4,7 @@
 
 <p align="center">
   <b>A calm web browser for Linux and Windows.</b><br>
-  Written in Rust, on top of the independent <a href="https://ladybird.org">Ladybird</a> engine.
+  Written in Rust, using the <a href="https://ladybird.org">Ladybird</a> engine.
 </p>
 
 <p align="center">
@@ -52,11 +52,9 @@ extensions from the Chrome and Firefox stores can be installed.
 creator or in a text file. Focus mode hides everything but the page. `Ctrl+Shift+P`
 finds any command by name.
 
-**It stands on the work of others.** Pages are drawn by [Ladybird](https://ladybird.org),
-an independent engine that its own community writes from scratch. Solene is not part of
-that project: it is a different browser around the same engine, with a few
-[changes](engine/patches) of its own. The interface is made with
-[Rune](https://github.com/anomalyco/rune).
+Solene uses the [Ladybird](https://ladybird.org) engine, with a few
+[patches](engine/patches), and [Rune](https://github.com/anomalyco/rune) for the
+interface.
 
 <img src="docs/art/strip.png" alt="" width="100%">
 
