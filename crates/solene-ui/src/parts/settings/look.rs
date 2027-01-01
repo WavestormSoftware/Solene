@@ -71,15 +71,21 @@ fn window(look: &ThemeTokens, w: f32, h: f32) -> El {
     el().size(w, h)
         .fill(look.window_bg)
         .clip_rounded(0.0)
+        .child(el().absolute(0.0, 0.0).size(w, 18.0).fill(look.toolbar_bg))
+        .child(
+            el().absolute(0.0, 18.0)
+                .size(side, h - 18.0)
+                .fill(look.sidebar_bg),
+        )
         .child(
             el().absolute(6.0, 18.0)
                 .size(side - 10.0, 10.0)
                 .radius(r(3.0))
                 .fill(look.tab_active_bg),
         )
-        .child(line(10.0, 21.0, 16.0, look.text_secondary))
-        .child(line(10.0, 35.0, 20.0, look.text_muted.alpha(0.6)))
-        .child(line(10.0, 47.0, 13.0, look.text_muted.alpha(0.6)))
+        .child(line(10.0, 21.0, 16.0, look.tab_text))
+        .child(line(10.0, 35.0, 20.0, look.tab_text_muted.alpha(0.6)))
+        .child(line(10.0, 47.0, 13.0, look.tab_text_muted.alpha(0.6)))
         .child(
             el().absolute(w / 2.0 - 26.0, 5.0)
                 .size(64.0, 8.0)
@@ -143,7 +149,7 @@ fn card(
         .child(words.max_w(WIDE).truncate().a11y_hidden())
 }
 
-fn cards(t: &ThemeTokens, name: &str, all: Vec<El>) -> El {
+pub(super) fn cards(t: &ThemeTokens, name: &str, all: Vec<El>) -> El {
     row()
         .role("radiogroup")
         .label(name.to_string())
@@ -154,22 +160,10 @@ fn cards(t: &ThemeTokens, name: &str, all: Vec<El>) -> El {
         .children(all)
 }
 
-pub(super) fn themes(s: &State, t: &ThemeTokens) -> El {
-    let accent = s.config.appearance.accent.as_str();
+/// The themes from the themes folder.
+pub(super) fn own(s: &State, t: &ThemeTokens) -> Vec<El> {
     let theme = s.config.appearance.theme.trim().to_lowercase();
     let mut all = vec![];
-    for (name, title) in crate::state::BUILTIN_THEMES {
-        let look = builtin(name, t.dark || *name == "wavestorm", accent);
-        all.push(card(
-            t,
-            format!("settings-theme-{name}"),
-            title,
-            false,
-            theme == *name,
-            window(&look, WIDE, TALL),
-            move |s, tx| pick(s, name, tx),
-        ));
-    }
     for look in &s.parts.settings.looks {
         let picture = match &look.tokens {
             Some(tokens) => window(&tokens[usize::from(t.dark)], WIDE, TALL),
@@ -196,12 +190,33 @@ pub(super) fn themes(s: &State, t: &ThemeTokens) -> El {
             move |s, tx| pick(s, &name, tx),
         ));
     }
+    all
+}
+
+pub(super) fn themes(s: &State, t: &ThemeTokens) -> El {
+    let accent = s.config.appearance.accent.as_str();
+    let custom = s.settings.custom_theme.is_some()
+        && !crate::theme::is_builtin_theme(s.config.appearance.theme.trim());
+    let mut all = vec![];
+    for (name, title) in crate::state::BUILTIN_THEMES {
+        let look = builtin(name, t.dark, accent);
+        all.push(card(
+            t,
+            format!("settings-theme-{name}"),
+            title,
+            false,
+            !custom,
+            window(&look, WIDE, TALL),
+            move |s, tx| pick(s, name, tx),
+        ));
+    }
+    all.extend(own(s, t));
     let mut body = col()
         .w_full()
         .gap(sp(t, 28.0))
         .child(block(t, "Theme", cards(t, "Theme", all)));
-    // Wavestorm is always dark.
-    if theme != "wavestorm" {
+    // Many themes are only light or only dark.
+    if s.theme_pins_dark().is_none() {
         let mode = s.config.text("appearance.mode");
         let light = || window(&builtin("neutral", false, accent), WIDE, TALL);
         let dark = || window(&builtin("neutral", true, accent), WIDE, TALL);
@@ -229,35 +244,29 @@ pub(super) fn themes(s: &State, t: &ThemeTokens) -> El {
         });
         body = body.child(block(t, "Colours", cards(t, "Colours", modes.collect())));
     }
-    let folder = ui::button(
+    let create = ui::button(
         t,
-        "settings-themes-folder",
-        "Open folder",
+        "settings-theme-creator",
+        "Open theme creator",
         Tone::Normal,
-        |s, tx| {
-            let dir = s.config_store.themes_dir();
-            let ready = std::fs::create_dir_all(&dir).is_ok() && tx.open_path(&dir).is_ok();
-            if !ready {
-                s.notify(crate::state::Notice::new("The folder didn't open"));
-            }
-        },
+        |s, _| super::show(s, "themes"),
     );
-    body.child(ui::group(
+    // A theme with an accent of its own leaves nothing to choose here.
+    let fixed = s
+        .theme_file()
+        .is_some_and(|file| file.colors.contains_key("accent"));
+    let mut list: Vec<El> = (!fixed).then(|| accents(s, t)).into_iter().collect();
+    list.push(rows::by_key(s, t, "appearance.density"));
+    list.push(ui::setting_row(
         t,
-        vec![
-            accents(s, t),
-            rows::by_key(s, t, "appearance.density"),
-            ui::setting_row(
-                t,
-                "Your own themes",
-                "A theme is a small text file. New ones show up here at once.",
-                folder,
-            ),
-        ],
-    ))
+        "Your own themes",
+        "Choose every colour, corner and font.",
+        create,
+    ));
+    body.child(ui::group(t, list))
 }
 
-fn block(t: &ThemeTokens, title: &str, body: El) -> El {
+pub(super) fn block(t: &ThemeTokens, title: &str, body: El) -> El {
     col()
         .key(format!("settings-group-{title}"))
         .w_full()
@@ -266,7 +275,7 @@ fn block(t: &ThemeTokens, title: &str, body: El) -> El {
         .child(body)
 }
 
-fn pick(s: &mut State, name: &str, tx: &mut Tx) {
+pub(super) fn pick(s: &mut State, name: &str, tx: &mut Tx) {
     s.set_theme_choice(name);
     tx.motion(s.motion().standard());
 }

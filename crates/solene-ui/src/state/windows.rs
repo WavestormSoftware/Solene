@@ -145,6 +145,7 @@ impl State {
 
     /// The window is gone while others stay.
     pub(crate) fn window_closed(&mut self) {
+        self.save_theme();
         self.send_closing_extension_window_report();
         self.remember_closed_window();
         for view_id in self.views_in_tabs() {

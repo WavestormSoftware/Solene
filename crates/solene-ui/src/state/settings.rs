@@ -3,8 +3,7 @@
 
 use super::*;
 
-pub(crate) const BUILTIN_THEMES: &[(&str, &str)] =
-    &[("neutral", "Neutral"), ("wavestorm", "Wavestorm")];
+pub(crate) const BUILTIN_THEMES: &[(&str, &str)] = &[("neutral", "Neutral")];
 
 pub(crate) const SEARCH_ENGINES: &[(&str, &str)] = &[
     ("duckduckgo", "DuckDuckGo"),
@@ -55,6 +54,8 @@ pub(crate) struct SettingsUi {
     pub(crate) themes: Vec<String>,
     /// Cache of the selected custom theme file.
     pub(crate) custom_theme: Option<CachedCustomTheme>,
+    /// The cached theme was changed here and is not in its file yet.
+    pub(crate) theme_unsaved: bool,
 }
 
 pub(crate) fn toolbar_available_items(config: &Config) -> Vec<&'static str> {
@@ -144,6 +145,10 @@ impl State {
 
     fn refresh_theme_cache_inner(&mut self, force: bool) -> bool {
         let theme_name = self.config.appearance.theme.trim().to_string();
+        let held = self.settings.custom_theme.as_ref();
+        if self.settings.theme_unsaved && held.is_some_and(|cache| cache.name == theme_name) {
+            return false;
+        }
         let previous_error = self.theme_error.clone();
         let previous_cache = self.settings.custom_theme.clone();
 
@@ -183,6 +188,13 @@ impl State {
             .as_ref()
             .err()
             .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+        // A theme that came with Solene once. Its name in an old settings file
+        // is no mistake of the user.
+        if missing && theme_name.eq_ignore_ascii_case("wavestorm") {
+            self.settings.custom_theme = None;
+            self.theme_error = None;
+            return previous_cache.is_some() || previous_error.is_some();
+        }
         let reusable = !force
             && metadata.is_ok()
             && previous_cache.as_ref().is_some_and(|cache| {
@@ -228,12 +240,49 @@ impl State {
         self.settings.custom_theme != previous_cache || self.theme_error != previous_error
     }
 
+    /// Show a changed theme at once. The file follows with [`Self::save_theme`].
+    pub(crate) fn change_theme(&mut self, file: solene_core::ThemeFileConfig) {
+        if let Some(cache) = &mut self.settings.custom_theme {
+            cache.last_good = Some(file.clone());
+            cache.result = CustomThemeResult::Ok(file);
+            self.settings.theme_unsaved = true;
+        }
+    }
+
+    /// Write a theme that was changed here. Comments in the file stay.
+    pub(crate) fn save_theme(&mut self) {
+        if !std::mem::take(&mut self.settings.theme_unsaved) {
+            return;
+        }
+        let Some(cache) = &mut self.settings.custom_theme else {
+            return;
+        };
+        let CustomThemeResult::Ok(file) = &cache.result else {
+            return;
+        };
+        let old = std::fs::read_to_string(&cache.path).unwrap_or_default();
+        let text = solene_core::update_theme_text(&old, file);
+        match solene_core::write_atomic(&cache.path, text.as_bytes()) {
+            Ok(()) => {
+                let metadata = std::fs::metadata(&cache.path).ok();
+                cache.modified = metadata.and_then(|file| file.modified().ok());
+                self.settings.error = None;
+            }
+            Err(error) => {
+                let path = cache.path.display();
+                self.settings.error = Some(format!("Could not save {path}: {error}"));
+            }
+        }
+    }
+
     /// Refresh the selected theme file cache/error (used on config reloads).
     pub(crate) fn refresh_theme(&mut self) -> bool {
         self.refresh_theme_cache_inner(false)
     }
 
     pub(crate) fn commit_config(&mut self, next: Config) -> bool {
+        // Before another theme takes its place.
+        self.save_theme();
         let previous = self.config.clone();
         match self.config_store.save_config(&next) {
             Ok(()) => {

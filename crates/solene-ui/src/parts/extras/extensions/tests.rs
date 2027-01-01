@@ -182,7 +182,6 @@ fn manager_page_renders_all_sections_in_all_themes() {
     for (theme, mode) in [
         ("neutral", AppearanceMode::Light),
         ("neutral", AppearanceMode::Dark),
-        ("wavestorm", AppearanceMode::Dark),
     ] {
         let (mut state, _commands) = manager_state(false);
         state.config.appearance.theme = theme.to_string();

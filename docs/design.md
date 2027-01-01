@@ -25,7 +25,7 @@ A 4 px grid through `ui::sp(t, n)`, which follows the density setting. Common st
 | `PAGE` | 28 | page titles |
 | `DISPLAY` | 40 | the clock |
 
-Weights: 400 for text, 500 for controls, 600 for headings. Titles close up a little. Numbers that change use `ui::number` (equal digit widths). `ui::words` is for our own labels, `ui::plain` for page titles, addresses and names, because Wavestorm puts labels in capitals and never touches what a user or a site wrote.
+Weights: 400 for text, 500 for controls, 600 for headings. Titles close up a little. Numbers that change use `ui::number` (equal digit widths). `ui::words` is for our own labels, `ui::plain` for page titles, addresses and names, because a theme can put labels in capitals and never touches what a user or a site wrote.
 
 ## Icons
 
@@ -72,9 +72,13 @@ Three springs, through `t.motion` in views and `s.motion()` in handlers:
 
 Only `t.shell()` is see-through: toolbar, sidebar and the edge around the page. Pages, popovers, fields and text stay solid. Labels on the shell keep 4.5:1 over a black and a white wallpaper, which `ThemeTokens::secure_labels` enforces and tests check. Without support the shell is solid.
 
-## Wavestorm
+## Themes of your own
 
-Square, near black, hot pink, capitals in mono. The same parts draw it: `t.square` removes corners, `t.uppercase_mono` changes labels, `t.grid_lines` draws the grid on the page card. No screen checks the theme by name.
+Neutral is the only built-in theme. Settings, Theme creator writes theme files in `~/.config/solene/themes/`, and the window in use is the preview.
+
+- Colours a file leaves out follow the ones it sets (`theme::follow`): window, page, text and accent are a whole theme. Text nobody chose always reads at 4.5:1. Text somebody did choose stays, with a warning and "Make readable".
+- The window can be dark around a light page. Things on the toolbar and beside the tabs use `tab_text` and `tab_text_muted`, things on pages use `text` and its quieter ones. `IconButton::on_shell` picks the first pair.
+- `t.square` removes corners, `t.uppercase_mono` puts labels in capitals, `t.grid_lines` draws the grid on the page card. No screen checks the theme by name.
 
 ## Sizes
 

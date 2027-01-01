@@ -3,6 +3,7 @@
 //! Most rows come straight from the list in `solene_core::settings`.
 
 mod about;
+mod creator;
 mod keys;
 mod look;
 mod rows;
@@ -32,6 +33,7 @@ pub(crate) struct Ui {
     find: TextEdit,
     texts: rows::Texts,
     looks: Vec<look::Look>,
+    creator: creator::Editor,
     bar: toolbar::Editor,
     keys: keys::Editor,
     pub(crate) overview: bool,
@@ -43,6 +45,7 @@ pub(crate) struct Ui {
 pub(crate) const SCENES: &[SceneEntry] = &[
     ("settings", |s| scene(s, "general")),
     ("settings-appearance", |s| scene(s, "appearance")),
+    ("settings-themes", |s| scene(s, "themes")),
     ("settings-start", |s| scene(s, "start")),
     ("settings-toolbar", |s| scene(s, "toolbar")),
     ("settings-tabs", |s| scene(s, "tabs")),
@@ -113,12 +116,14 @@ fn opened(s: &mut State) {
     s.refresh_custom_themes();
     look::refresh(s);
     about::ask_default(s);
+    creator::ask_fonts(s);
 }
 
-pub(crate) fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
+pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let open = current(s).is_some();
     let was = std::mem::replace(&mut s.parts.settings.open, open);
     if !open {
+        s.save_theme();
         s.parts.settings.keys.stop();
         return false;
     }
@@ -126,6 +131,7 @@ pub(crate) fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
         opened(s);
     }
     rows::poll(s);
+    creator::poll(s, t, tx);
     keys::poll(s, tx);
     !was || look::poll(s)
 }
@@ -293,6 +299,7 @@ fn picture(section: Section) -> &'static rune::Icon {
     match section {
         Section::General => &icons::SETTINGS,
         Section::Appearance => &icons::PALETTE,
+        Section::Themes => &icons::PENCIL,
         Section::StartPage => &icons::SUNRISE,
         Section::Toolbar => &icons::PANEL_TOP,
         Section::Tabs => &icons::PANEL_LEFT,
@@ -337,6 +344,7 @@ fn with_content(
         Section::Network => {
             return body.child(crate::parts::privacy::proxy_section(s, t));
         }
+        Section::Themes => return body.child(creator::view(s, t)),
         Section::Shortcuts => return body.child(keys::list(s, t, "")),
         Section::About => return body.child(about::view(s, t)),
         _ => &[],
@@ -431,6 +439,19 @@ fn found(s: &State, t: &ThemeTokens, mut body: El, query: &str) -> El {
             any = true;
             body = body.child(rows::titled(t, section.label(), here));
         }
+    }
+    if creator::finds(query) {
+        any = true;
+        let go = ui::button(t, "settings-go-themes", "Show", Tone::Normal, |s, _| {
+            show(s, Section::Themes.id());
+        });
+        let row = ui::setting_row(
+            t,
+            "Your own themes",
+            "Choose every colour, corner and font.",
+            go,
+        );
+        body = body.child(rows::titled(t, Section::Themes.label(), vec![row]));
     }
     if keys::finds(query) {
         any = true;

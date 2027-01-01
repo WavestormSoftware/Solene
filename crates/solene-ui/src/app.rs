@@ -6,17 +6,14 @@ use solene_engine::Engine;
 use solene_store::{Geometry, Store};
 
 use crate::shell::{self, Shell};
-use crate::state::{
-    DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, State, TOOLBAR_HEIGHT, desired_color_scheme,
-    scenes,
-};
+use crate::state::{DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, State, TOOLBAR_HEIGHT, scenes};
 
 const MIN_SIZE: (f32, f32) = (480.0, 360.0);
 
 /// Optional launch overrides for the UI shell.
 #[derive(Debug, Clone, Default)]
 pub struct RunOptions {
-    /// Theme name override (e.g. `wavestorm`) applied after loading config and before
+    /// Theme name override (e.g. `midnight`) applied after loading config and before
     /// the first frame; snapshot scenes and app arguments use this.
     pub theme: Option<String>,
     /// Optional URL to open at startup in the active tab.
@@ -214,7 +211,7 @@ pub fn run_with_options(engine: Box<dyn Engine>, config_store: ConfigStore, opti
     if let Some(url) = options.initial_url.as_deref() {
         state.set_pending_initial_url(url.to_string());
     }
-    let initial_scheme = desired_color_scheme(&state.config);
+    let initial_scheme = state.desired_color_scheme();
     if options.private_window {
         // Rune's default fast exit skips code after `run()`. Private windows
         // must run their cleanup, so ask for an orderly exit for this process.

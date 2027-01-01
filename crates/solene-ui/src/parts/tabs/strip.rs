@@ -97,6 +97,10 @@ pub(crate) fn sidebar(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
         .pt(PAD - RING)
         .pb(PAD)
         .child(list(s, t, cx, width));
+    let panel = match t.shell_part(t.sidebar_bg) {
+        Some(fill) => panel.fill(fill),
+        None => panel,
+    };
     let grip = grip(s, t, left).absolute(
         if left {
             width - 4.0
@@ -468,6 +472,10 @@ pub(crate) fn tab_bar(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
         .child(view)
         .child(el().pl(layout::GAP).child(new_tab(s, t, frame)))
         .child(space);
+    let bar = match t.shell_part(t.sidebar_bg) {
+        Some(fill) => bar.fill(fill),
+        None => bar,
+    };
     super::drag::target(cx, bar)
 }
 

@@ -58,7 +58,15 @@ pub(super) fn field(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, width: f32) 
         };
         el().size(ui::SMALL_CONTROL, ui::SMALL_CONTROL)
             .center()
-            .child(ui::glyph(icon, 14.0, t.text_muted))
+            .child(ui::glyph(
+                icon,
+                14.0,
+                if editing {
+                    t.text_muted
+                } else {
+                    t.tab_text_muted
+                },
+            ))
     };
     if warning == Some(UrlWarning::NotSecure) && !editing && width >= 260.0 {
         ends += 150.0;
@@ -137,6 +145,7 @@ pub(super) fn field(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, width: f32) 
 }
 
 /// The address while nobody types: centred, with the site itself standing out.
+/// It lies on the toolbar, which can be dark above a light page.
 fn resting(s: &State, t: &ThemeTokens, url: &str, new_tab: bool, room: f32) -> El {
     let one = |text: &str, weight, ink| {
         ui::words(t, text, ui::size::BODY, weight, ink)
@@ -144,20 +153,16 @@ fn resting(s: &State, t: &ThemeTokens, url: &str, new_tab: bool, room: f32) -> E
             .truncate()
     };
     let line = if new_tab {
-        one(
-            "Search or type an address",
-            ui::REGULAR,
-            t.address_placeholder,
-        )
+        one("Search or type an address", ui::REGULAR, t.tab_text_muted)
     } else if let Some(title) = internal_page_title(url) {
-        one(title, ui::MEDIUM, t.address_text)
+        one(title, ui::MEDIUM, t.tab_text)
     } else if let Some(name) = s.extension_of_page(url) {
-        one(name, ui::MEDIUM, t.address_text)
+        one(name, ui::MEDIUM, t.tab_text)
     } else {
         let shown = display_url(url);
         let full = s.config.toolbar.address_shows == AddressShows::Full;
         if shown.host.is_empty() {
-            ui::plain(t, url, ui::size::BODY, ui::REGULAR, t.address_text)
+            ui::plain(t, url, ui::size::BODY, ui::REGULAR, t.tab_text)
                 .max_w(room)
                 .truncate()
         } else {
@@ -166,9 +171,9 @@ fn resting(s: &State, t: &ThemeTokens, url: &str, new_tab: bool, room: f32) -> E
             let from = shown.prefix.len();
             let site = Span::new(from, from + shown.host.len())
                 .weight(ui::MEDIUM)
-                .color(t.address_text);
+                .color(t.tab_text);
             let name = format!("{}{}", shown.prefix, shown.host);
-            let name = ui::plain(t, name, ui::size::BODY, ui::REGULAR, t.text_muted)
+            let name = ui::plain(t, name, ui::size::BODY, ui::REGULAR, t.tab_text_muted)
                 .spans(vec![site])
                 .max_w(room)
                 .truncate_head()
@@ -180,8 +185,9 @@ fn resting(s: &State, t: &ThemeTokens, url: &str, new_tab: bool, room: f32) -> E
             } else {
                 &shown.rest[..port]
             };
-            let rest = (!rest.is_empty() && rest != "/")
-                .then(|| ui::plain(t, rest, ui::size::BODY, ui::REGULAR, t.text_muted).truncate());
+            let rest = (!rest.is_empty() && rest != "/").then(|| {
+                ui::plain(t, rest, ui::size::BODY, ui::REGULAR, t.tab_text_muted).truncate()
+            });
             row().max_w(room).child(name).children(rest)
         }
     };
@@ -287,6 +293,7 @@ fn site_button(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, warning: Option<U
     };
     let open = s.popover.as_deref() == Some(SITE);
     let mut button = IconButton::new(SITE, action_label("menu.site"), icon)
+        .on_shell(!s.address_focused)
         .small()
         .active(open);
     button.color = color;
@@ -390,6 +397,7 @@ fn star(s: &State, t: &ThemeTokens) -> El {
         "Bookmark this page"
     };
     let mut button = IconButton::new("bookmark-star", name, &icons::STAR)
+        .on_shell(!s.address_focused)
         .small()
         .action(s, "bookmark.toggle");
     button.color = marked.then_some(t.accent);

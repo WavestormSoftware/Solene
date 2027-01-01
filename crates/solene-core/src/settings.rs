@@ -72,6 +72,7 @@ pub enum Kind {
 pub enum Section {
     General,
     Appearance,
+    Themes,
     StartPage,
     Toolbar,
     Tabs,
@@ -89,6 +90,7 @@ impl Section {
     pub const ALL: &'static [Self] = &[
         Self::General,
         Self::Appearance,
+        Self::Themes,
         Self::StartPage,
         Self::Toolbar,
         Self::Tabs,
@@ -106,6 +108,7 @@ impl Section {
         match self {
             Self::General => "general",
             Self::Appearance => "appearance",
+            Self::Themes => "themes",
             Self::StartPage => "start",
             Self::Toolbar => "toolbar",
             Self::Tabs => "tabs",
@@ -128,6 +131,7 @@ impl Section {
         match self {
             Self::General => "General",
             Self::Appearance => "Appearance",
+            Self::Themes => "Theme creator",
             Self::StartPage => "Start page",
             Self::Toolbar => "Toolbar",
             Self::Tabs => "Tabs",
@@ -192,7 +196,7 @@ pub const SETTINGS: &[Setting] = &[
 
     s("appearance.mode", S::Appearance, "Theme", "Colours", "",
         Choice("system", &[("system", "Auto"), ("light", "Light"), ("dark", "Dark")]), "dark light mode night"),
-    s("appearance.theme", S::Appearance, "Theme", "Theme", "", Text("neutral", ""), "wavestorm neutral custom"),
+    s("appearance.theme", S::Appearance, "Theme", "Theme", "", Text("neutral", ""), "neutral custom creator"),
     s("appearance.accent", S::Appearance, "Theme", "Accent", "Marks links, focus and switches.",
         Choice("sunset", &[("sunset", "Sunset"), ("ocean", "Ocean"), ("forest", "Forest"), ("amethyst", "Amethyst"), ("mono", "Mono")]), "color highlight"),
     s("appearance.density", S::Appearance, "Theme", "Density", "",

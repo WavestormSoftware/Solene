@@ -119,6 +119,7 @@ pub(super) fn build(
             };
             Some(
                 IconButton::new(format!("tb-{name}"), title, icon)
+                    .on_shell(true)
                     .action(s, action)
                     .build(t, move |s, tx| {
                         run_action(s, action, None, tx);
@@ -138,6 +139,7 @@ fn step(s: &State, t: &ThemeTokens, back: bool) -> El {
     let enabled = if back { can_back } else { can_forward };
     let open = s.popover.as_deref() == Some(key);
     let mut button = IconButton::new(key, title, icon)
+        .on_shell(true)
         .action(s, action)
         .enabled(enabled)
         .active(open)
@@ -171,6 +173,7 @@ fn reload(s: &State, t: &ThemeTokens) -> El {
         ("Reload", &icons::ROTATE_CW, "page.reload")
     };
     IconButton::new("tb-reload", title, icon)
+        .on_shell(true)
         .action(s, action)
         .enabled(s.can_reload())
         .build(t, |s, tx| {
@@ -193,6 +196,7 @@ fn menu_button(
     let open = s.menu == Some(kind);
     let action = kind.action();
     let mut button = IconButton::new(kind.trigger_key(), kind.label(), icon)
+        .on_shell(true)
         .action(s, action)
         .active(open)
         .build(t, move |s, tx| {

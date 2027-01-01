@@ -427,6 +427,7 @@ impl Shell {
         for (_, state) in &mut self.windows {
             state.send_closing_extension_window_report();
             state.save_session_on_exit();
+            state.save_theme();
         }
         if let Some((_, state)) = self.windows.iter_mut().find(|(_, s)| !s.is_video_window()) {
             crate::parts::privacy::on_exit(state);

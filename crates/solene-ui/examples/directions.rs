@@ -980,7 +980,7 @@ fn settings(l: &Look, w: f32, h: f32) -> El {
                 .gap(12.0)
                 .child(theme_card(l, tw, "Light", false, false, !l.dark))
                 .child(theme_card(l, tw, "Dark", true, false, l.dark))
-                .child(theme_card(l, tw, "Wavestorm", true, true, false)),
+                .child(theme_card(l, tw, "Your own", true, true, false)),
         )
         .child(el().h(22.0))
         .child(group(vec![

@@ -15,9 +15,11 @@ Use Rune's headless flags on the mock engine. Check the names with the pinned Ru
 --script steps.json
 ```
 
+`--mock` still opens the real data folder. Set `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `XDG_CONFIG_HOME` to an empty folder and pass `--config`, or the snapshot uses and changes the session of the user.
+
 Save images to `target/ui-check/`. Cover at least the states your change touches. For a phase gate, cover all of them:
 
-- Themes: neutral light, neutral dark, wavestorm
+- Themes: neutral light, neutral dark, a theme file with `square`, `uppercase_mono` and `grid_lines`, and one with a dark window around a light page
 - Sidebar: open, collapsed, on the right
 - Tabs: one, many with long titles, pinned
 - Address bar: idle, focused, suggestions open
@@ -32,7 +34,7 @@ Open each image and compare it with `plan.md` section 5. For every image, write 
 - Uneven gaps, icons off centre
 - Sizes against the spec table
 - The sunset gradient only in its three allowed places
-- Wavestorm: square corners, uppercase mono labels, no leftover rounded parts
+- Square theme: square corners, uppercase mono labels, no leftover rounded parts
 
 Then check the tree: every control has a role and a name, and the focus order follows the screen.
 

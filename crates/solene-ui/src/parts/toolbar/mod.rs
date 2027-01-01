@@ -153,6 +153,9 @@ pub(crate) fn view(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
         .window_drag()
         .pl(plan.pad_left)
         .pr(plan.pad_right);
+    if let Some(fill) = t.shell_part(t.toolbar_bg) {
+        bar = bar.fill(fill);
+    }
     if !sides.0.is_empty() {
         bar = bar.child(controls(&sides.0).pr(10.0));
     }

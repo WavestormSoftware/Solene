@@ -98,6 +98,7 @@ keyboard in the running browser with the real engine, in a private desktop.
 | Feature | State | Tested | Note |
 |---|---|---|---|
 | Settings with search, reset, toolbar editor, shortcut recorder | works | real |  |
+| Theme creator: colours, corners, spacing, transparency, fonts, undo | works | mock | A theme has one set of colours for light and dark |
 | Command palette, task manager | works | real |  |
 | Default browser | works | real |  |
 | Motion: full, reduced, off | works | test |  |
@@ -175,7 +176,7 @@ All can be changed in Settings, Shortcuts. `Ctrl+/` shows them in the browser.
 7. Hold `Ctrl` and press `Tab` a few times.
 8. Press `Ctrl+Alt+S` for two pages side by side.
 9. Press `F9` on a long article.
-10. Settings, Appearance: try the transparency, then the Wavestorm theme.
+10. Settings, Appearance: try the transparency. Then make a theme in Theme creator.
 
 ## Moving the window, by hand
 

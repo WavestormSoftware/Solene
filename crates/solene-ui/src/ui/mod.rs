@@ -4,6 +4,7 @@
 //! Handlers take the state of the window they run in; the parts wrap them for
 //! the shell.
 
+mod color;
 mod controls;
 mod field;
 mod list;
@@ -12,6 +13,7 @@ mod notice;
 mod surface;
 mod text_area;
 
+pub(crate) use color::*;
 pub(crate) use controls::*;
 pub(crate) use field::*;
 pub(crate) use list::*;
@@ -76,7 +78,7 @@ pub(crate) fn font(t: &ThemeTokens, size: f32, weight: f32) -> TextStyle {
     }
 }
 
-/// Labels go uppercase in Wavestorm. Text the user wrote never does; use
+/// Labels go uppercase when a theme asks for it. Text the user wrote never does; use
 /// [`plain`] for that.
 pub(crate) fn label(t: &ThemeTokens, value: impl Into<String>) -> String {
     let value = value.into();
