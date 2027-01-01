@@ -14,9 +14,6 @@ use crate::state::State;
 use crate::theme::ThemeTokens;
 use crate::ui::{self, Tone, size, sp};
 
-/// Room for the line above the field.
-const TITLE: f32 = 44.0;
-
 pub(crate) fn view(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
     let private = s.private_window;
     let root = el()
@@ -48,7 +45,9 @@ pub(crate) fn view(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
         if private {
             (light.sun_shown, light.moon_shown) = (0.0, 0.0);
         }
-        (light, Place::new(w, h, &moment.sky))
+        let mut place = Place::new(w, h, &moment.sky);
+        place.day = moment.day;
+        (light, place)
     };
     let kind = if private {
         Kind::Sky
@@ -92,12 +91,8 @@ pub(crate) fn view(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
             t.clone()
         }
     };
-    let title = if private {
-        Some("Private window")
-    } else {
-        s.config.on("start.greeting").then_some(moment.greeting)
-    };
-    let layout = Layout::new(w, h, title.is_some());
+    let head = Head::new(s, &moment, private);
+    let layout = Layout::new(w, h, &head);
     let at = [layout.x, layout.y, layout.w];
     let on_field = glass(ink_on(
         t,
@@ -117,25 +112,16 @@ pub(crate) fn view(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
             .on_drop_text(on_text(favorites::dropped))
             .on_secondary_press(on1(|s: &mut State, at: PointerPress, tx: &mut Tx| {
                 favorites::show_menu(s, Menu::Page, Some([at.x, at.y]), tx);
-            }))
-            .children(foot(s, t, &moment, &ground, h));
+            }));
     }
     root = root
-        .children(title.map(|title| {
-            let ink = ink_on(t, &ground, [layout.x, layout.y - TITLE, layout.w, 28.0]);
-            let words = ui::words(t, title, size::TITLE, ui::MEDIUM, ink.color).role("heading");
-            row()
-                .absolute(layout.x, layout.y - TITLE)
-                .size(layout.w, 28.0)
-                .center()
-                .child(plate(t, row().px(8.0), ink, 6.0).child(words))
-        }))
+        .children(head.view(t, &ground, &layout))
         .child(field::field(s, &on_field, kind == Kind::Plain, at));
     if private {
         root = root.child(about_private(t, &ground, &layout, h));
     } else {
         if s.config.on("start.favorites") {
-            let tall = tiles::height(layout.rows);
+            let tall = tiles::height(tiles::rows_shown(s, &layout));
             let ink = ink_on(t, &ground, [layout.x, layout.tiles, layout.w, tall]);
             let plain = kind == Kind::Plain;
             root = root.child(tiles::view(s, &glass(ink), ink, plain, &layout));
@@ -269,11 +255,112 @@ fn missing(t: &ThemeTokens, trouble: Trouble, w: f32) -> El {
         .child(ui::ring(t, ui::rounded(t, card, 10.0)))
 }
 
-/// Where the parts go on a page of this size.
+/// The clock and the line below it, above the field.
+pub(super) struct Head {
+    time: Option<String>,
+    line: Option<String>,
+    private: bool,
+}
+
+impl Head {
+    fn new(s: &State, moment: &Moment, private: bool) -> Self {
+        if private {
+            return Self {
+                time: None,
+                line: Some("Private window".to_string()),
+                private,
+            };
+        }
+        let on = |key: &str, text: Option<String>| text.filter(|_| s.config.on(key));
+        let parts = [
+            on("start.greeting", Some(moment.greeting.to_string())),
+            on("start.clock", Some(moment.date.clone())),
+            on("start.daylight", moment.daylight.clone()),
+        ];
+        let line = parts
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("  ·  ");
+        Self {
+            time: on("start.clock", Some(moment.time.clone())),
+            line: (!line.is_empty()).then_some(line),
+            private,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn full() -> Self {
+        Self {
+            time: Some("18:54".to_string()),
+            line: Some("Sunday 5 April".to_string()),
+            private: false,
+        }
+    }
+
+    fn line_height(&self) -> f32 {
+        if self.private { 28.0 } else { 20.0 }
+    }
+
+    fn view(&self, t: &ThemeTokens, ground: &Ground, layout: &Layout) -> Option<El> {
+        let (size, line) = (layout.clock, self.line_height());
+        let tall = layout.y - layout.head - layout.gap;
+        // What the text covers, not the whole width.
+        let wide = layout.w.min((size * 3.0).max(360.0));
+        let x = layout.x + (layout.w - wide) / 2.0;
+        let ink = ink_on(t, ground, [x, layout.head, wide, tall.max(1.0)]);
+        let time = self.time.as_ref().filter(|_| size > 0.0).map(|time| {
+            let clock = ui::number(t, time.clone(), size, ui::MEDIUM, ink.color);
+            soft(clock, ink, size * 0.3)
+                .role("timer")
+                .label(time.clone())
+        });
+        let words = self.line.as_ref().map(|text| {
+            let words = if self.private {
+                ui::words(t, text.clone(), size::TITLE, ui::MEDIUM, ink.color).role("heading")
+            } else {
+                ui::number(t, text.clone(), size::SUBTITLE, ui::MEDIUM, ink.color)
+            };
+            row().h(line).center_y().child(soft(words, ink, 10.0))
+        });
+        if tall <= 0.0 || time.is_none() && words.is_none() {
+            return None;
+        }
+        let block = plate(t, col().items_center().px(14.0), ink, 16.0)
+            .key("start-head")
+            .children(time.map(|time| row().h(size).center_y().child(time)))
+            .children((size > 0.0 && words.is_some()).then(|| el().h(layout.clock * 0.12)))
+            .children(words);
+        Some(
+            row()
+                .absolute(layout.x, layout.head)
+                .size(layout.w, tall)
+                .center()
+                .child(block),
+        )
+    }
+}
+
+/// Light text gets a breath of dark around it, for clouds and the island.
+pub(super) fn soft(text: El, ink: Ink, blur: f32) -> El {
+    if ink.is_light() {
+        text.text_shadow(0.0, 1.0, blur, rune::Color::BLACK.alpha(0.28))
+    } else {
+        text
+    }
+}
+
+/// Where the parts go on a page of this size: one column, a little above the
+/// middle, with the horizon free below it.
 pub(super) struct Layout {
     pub x: f32,
     pub y: f32,
     pub w: f32,
+    /// Top of the clock and its size. A low window has no room for it.
+    pub head: f32,
+    pub clock: f32,
+    /// Between the head and the field.
+    pub gap: f32,
     /// Top of the favorites, how many go in a row and how many rows show.
     pub tiles: f32,
     pub columns: usize,
@@ -283,15 +370,37 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    pub(super) fn new(w: f32, h: f32, title: bool) -> Self {
-        let wide = 580.0_f32.min(w - 48.0).max(200.0);
-        let foot = if h < LOW { 74.0 } else { 118.0 };
-        // Low windows still need room for a row of favorites and the clock.
-        let gap = if h < LOW { 20.0 } else { 32.0 };
-        let below = field::HEIGHT + gap;
-        let y = (h * 0.36)
-            .min(h - foot - below - tiles::TALL)
-            .max(if title { TITLE + 8.0 } else { 12.0 })
+    pub(super) fn new(w: f32, h: f32, head: &Head) -> Self {
+        let wide = 600.0_f32.min(w - 48.0).max(200.0);
+        let low = h < LOW;
+        let (gap, foot, margin) = if low {
+            (14.0, 60.0, 10.0)
+        } else {
+            (30.0, 64.0, 24.0)
+        };
+        let below = field::HEIGHT + if low { 18.0 } else { 30.0 };
+        let lowest = h - foot - below - tiles::TALL;
+        let line = if head.line.is_some() {
+            head.line_height()
+        } else {
+            0.0
+        };
+        // The clock takes what is left above, up to its full size.
+        let wanted = (h * 0.108).clamp(40.0, 104.0).round();
+        let room_above = (lowest - margin - gap - line) / 1.12;
+        let clock = match head.time {
+            Some(_) if room_above >= 30.0 => wanted.min(room_above.floor()),
+            _ => 0.0,
+        };
+        let above = match clock * 1.12 + line {
+            0.0 => 0.0,
+            tall => (tall + gap).ceil(),
+        };
+        let y = (h * 0.335)
+            .max(above + margin)
+            .min(lowest)
+            .max(above.min(lowest))
+            .max(12.0)
             .round();
         let room = h - foot - y - below;
         let rows = (1..=tiles::MAX_ROWS)
@@ -302,8 +411,11 @@ impl Layout {
             x: ((w - wide) / 2.0).round(),
             y,
             w: wide.round(),
+            head: y - above,
+            clock,
+            gap,
             tiles: y + below,
-            columns: ((wide / 72.0) as usize).clamp(2, 8),
+            columns: ((wide / 80.0) as usize).clamp(2, 7),
             rows,
             glimpse: (room - tiles::height(rows)).clamp(2.0, 22.0),
         }
@@ -312,39 +424,6 @@ impl Layout {
 
 /// Below this height everything moves closer together.
 const LOW: f32 = 480.0;
-
-/// The clock and the daylight, on the water.
-fn foot(s: &State, t: &ThemeTokens, moment: &Moment, ground: &Ground, h: f32) -> Option<El> {
-    let clock = s.config.on("start.clock");
-    let note = match (&moment.daylight, s.config.on("start.daylight")) {
-        (Some(note), true) if clock => format!("{}  ·  {note}", moment.date),
-        (Some(note), true) => note.clone(),
-        _ if clock => moment.date.clone(),
-        _ => return None,
-    };
-    let low = h < LOW;
-    let (time, line) = if low {
-        (size::TITLE, 24.0)
-    } else {
-        (size::DISPLAY, 44.0)
-    };
-    let edge = sp(t, if low { 16.0 } else { 28.0 });
-    let tall = if clock { line + 22.0 } else { 18.0 };
-    let y = h - edge - tall;
-    let ink = ink_on(t, ground, [edge, y, 280.0, tall]);
-    Some(
-        plate(t, col(), ink, 6.0)
-            .key("start-foot")
-            .absolute(edge, y)
-            .gap(4.0)
-            .children(clock.then(|| {
-                ui::number(t, moment.time.clone(), time, ui::MEDIUM, ink.color)
-                    .role("timer")
-                    .label(moment.time.clone())
-            }))
-            .child(row().child(ui::number(t, note, size::BODY, ui::MEDIUM, ink.color))),
-    )
-}
 
 /// What text needs behind it, where the ground alone isn't calm enough.
 fn plate(t: &ThemeTokens, el: El, ink: Ink, radius: f32) -> El {
@@ -366,5 +445,5 @@ fn ink_on(t: &ThemeTokens, ground: &Ground, [x, y, w, h]: [f32; 4]) -> Ink {
             ground.at(x + w * part(i, across), y + h * part(j, down))
         })
         .collect();
-    Ink::over(&grounds, t.dark)
+    Ink::over(&grounds, t.dark || ground.is_sky())
 }

@@ -6,6 +6,7 @@ mod field;
 mod frame;
 mod light;
 mod moment;
+mod scenery;
 mod search;
 mod sky;
 #[cfg(test)]

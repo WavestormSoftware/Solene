@@ -10,8 +10,8 @@ use crate::state::State;
 use crate::theme::ThemeTokens;
 use crate::ui::{self, Mark, size, sp};
 
-pub(super) const HEIGHT: f32 = 54.0;
-const CORNER: f32 = 18.0;
+pub(super) const HEIGHT: f32 = 56.0;
+const CORNER: f32 = 20.0;
 const ROW: f32 = 38.0;
 const LIST: &str = "start-suggestions";
 
@@ -21,9 +21,9 @@ pub(super) fn ground(t: &ThemeTokens) -> Color {
         // Theme files can give fields a see-through color.
         crate::theme::blend(t.address_bg, t.page_card_bg).alpha(0.94)
     } else if t.dark {
-        super::light::hex(0x171922).alpha(0.74)
+        super::light::hex(0x0b0e1c).alpha(0.74)
     } else {
-        Color::WHITE.alpha(0.88)
+        Color::WHITE.alpha(0.86)
     }
 }
 
@@ -60,19 +60,19 @@ pub(super) fn field(s: &State, t: &ThemeTokens, plain: bool, [x, y, w]: [f32; 3]
         .key("start-field")
         .absolute(x, y)
         .size(w, HEIGHT)
-        .px(18.0)
-        .gap(12.0)
+        .px(20.0)
+        .gap(14.0)
         .center_y()
         .cursor(Cursor::Text)
         .fill(ground(t))
-        .backdrop_blur(BackdropBlur::new(24.0).saturate(1.3))
+        .backdrop_blur(BackdropBlur::new(36.0).saturate(1.5))
         .child(row().size(18.0, 18.0).center().child(lead))
         .child(input);
     let field = ui::rounded(t, field, CORNER);
     if t.square {
         field.border(1.0, t.address_border)
     } else {
-        let field = field.box_shadow(ui::shadow(10.0, 34.0, -8.0, 0.28));
+        let field = field.box_shadow(ui::shadow(14.0, 44.0, -12.0, 0.34));
         if t.dark || plain {
             ui::ring(t, field)
         } else {

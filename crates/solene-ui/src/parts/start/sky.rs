@@ -7,7 +7,8 @@ use std::f32::consts::PI;
 use rune::shape::Shape;
 use rune::{Color, El, Pixels, Transition, canvas, el};
 
-use super::light::{DEEP, GLOW, GLOW_STOPS, Light, MIDDLE, Place, hex};
+use super::light::{DEEP, GLOW, GLOW_STOPS, Light, MIDDLE, NEAR, NEAR_PART, Place, hex, mix};
+use super::scenery;
 use crate::theme::{Motion, ThemeTokens};
 
 pub(super) fn view(
@@ -17,21 +18,31 @@ pub(super) fn view(
     moon_cycle: f32,
     scale: f32,
 ) -> El {
-    let (w, h, line, gap) = (place.w, place.h, place.horizon, place.gap());
+    let (w, h, line) = (place.w, place.h, place.horizon);
+    let near = mix(light.middle, light.low, NEAR_PART);
+    let (island, double) = scenery::island(light, place);
     let above = el()
         .absolute(0.0, 0.0)
-        .size(w, line - gap)
+        .size(w, line)
         .clip_rounded(0.0)
         .linear_gradient(
             PI,
-            [(0.0, light.top), (MIDDLE, light.middle), (1.0, light.low)],
+            [
+                (0.0, light.top),
+                (MIDDLE, light.middle),
+                (NEAR, near),
+                (1.0, light.low),
+            ],
         )
         .children((light.stars > 0.01).then(|| stars(place, light.stars)))
         .children((light.sun_shown > 0.0).then(|| sun(t, light, place)))
-        .children((light.moon_shown > 0.0).then(|| moon(light, place, moon_cycle)));
+        .children((light.moon_shown > 0.0).then(|| moon(light, place, moon_cycle)))
+        .child(scenery::clouds(light, place))
+        .child(island)
+        .child(scenery::mist(light, place));
     let water = el()
-        .absolute(0.0, line + gap)
-        .size(w, h - line - gap)
+        .absolute(0.0, line)
+        .size(w, h - line)
         .clip_rounded(0.0)
         .linear_gradient(
             PI,
@@ -41,12 +52,12 @@ pub(super) fn view(
                 (1.0, light.sea_low),
             ],
         )
+        .child(double)
+        .child(scenery::glitter(light, place))
         .children(reflection(light, place));
     el().key("start-sky")
         .absolute(0.0, 0.0)
         .size(w, h)
-        // Shows through the split.
-        .fill(light.low)
         .child(above)
         .child(water)
         .child(grain(place, scale))
@@ -66,14 +77,21 @@ fn sun(t: &ThemeTokens, light: &Light, place: &Place) -> El {
                 .radial_gradient(
                     [0.5, 0.5],
                     reach,
-                    GLOW_STOPS.map(|(at, alpha)| (at, light.glow.alpha(alpha * shown))),
+                    GLOW_STOPS
+                        .map(|(at, alpha)| (at, light.glow.alpha(alpha * shown * light.bloom))),
                 ),
         )
         .child(
-            el().absolute(cx - d / 2.0, cy - d / 2.0)
-                .size(d, d)
-                .radius(d / 2.0)
-                .linear_gradient(PI * 0.67, [(0.0, light.sun[0]), (1.0, light.sun[1])]),
+            // The split of the mark is above the line and below it.
+            el().absolute(0.0, 0.0)
+                .size(place.w, place.horizon - place.gap())
+                .clip_rounded(0.0)
+                .child(
+                    el().absolute(cx - d / 2.0, cy - d / 2.0)
+                        .size(d, d)
+                        .radius(d / 2.0)
+                        .linear_gradient(PI * 0.67, [(0.0, light.sun[0]), (1.0, light.sun[1])]),
+                ),
         );
     // The one movement of the page: the sun comes up a little and stays.
     let disc = disc.key("start-sun");
@@ -103,7 +121,7 @@ fn reflection(light: &Light, place: &Place) -> Vec<El> {
             // The slits lie above their stripe, so the lowest one stays round.
             let slit = (step * apart * (0.05 + 0.08 * i as f32)).min(step * 0.7);
             let start = center - d / 2.0 + step * i as f32;
-            let top = (start + slit).max(0.0);
+            let top = (start + slit).max(place.gap());
             let tall = start + step - top;
             if tall < 0.5 {
                 return None;
@@ -222,13 +240,13 @@ fn stars(place: &Place, strength: f32) -> El {
         v = (v ^ (v >> 13)).wrapping_mul(0xc2b2_ae35);
         ((v ^ (v >> 16)) % 65_536) as f32 / 65_536.0
     };
-    let count = ((place.w * place.horizon) / 15_000.0).clamp(18.0, 130.0) as u32;
+    let count = ((place.w * place.horizon) / 5_500.0).clamp(40.0, 420.0) as u32;
     let mut shape = Shape::new();
     for i in 0..count {
         let r = |n: u32| random(i * 7 + n + 1);
         let y = r(2) * 0.9;
-        let size = 1.1 + 1.0 * r(3) * r(3);
-        let alpha = (0.22 + 0.7 * r(4) * r(4)) * (1.0 - y * 0.7) * strength;
+        let size = 0.9 + 1.5 * r(3).powi(5);
+        let alpha = (0.14 + 0.8 * r(4).powi(3)) * (1.0 - y * 0.75) * strength;
         shape = shape.rounded_rect(
             [r(1) * place.w, y * place.horizon, size, size],
             size / 2.0,

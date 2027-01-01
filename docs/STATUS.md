@@ -18,6 +18,9 @@ done. `docs/building.md` tells how to make and publish a release.
 - Packages: `dist/`. Updates: `crates/solene-update` (files and signatures) and
   `parts/updates` (when, and what you see). One Solene runs per profile; a second one
   hands its page to the first (`crates/solene-ui/src/started.rs`).
+- Start page: clouds of the day, an island and a column with clock, field and
+  favorites. Painting the clouds takes 10 ms once a day and 3 ms a minute (release
+  build); nothing between.
 - Design: `docs/design.md` (Horizon). Work list with outcomes: `docs/ui-audit.md`.
 - All features, how each was tested, and all shortcuts: `docs/features.md`.
 - Themes: Neutral is the only built-in one. Settings, Theme creator makes others

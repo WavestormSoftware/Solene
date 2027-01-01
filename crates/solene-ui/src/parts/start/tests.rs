@@ -67,12 +67,13 @@ fn text_keeps_its_contrast_at_every_hour() {
         for dark in [false, true] {
             let light = Light::new(&sky, dark);
             for (w, h) in sizes {
-                let place = Place::new(w, h, &sky);
+                let mut place = Place::new(w, h, &sky);
+                place.day = (now / 86_400) as u32;
                 for y in [h * 0.3, h * 0.5, h * 0.62, h - 60.0, h - 20.0] {
                     let grounds: Vec<_> = (0..=8)
                         .map(|i| sky_at(&light, &place, w * (0.2 + 0.075 * i as f32), y))
                         .collect();
-                    let ink = Ink::over(&grounds, dark);
+                    let ink = Ink::over(&grounds, true);
                     for ground in grounds {
                         let got = contrast(ink.color, blend(ink.plate, ground));
                         assert!(got >= 4.5, "{now} {w}x{h} y {y} dark {dark}: {got}");
@@ -460,12 +461,13 @@ mod page {
             let sky = sky_of(now, &spot);
             for of_window in [false, true] {
                 let light = Light::new(&sky, of_window);
-                let place = Place::new(1080.0, 750.0, &sky);
+                let mut place = Place::new(1080.0, 750.0, &sky);
+                place.day = (now / 86_400) as u32;
                 for x in [260.0, 400.0, 540.0, 680.0, 820.0] {
                     let behind = sky_at(&light, &place, x, 297.0);
                     // The page picks one of the two by the light; both must hold
                     // on the grounds they are picked for.
-                    let dark = Ink::over(&[behind], of_window).is_light();
+                    let dark = Ink::over(&[behind], true).is_light();
                     let t = &themes[usize::from(dark)];
                     let ground = blend(field::ground(t), behind);
                     for ink in [t.text, t.address_placeholder] {
@@ -605,9 +607,9 @@ mod page {
     #[test]
     fn everything_fits_from_small_to_large() {
         for (w, h) in [(480, 300), (780, 560), (1280, 760), (3600, 2100)] {
-            let at = frame::Layout::new(w as f32, h as f32, true);
+            let at = frame::Layout::new(w as f32, h as f32, &frame::Head::full());
             assert!(at.x >= 0.0 && at.x + at.w <= w as f32, "{w}x{h}");
-            assert!(at.y >= 0.0, "{w}x{h}");
+            assert!(at.head >= 0.0 && at.y >= at.head, "{w}x{h}");
             let end = at.tiles + tiles::height(at.rows);
             assert!(end <= h as f32 - 60.0, "{w}x{h}: {end}");
         }

@@ -173,6 +173,11 @@ pub(super) enum Ground<'a> {
 }
 
 impl Ground<'_> {
+    /// The sky goes by its own hour, so light text stays on it in any theme.
+    pub(super) fn is_sky(&self) -> bool {
+        matches!(self, Ground::Sky(..))
+    }
+
     pub(super) fn at(&self, x: f32, y: f32) -> Color {
         match self {
             Ground::Sky(light, place) => sky_at(light, place, x, y),

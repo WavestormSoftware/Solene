@@ -15,10 +15,11 @@ use crate::state::{State, host_of_url};
 use crate::theme::ThemeTokens;
 use crate::ui::{self, Item, Mark, Tone, size, sp};
 
-const TILE: f32 = 52.0;
+const TILE: f32 = 56.0;
+const CORNER: f32 = 16.0;
 /// Tile, gap and name.
 pub(super) const TALL: f32 = TILE + 8.0 + 16.0;
-const PITCH: f32 = TALL + 14.0;
+const PITCH: f32 = TALL + 16.0;
 pub(super) const MAX_ROWS: usize = 2;
 
 pub(super) fn key(id: i64) -> String {
@@ -28,6 +29,12 @@ pub(super) fn key(id: i64) -> String {
 /// Rows that fit above `bottom`, and how high they are together.
 pub(super) fn height(rows: usize) -> f32 {
     rows as f32 * PITCH - (PITCH - TALL)
+}
+
+/// Rows that are on the page now, which the color of their names goes by.
+pub(super) fn rows_shown(s: &State, layout: &Layout) -> usize {
+    let kept = s.store.favorites().list().len() + s.parts.start.tiles.offered.len();
+    (kept + 1).div_ceil(layout.columns).clamp(1, layout.rows)
 }
 
 struct Look<'a> {
@@ -45,9 +52,9 @@ impl Look<'_> {
         } else if self.t.square {
             crate::theme::blend(self.t.address_bg, self.t.page_card_bg).alpha(0.92)
         } else if self.ink.is_light() {
-            Color::WHITE.alpha(0.15)
+            Color::WHITE.alpha(0.16)
         } else {
-            Color::WHITE.alpha(0.44)
+            Color::WHITE.alpha(0.55)
         }
     }
 
@@ -58,16 +65,17 @@ impl Look<'_> {
             .size(TILE, TILE)
             .center()
             .fill(self.glass())
-            .backdrop_blur(BackdropBlur::new(14.0))
+            .backdrop_blur(BackdropBlur::new(24.0).saturate(1.4))
             .group_scale(1.05)
             .child(picture);
-        let glass = ui::rounded(t, glass, 14.0);
+        let glass = ui::rounded(t, glass, CORNER);
         let glass = if t.square {
             glass.border(1.0, t.address_border).group_border(t.accent)
         } else {
-            glass
+            ui::ring(t, glass)
         };
-        let label = ui::plain(t, name, size::SMALL, ui::MEDIUM, self.ink.color)
+        let label = ui::plain(t, name, size::SMALL, ui::MEDIUM, self.ink.color);
+        let label = super::frame::soft(label, self.ink, 6.0)
             .max_w(self.cell - 8.0)
             .truncate()
             .a11y_hidden();
@@ -87,7 +95,7 @@ impl Look<'_> {
             .focusable(true)
             .press_on_return()
             .hover_group()
-            .radius(ui::radius(t, 14.0))
+            .radius(ui::radius(t, CORNER))
             .child(glass)
             .child(label)
     }
@@ -95,14 +103,15 @@ impl Look<'_> {
 
 fn picture(s: &State, t: &ThemeTokens, name: &str, url: &str) -> El {
     match s.site_icon(url) {
-        Some(icon) => ui::favicon(t, Mark::Picture(&icon), 26.0),
+        Some(icon) => ui::favicon(t, Mark::Picture(&icon), 30.0),
         None => {
             let host = host_of_url(url);
             let mark = Mark::Letter {
                 title: name,
                 host: &host,
             };
-            ui::favicon(t, mark, 26.0)
+            // The letter is the whole tile, not a box in a box.
+            ui::rounded(t, ui::favicon(t, mark, TILE), CORNER)
         }
     }
 }

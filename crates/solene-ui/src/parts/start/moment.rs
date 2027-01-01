@@ -21,6 +21,8 @@ pub(crate) struct Watch {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Moment {
     pub now: i64,
+    /// Counts the days. A new one starts at four in the morning, when few look.
+    pub day: u32,
     pub sky: Sky,
     pub time: String,
     pub date: String,
@@ -55,6 +57,7 @@ impl Watch {
         let local = now + i64::from(here.zone.offset_at(now));
         Moment {
             now,
+            day: ((local - 4 * 3600) / 86_400).max(0) as u32,
             sky,
             time: here.clock.time_text(now, &here.zone),
             date: date_text(now, now, &here.zone),

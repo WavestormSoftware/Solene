@@ -37,10 +37,10 @@ pub(crate) mod size {
     pub(crate) const BODY: f32 = 13.0;
     /// Fields and reading text in the shell.
     pub(crate) const LARGE: f32 = 15.0;
+    /// A line that stands on its own, such as the date on the start page.
+    pub(crate) const SUBTITLE: f32 = 16.0;
     /// Dialog and card titles.
     pub(crate) const TITLE: f32 = 20.0;
-    /// Page titles.
-    pub(crate) const DISPLAY: f32 = 40.0;
 }
 
 pub(crate) const ICON: f32 = 16.0;
