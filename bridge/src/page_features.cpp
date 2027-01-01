@@ -1,5 +1,5 @@
 // What a page can be asked for (a picture, a PDF, its source, a script, its history), and what it
-// shows beside its content (favicon, colour, link under the pointer, fullscreen).
+// shows beside its content (favicon, color, link under the pointer, fullscreen).
 
 #include "bridge_internal.h"
 
@@ -21,9 +21,9 @@ constexpr auto SNAPSHOT_LIMIT = AK::Duration::from_seconds(5);
 // Long pages take a while; a page that hangs never answers.
 constexpr auto PRINT_LIMIT = AK::Duration::from_seconds(120);
 
-float to_points(float millimetres)
+float to_points(float millimeters)
 {
-    return millimetres * 72.0f / 25.4f;
+    return millimeters * 72.0f / 25.4f;
 }
 
 ErrorOr<void> write_file(StringView path, ReadonlyBytes bytes)

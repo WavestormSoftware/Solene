@@ -1564,9 +1564,14 @@ bool run_tests(solene_bridge* bridge, TestState& state, std::string const& outpu
         auto marked = marked_text(view_id, "e"_string);
         if (!send_text(marked, "set marked e"))
             return false;
+        if (!wait_view(state, view_id, [](ViewState const& view) {
+                return view.title == "composing:abcde";
+            }, 15s))
+            return fail("the page did not get the marked text: " + describe_view(state, view_id));
+        // The surrounding text an input method hears leaves out what it is composing.
         if (!wait_ime([](InputMethodStateInfo const& ime) {
-                return ime.enabled && ime.text_before_cursor == "abcde";
-            }, "marked e"))
+                return ime.enabled && ime.cursor_position == 4 && ime.text_before_cursor == "abcd";
+            }, "the text around marked e"))
             return false;
 
         auto replace_marked = commit_text(view_id, "f"_string);
@@ -2279,7 +2284,7 @@ bool run_tests(solene_bridge* bridge, TestState& state, std::string const& outpu
         if (!wait_view(state, cancel_view_id, [](ViewState const& view) {
                 return view.title == "dialogs-cancel:false:none";
             }, 15s))
-            return fail("cancelled dialogs did not finish: " + describe_view(state, cancel_view_id));
+            return fail("canceled dialogs did not finish: " + describe_view(state, cancel_view_id));
         if (!close_view_and_wait(bridge, state, cancel_view_id, "close cancel dialogs view"))
             return false;
         std::cout << "dialog checks passed\n";

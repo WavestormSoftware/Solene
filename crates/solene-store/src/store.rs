@@ -2,7 +2,7 @@ use crate::db::{self, Db};
 use crate::legacy;
 use crate::time::Calendar;
 use crate::{
-    Bookmarks, Closed, Downloads, Favourites, Groups, History, Icons, Session, Sites, Stats,
+    Bookmarks, Closed, Downloads, Favorites, Groups, History, Icons, Session, Sites, Stats,
 };
 use rusqlite::{Connection, Result};
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use std::thread::JoinHandle;
 pub enum Area {
     History,
     Bookmarks,
-    Favourites,
+    Favorites,
     Sites,
     Icons,
     Downloads,
@@ -37,7 +37,7 @@ struct Inner {
     db: Db,
     history: History,
     bookmarks: Bookmarks,
-    favourites: Favourites,
+    favorites: Favorites,
     sites: Sites,
     icons: Icons,
     downloads: Downloads,
@@ -94,7 +94,7 @@ impl Store {
         let (db, inbox) = Db::new(path.clone());
         let (history, load) = History::new(db.clone(), calendar.clone());
         let bookmarks = Bookmarks::load(db.clone(), &conn)?;
-        let favourites = Favourites::load(db.clone(), &conn)?;
+        let favorites = Favorites::load(db.clone(), &conn)?;
         let sites = Sites::load(db.clone(), &conn)?;
         let icons = Icons::load(db.clone(), &conn)?;
         let downloads = Downloads::load(db.clone(), &conn)?;
@@ -112,7 +112,7 @@ impl Store {
             db,
             history,
             bookmarks,
-            favourites,
+            favorites,
             sites,
             icons,
             downloads,
@@ -132,8 +132,8 @@ impl Store {
         &self.0.bookmarks
     }
 
-    pub fn favourites(&self) -> &Favourites {
-        &self.0.favourites
+    pub fn favorites(&self) -> &Favorites {
+        &self.0.favorites
     }
 
     pub fn sites(&self) -> &Sites {

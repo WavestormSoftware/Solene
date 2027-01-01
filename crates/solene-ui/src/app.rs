@@ -7,6 +7,7 @@ use solene_store::{Geometry, Store};
 
 use crate::shell::{self, Shell};
 use crate::state::{DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, State, TOOLBAR_HEIGHT, scenes};
+use crate::state::{ExtensionWindowRequestData, POPUP_MIN_SIZE};
 
 const MIN_SIZE: (f32, f32) = (480.0, 360.0);
 
@@ -150,6 +151,36 @@ pub(crate) fn window_spec(key: String, geometry: Option<Geometry>) -> SharedWind
         .on_ime(shell::ime)
         .on_close(shell::closed)
         .titlebar(titlebar())
+}
+
+/// A window that an extension opens, where and as large as it asks.
+pub(crate) fn extension_spec(
+    key: String,
+    state: &State,
+    request: &ExtensionWindowRequestData,
+) -> SharedWindowSpec<Shell> {
+    let mut spec = window_spec(key, state.geometry);
+    if state.is_popup_window() {
+        let title = state.opened_by().unwrap_or("Solene");
+        let size = state
+            .geometry
+            .map_or(MIN_SIZE, |at| (at.width as f32, at.height as f32));
+        spec = SharedWindowSpec {
+            title: title.into(),
+            size,
+            ..spec
+        }
+        .min_size(POPUP_MIN_SIZE);
+    }
+    if let Some(at) = state.geometry
+        && (request.left.is_some() || request.top.is_some())
+    {
+        spec = spec.logical_position((at.x.into(), at.y.into()));
+    }
+    if request.focused == Some(false) {
+        spec = spec.open_inactive();
+    }
+    spec
 }
 
 /// A small window for one video, above the others where the desktop allows it.

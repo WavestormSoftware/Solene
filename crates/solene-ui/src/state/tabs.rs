@@ -139,11 +139,11 @@ impl State {
     }
 
     /// Now the layout gets the width, in one step.
-    pub(crate) fn sidebar_drag_end(&mut self, cancelled: bool, tx: &mut Tx) {
+    pub(crate) fn sidebar_drag_end(&mut self, canceled: bool, tx: &mut Tx) {
         let Some(width) = self.parts.tabs.live_width.take() else {
             return;
         };
-        if cancelled {
+        if canceled {
             tx.motion(self.motion().gentle());
             return;
         }
@@ -625,7 +625,7 @@ impl State {
     }
 
     /// Focus goes back to what opened the menu; an item that wants it elsewhere
-    /// asks for it afterwards.
+    /// asks for it afterward.
     pub(crate) fn close_menu(&mut self, tx: Option<&mut Tx>) {
         let Some(kind) = self.menu.take() else { return };
         if let Some(tx) = tx {

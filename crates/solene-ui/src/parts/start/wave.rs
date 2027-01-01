@@ -97,7 +97,7 @@ fn sun([cx, cy, d]: [f32; 3], night: bool) -> El {
 }
 
 /// Lines that run to one point on the horizon, and cross lines that close up
-/// towards it.
+/// toward it.
 fn floor(t: &ThemeTokens, w: f32, h: f32) -> El {
     let color = t.accent.alpha(LINES);
     let mut shape = Shape::new().rounded_rect([0.0, 0.0, w, 2.0], 0.0, t.accent);

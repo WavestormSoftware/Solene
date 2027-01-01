@@ -11,7 +11,7 @@ use solene_services::sun::{Zone, date_text};
 use super::facts::{Clearing, Connection, Facts, connection, warning};
 use super::names::{is_web, site_name};
 use crate::icons;
-use crate::parts::{privacy, tools};
+use crate::parts::{page, privacy, tools};
 use crate::shell::{Shell, on};
 use crate::state::{State, run_action};
 use crate::theme::ThemeTokens;
@@ -290,12 +290,32 @@ fn switches(s: &State, t: &ThemeTokens, view: ViewId, url: &str) -> El {
     rows = rows.child(entry(
         t,
         &icons::CONTRAST,
-        "Dark colours",
+        "Dark colors",
         "",
-        choice(t, "site-dark", "Dark colours", dark, |s, _, _| {
+        choice(t, "site-dark", "Dark colors", dark, |s, _, _| {
             tools::darken(s)
         }),
     ));
+    if page::colors::offered(s) {
+        let lends = page::colors::lends(s, url);
+        rows = rows.child(entry(
+            t,
+            &icons::PALETTE,
+            "Color the window",
+            "",
+            choice(
+                t,
+                "site-colors",
+                "Color the window",
+                lends,
+                |s, view, on| {
+                    if let Some(url) = s.view_url(view).map(str::to_string) {
+                        page::colors::lend(s, &url, on);
+                    }
+                },
+            ),
+        ));
+    }
     let sound = s.store.sites().get(url, &solene_store::sites::MUTED) != Some(true);
     let volume = if sound {
         &icons::VOLUME_2

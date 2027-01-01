@@ -9,7 +9,7 @@ pub struct GroupId(pub u64);
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Group {
     pub title: String,
-    /// Name of a theme colour.
+    /// Name of a theme color.
     pub color: String,
     pub collapsed: bool,
 }
@@ -21,7 +21,7 @@ struct Item {
 }
 
 /// The tabs of one window. Pinned tabs come first and belong to no group,
-/// tabs of a group are neighbours, and no group is empty.
+/// tabs of a group are neighbors, and no group is empty.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Strip {
     pinned: usize,
@@ -91,7 +91,7 @@ impl Strip {
         self.items.insert(at, Item { tab, group });
     }
 
-    /// Removes a tab and returns the one to show instead: a neighbour in the
+    /// Removes a tab and returns the one to show instead: a neighbor in the
     /// same group if possible, else the next tab, else the previous.
     pub fn close(&mut self, tab: TabId) -> Option<TabId> {
         let at = self.position(tab)?;
@@ -300,7 +300,7 @@ mod tests {
     }
 
     #[test]
-    fn closing_picks_a_sensible_neighbour() {
+    fn closing_picks_a_sensible_neighbor() {
         let mut strip = strip(5);
         strip.create_group(&[t(2), t(3)], Group::default());
         assert_eq!(strip.close(t(3)), Some(t(2)));

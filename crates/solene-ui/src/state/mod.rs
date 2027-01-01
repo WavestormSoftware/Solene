@@ -46,6 +46,7 @@ mod ask;
 mod config;
 mod dialogs;
 mod downloads;
+mod extension_windows;
 mod extensions;
 mod find_zoom;
 mod frames;
@@ -66,6 +67,7 @@ pub(crate) use ask::*;
 pub(crate) use config::*;
 pub(crate) use dialogs::*;
 pub(crate) use downloads::*;
+pub(crate) use extension_windows::*;
 pub(crate) use extensions::*;
 pub(crate) use find_zoom::*;
 pub(crate) use frames::*;
@@ -162,6 +164,8 @@ pub(crate) struct State {
     /// Set in a window that only shows one video.
     pub(crate) video: Option<crate::parts::page::video::Video>,
     pub(crate) asks: Vec<crate::shell::Ask>,
+    /// Set when an extension opened this window.
+    pub(crate) opened: Option<Opened>,
     /// The select or panel that is open, by the key of what opened it.
     pub(crate) popover: Option<String>,
     /// The desktop can show what is behind the window.
@@ -199,10 +203,10 @@ pub(crate) struct State {
     pub focused_key: Option<String>,
     page_focused: bool,
     window_focused: bool,
-    window_visible: bool,
+    pub(crate) window_visible: bool,
     page_pointer: (f32, f32),
     page_pointer_view: Option<ViewId>,
-    page_pointer_cancelled: bool,
+    page_pointer_canceled: bool,
     page_buttons: MouseButtons,
     held_page_keys: Vec<HeldPageKey>,
     wheel_gesture_active: bool,
@@ -324,7 +328,7 @@ impl State {
         Self::with_store(engine, config_store, store, true)
     }
 
-    fn with_store(
+    pub(crate) fn with_store(
         engine: Box<dyn Engine>,
         config_store: ConfigStore,
         store: Store,
@@ -351,6 +355,7 @@ impl State {
             window_id: 0,
             video: None,
             asks: Vec::new(),
+            opened: None,
             popover: None,
             see_through: false,
             asked_see_through: false,
@@ -382,7 +387,7 @@ impl State {
             window_visible: true,
             page_pointer: (0.0, 0.0),
             page_pointer_view: None,
-            page_pointer_cancelled: false,
+            page_pointer_canceled: false,
             page_buttons: MouseButtons::default(),
             held_page_keys: Vec::new(),
             wheel_gesture_active: false,
@@ -691,6 +696,7 @@ impl State {
                 self.user_action_at.remove(&tab_id);
                 let page = self.page_mut(view_id);
                 page.icon = None;
+                page.icon_color = None;
                 page.theme_color = None;
                 page.hovered_link = None;
                 page.picker = None;
@@ -787,7 +793,7 @@ impl State {
                 let had_pointer = self.page_pointer_view == Some(view_id);
                 if self.page_pointer_view == Some(view_id) {
                     if self.page_buttons.bits() != 0 {
-                        self.page_pointer_cancelled = true;
+                        self.page_pointer_canceled = true;
                     }
                     self.page_buttons = MouseButtons::default();
                     self.page_pointer_view = None;
@@ -807,6 +813,7 @@ impl State {
                     self.extensions.focused_aux_view = None;
                 }
                 let changed = if let Some(tab_id) = self.tab_for_view(view_id) {
+                    self.popup_page_closed(tab_id);
                     let changed = self.browser.set_view(tab_id, None);
                     self.sync_view_state();
                     self.maybe_send_extension_window_report();
@@ -865,6 +872,10 @@ impl State {
                 message,
                 default_text,
             } => self.on_dialog_requested(dialog_id, view_id, kind, message, default_text),
+            EngineEvent::DialogWithdrawn { view_id } => self.prune_view_dialogs(view_id),
+            EngineEvent::FilePickerWithdrawn { view_id } => {
+                crate::parts::downloads::forget_files(self, view_id)
+            }
             EngineEvent::ClipboardReadRequested { read_id, view_id } => {
                 self.on_clipboard_read_requested(read_id, view_id)
             }
@@ -872,15 +883,15 @@ impl State {
             EngineEvent::FindInPageResult { .. } | EngineEvent::ContextMenuRequested(_) => false,
             EngineEvent::ZoomChanged { view_id, zoom } => self.on_zoom_changed(view_id, zoom),
             EngineEvent::PermissionRequested(request) => self.on_permission_requested(request),
-            EngineEvent::PermissionCancelled {
+            EngineEvent::PermissionCanceled {
                 permission_id,
                 view_id,
-            } => self.on_permission_cancelled(permission_id, view_id),
+            } => self.on_permission_canceled(permission_id, view_id),
             EngineEvent::AuthenticationRequested(request) => {
                 self.on_authentication_requested(request)
             }
-            EngineEvent::AuthenticationCancelled { auth_id, view_id } => {
-                self.on_authentication_cancelled(auth_id, view_id)
+            EngineEvent::AuthenticationCanceled { auth_id, view_id } => {
+                self.on_authentication_canceled(auth_id, view_id)
             }
             EngineEvent::FilePickerRequested(request) => {
                 crate::parts::downloads::ask_files(self, request)
@@ -928,6 +939,7 @@ impl State {
             | EngineEvent::ColorRequested { .. }
             | EngineEvent::DateRequested(_)
             | EngineEvent::PickerClosed { .. }
+            | EngineEvent::PrintRequested { .. }
             | EngineEvent::LocationRequested
             | EngineEvent::NotificationShown(_)
             | EngineEvent::NotificationClosed { .. }

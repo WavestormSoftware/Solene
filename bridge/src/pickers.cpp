@@ -42,14 +42,14 @@ void append_option(Vector<protocol::SelectItem>& items, Web::HTML::SelectItemOpt
 
 void BridgeView::install_picker_callbacks()
 {
-    on_request_select_dropdown = [this](u64 request_id, Gfx::IntRect rect, float, Vector<Web::HTML::SelectItem> const& items) {
+    on_request_select_dropdown = [this](Gfx::IntRect rect, float, Vector<Web::HTML::SelectItem> const& items) {
         // Suggestions for a text field update while the user types. The host has only a menu that takes the focus.
         bool is_suggestion_list = !items.is_empty() && items.first().has<Web::HTML::DataListSuggestion>();
         if (!should_emit() || is_suggestion_list) {
-            select_dropdown_closed(request_id, {});
+            select_dropdown_closed({});
             return;
         }
-        m_select_request = request_id;
+        m_select_open = true;
         protocol::SelectRequest request {
             .view_id = m_bridge_id,
             .x = static_cast<float>(rect.x() / m_device_pixel_ratio),
@@ -69,17 +69,15 @@ void BridgeView::install_picker_callbacks()
         m_engine.emit(events::SelectRequested { move(request) });
     };
     on_close_select_dropdown = [this] {
-        if (m_select_request.has_value()) {
-            m_select_request.clear();
+        if (std::exchange(m_select_open, false))
             report_picker_closed();
-        }
     };
-    on_request_color_picker = [this](Color current) {
+    on_request_color_picker = [this](u64 picker_id, Color current) {
         if (!should_emit()) {
-            color_picker_update({}, Web::HTML::ColorPickerUpdateState::Closed);
+            color_picker_update(picker_id, {}, Web::HTML::ColorPickerUpdateState::Closed);
             return;
         }
-        m_color_picker_open = true;
+        m_color_picker = picker_id;
         m_engine.emit(events::ColorRequested { .view_id = m_bridge_id, .color = current.value() & 0xffffff });
     };
     on_request_date_picker = [this](Utf16String const& type, Utf16String const& value, Utf16String const& minimum, Utf16String const& maximum) {
@@ -97,6 +95,18 @@ void BridgeView::install_picker_callbacks()
             .max = maximum.to_well_formed_utf8(),
         } });
     };
+    on_withdraw_color_picker = [this] {
+        if (std::exchange(m_color_picker, {}).has_value())
+            report_picker_closed();
+    };
+    on_withdraw_date_picker = [this] {
+        if (std::exchange(m_date_picker_open, false))
+            report_picker_closed();
+    };
+    on_print_request = [this] {
+        if (should_emit())
+            m_engine.emit(events::PrintRequested { .view_id = m_bridge_id });
+    };
     on_request_external_url_confirmation = [this](URL::URL const& url, URL::Origin const&, WebView::ExternalURLHandler const&, Function<void(bool)> on_complete) {
         // The host asks the user and opens it; for the engine the request ends here.
         if (should_emit())
@@ -111,6 +121,9 @@ void BridgeView::detach_picker_callbacks()
     on_close_select_dropdown = nullptr;
     on_request_color_picker = nullptr;
     on_request_date_picker = nullptr;
+    on_withdraw_color_picker = nullptr;
+    on_withdraw_date_picker = nullptr;
+    on_print_request = nullptr;
     on_request_external_url_confirmation = nullptr;
 }
 
@@ -123,9 +136,9 @@ void BridgeView::report_picker_closed()
 // The page that asked is gone. Its process may be too, so nothing is sent to it.
 void BridgeView::forget_pickers()
 {
-    bool was_open = m_select_request.has_value() || m_color_picker_open || m_date_picker_open;
-    m_select_request.clear();
-    m_color_picker_open = false;
+    bool was_open = m_select_open || m_color_picker.has_value() || m_date_picker_open;
+    m_select_open = false;
+    m_color_picker.clear();
     m_date_picker_open = false;
     if (was_open)
         report_picker_closed();
@@ -133,18 +146,20 @@ void BridgeView::forget_pickers()
 
 bool BridgeView::answer_select(Optional<u32> item_id)
 {
-    if (!m_select_request.has_value())
+    if (!std::exchange(m_select_open, false))
         return false;
-    select_dropdown_closed(*std::exchange(m_select_request, {}), item_id);
+    select_dropdown_closed(item_id);
     return true;
 }
 
 bool BridgeView::answer_color(Optional<Color> color, bool done)
 {
-    if (!m_color_picker_open)
+    if (!m_color_picker.has_value())
         return false;
-    m_color_picker_open = !done;
-    color_picker_update(color, done ? Web::HTML::ColorPickerUpdateState::Closed : Web::HTML::ColorPickerUpdateState::Update);
+    auto picker_id = *m_color_picker;
+    if (done)
+        m_color_picker.clear();
+    color_picker_update(picker_id, color, done ? Web::HTML::ColorPickerUpdateState::Closed : Web::HTML::ColorPickerUpdateState::Update);
     return true;
 }
 

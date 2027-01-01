@@ -563,6 +563,7 @@ private:
                 "window.addEventListener('focus', () => { window.__lastFocus = 'focus'; updateStateTitle(); });"
                 "window.addEventListener('blur', () => { window.__lastFocus = 'blur'; updateStateTitle(); });"
                 "document.addEventListener('visibilitychange', updateStateTitle);"
+                "field.addEventListener('input', (e) => { if (e.isComposing) document.title = 'composing:' + field.value; });"
                 "window.__lastPointerType = 'mouse';"
                 "document.addEventListener('pointerdown', (e) => { window.__lastPointerType = e.pointerType; document.title = 'pointerdown:' + e.pointerType; });"
                 "document.addEventListener('pointerup', (e) => { window.__lastPointerType = e.pointerType; document.title = 'pointerup:' + e.pointerType; });"

@@ -175,7 +175,7 @@ mod tests {
 
     #[test]
     fn choices_are_even() {
-        // Every byte value once: a biased draw would favour small numbers.
+        // Every byte value once: a biased draw would favor small numbers.
         let all: Vec<u8> = (0..=255).collect();
         let mut source = all.as_slice();
         let mut counts = [0; 74];

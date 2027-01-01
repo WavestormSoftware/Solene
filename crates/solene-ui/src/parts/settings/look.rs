@@ -1,4 +1,4 @@
-//! Themes as small windows, painted with their real colours.
+//! Themes as small windows, painted with their real colors.
 
 use rune::{El, Tx, col, el, row};
 use solene_core::settings::setting;
@@ -242,7 +242,7 @@ pub(super) fn themes(s: &State, t: &ThemeTokens) -> El {
                 move |s, tx| set(s, "appearance.mode", Value::text(value), tx),
             )
         });
-        body = body.child(block(t, "Colours", cards(t, "Colours", modes.collect())));
+        body = body.child(block(t, "Colors", cards(t, "Colors", modes.collect())));
     }
     let create = ui::button(
         t,
@@ -260,7 +260,7 @@ pub(super) fn themes(s: &State, t: &ThemeTokens) -> El {
     list.push(ui::setting_row(
         t,
         "Your own themes",
-        "Choose every colour, corner and font.",
+        "Choose every color, corner and font.",
         create,
     ));
     body.child(ui::group(t, list))

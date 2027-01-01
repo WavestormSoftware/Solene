@@ -111,7 +111,7 @@ impl Item {
                 Some(error) => and("Failed".into(), error.to_string()),
                 None => and("Failed".into(), site),
             },
-            Stage::Stopped => and("Cancelled".into(), site),
+            Stage::Stopped => and("Canceled".into(), site),
         }
     }
 }

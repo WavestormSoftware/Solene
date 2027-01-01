@@ -31,7 +31,7 @@ Save images to `target/ui-check/`. Cover at least the states your change touches
 Open each image and compare it with `plan.md` section 5. For every image, write one line on what you see before you judge it. Check:
 
 - Text cut off, overlapping or too faint
-- Uneven gaps, icons off centre
+- Uneven gaps, icons off center
 - Sizes against the spec table
 - The sunset gradient only in its three allowed places
 - Square theme: square corners, uppercase mono labels, no leftover rounded parts

@@ -38,7 +38,7 @@ pub(super) struct Frame {
 pub(super) enum Item {
     Tab(TabId),
     Header(i64),
-    /// The coloured line that holds a group together.
+    /// The colored line that holds a group together.
     Line(i64),
 }
 

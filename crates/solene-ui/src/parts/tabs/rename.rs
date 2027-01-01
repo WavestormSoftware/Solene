@@ -70,7 +70,7 @@ pub(super) fn field(
         .color(t.tab_text)
         .grow(1.0)
         .min_w(0.0);
-    let ink = super::groups::colour(t, &group.colour);
+    let ink = super::groups::color(t, &group.color);
     let base = row()
         .key(format!("group-{}", group.id))
         .absolute(rect[0], rect[1])

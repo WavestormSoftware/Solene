@@ -144,7 +144,7 @@ pub(super) fn field(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, width: f32) 
     field
 }
 
-/// The address while nobody types: centred, with the site itself standing out.
+/// The address while nobody types: centered, with the site itself standing out.
 /// It lies on the toolbar, which can be dark above a light page.
 fn resting(s: &State, t: &ThemeTokens, url: &str, new_tab: bool, room: f32) -> El {
     let one = |text: &str, weight, ink| {

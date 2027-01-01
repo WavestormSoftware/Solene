@@ -78,7 +78,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     a("split.swap", "Windows", "Swap split sides", &[], ""),
     a("split.focus", "Windows", "Go to the other side", &["ctrl+alt+o"], "split focus switch"),
     a("sidebar.toggle", "Windows", "Toggle sidebar", &["ctrl+\\"], "collapse tabs"),
-    a("layout.frameless", "Windows", "Hide toolbar and tabs", &["ctrl+alt+h"], "frameless focus zen"),
+    a("layout.frameless", "Windows", "Focus mode", &["ctrl+alt+h"], "frameless zen hide toolbar sidebar tabs"),
 
     a("address.focus", "Address bar", "Focus address bar", &["ctrl+l", "alt+d", "f6"], ""),
     a("address.search", "Address bar", "Search the web", &["ctrl+k"], ""),

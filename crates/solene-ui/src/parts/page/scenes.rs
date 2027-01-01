@@ -83,6 +83,30 @@ pub(super) const SCENES: &[SceneEntry] = &[
         s.page_mut(ViewId::new(1)).fullscreen = true;
         s.sync_view_state();
     }),
+    ("extension-window", |s| {
+        let url = "moz-extension://5b0f7a52-4c1e/popup/index.html";
+        picture(s, "Choose a passkey", url, 1);
+        s.show_as_popup("Bitwarden");
+    }),
+    ("extension-window-site", |s| {
+        picture(s, "Sign in", "https://vault.example/login", 1);
+        s.show_as_popup("Bitwarden");
+    }),
+    ("site-colors-dark", |s| {
+        colored(s, "full", 0x0d1117, 0x2f81f7)
+    }),
+    ("site-colors-red", |s| {
+        colored(s, "full", 0xc4302b, 0xffd21e)
+    }),
+    ("site-colors-gray", |s| {
+        colored(s, "full", 0x808080, 0x00a884)
+    }),
+    ("site-colors-white", |s| {
+        colored(s, "full", 0xffffff, 0x1a73e8)
+    }),
+    ("site-colors-subtle", |s| {
+        colored(s, "subtle", 0x14532d, 0x16a34a)
+    }),
     ("split", |s| {
         let left = picture(s, "Field notes", "https://almanac.example/notes", 1);
         let right = add(s, "Tide tables", "https://tides.example/", 2);
@@ -106,6 +130,12 @@ pub(super) const SCENES: &[SceneEntry] = &[
 fn single(s: &mut State, url: &str, load: LoadState) {
     let title = crate::state::host_of_url(url);
     scene_single_page(s, &title, url, load);
+}
+
+/// A page that lends its colors to the window.
+fn colored(s: &mut State, strength: &str, ground: u32, accent: u32) {
+    picture(s, "Field notes", "https://almanac.example/notes", 1);
+    super::colors::show_now(s, strength, ground, Some(accent));
 }
 
 fn failed(s: &mut State, url: &str, message: &str) {
@@ -164,15 +194,15 @@ fn paint(s: &mut State, id: TabId, view: u64) {
     s.handle_engine_event(frame);
 }
 
-/// A white sheet with a dark one pixel frame and lines of grey, so stretching,
+/// A white sheet with a dark one pixel frame and lines of gray, so stretching,
 /// seams and cut edges are easy to see.
 fn sheet(width: u32, height: u32) -> CpuFrame {
     let mut pixels = vec![255u8; (width * height * 4) as usize];
-    let mut block = |x0: u32, y0: u32, w: u32, h: u32, grey: u8| {
+    let mut block = |x0: u32, y0: u32, w: u32, h: u32, gray: u8| {
         for y in y0..(y0 + h).min(height) {
             for x in x0..(x0 + w).min(width) {
                 let at = ((y * width + x) * 4) as usize;
-                pixels[at..at + 3].fill(grey);
+                pixels[at..at + 3].fill(gray);
             }
         }
     };

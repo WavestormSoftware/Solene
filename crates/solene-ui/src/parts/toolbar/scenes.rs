@@ -135,7 +135,7 @@ fn long(s: &mut State) {
     scene_single_page(
         s,
         "A long address",
-        "https://a-rather-long-subdomain.with-more-parts.some-organisation.example.co.uk/articles/2026/12/the-colour-of-evening?page=2#comments",
+        "https://a-rather-long-subdomain.with-more-parts.some-organization.example.co.uk/articles/2026/12/the-color-of-evening?page=2#comments",
         LoadState::Loaded,
     );
     s.config.set("toolbar.address_shows", "full");

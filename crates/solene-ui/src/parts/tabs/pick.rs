@@ -85,7 +85,7 @@ impl State {
         self.close_tabs_now(ids, tx);
     }
 
-    pub(super) fn close_tabs_now(&mut self, ids: &[TabId], tx: &mut Tx) {
+    pub(crate) fn close_tabs_now(&mut self, ids: &[TabId], tx: &mut Tx) {
         let everything = self.browser.tabs.iter().all(|tab| ids.contains(&tab.id));
         if everything && self.config.text("general.last_tab") == "window" {
             self.close_this_window(tx);
@@ -154,6 +154,13 @@ impl State {
     pub(super) fn tab_after_closing(&self, closing: &[TabId]) -> Option<TabId> {
         let tabs = &self.browser.tabs;
         let stays = |tab: &&solene_core::TabState| !closing.contains(&tab.id);
+        let wanted = self.browser.active_tab_id().and_then(|active| {
+            let next = self.extensions.successors.get(&active)?;
+            tabs.iter().filter(stays).find(|tab| tab.id == *next)
+        });
+        if let Some(tab) = wanted {
+            return Some(tab.id);
+        }
         if self.config.text("tabs.close_selects") == "recent" {
             let recent = tabs.iter().filter(stays).max_by_key(|tab| tab.used);
             if let Some(tab) = recent.filter(|tab| tab.used > 0) {

@@ -1,4 +1,4 @@
-//! Groups: a name, a colour, and the tabs that carry its id.
+//! Groups: a name, a color, and the tabs that carry its id.
 
 use rune::Color;
 use solene_core::TabId;
@@ -9,9 +9,9 @@ use super::order;
 use crate::state::State;
 use crate::theme::ThemeTokens;
 
-/// Stored name, label and hue. The first is without colour.
-pub(super) const COLOURS: [(&str, &str, f32); 7] = [
-    ("grey", "Grey", 0.0),
+/// Stored name, label and hue. The first is without color.
+pub(super) const COLORS: [(&str, &str, f32); 7] = [
+    ("grey", "Gray", 0.0),
     ("blue", "Blue", 250.0),
     ("teal", "Teal", 195.0),
     ("green", "Green", 150.0),
@@ -20,8 +20,8 @@ pub(super) const COLOURS: [(&str, &str, f32); 7] = [
     ("purple", "Purple", 305.0),
 ];
 
-pub(super) fn colour(t: &ThemeTokens, name: &str) -> Color {
-    let hue = COLOURS.iter().find(|(id, ..)| *id == name).map(|c| c.2);
+pub(super) fn color(t: &ThemeTokens, name: &str) -> Color {
+    let hue = COLORS.iter().find(|(id, ..)| *id == name).map(|c| c.2);
     let (light, chroma) = if t.dark { (0.76, 0.10) } else { (0.60, 0.12) };
     match hue {
         Some(hue) if hue > 0.0 => rune::oklch(light, chroma, hue),
@@ -51,7 +51,7 @@ impl State {
                 self.store.groups().get(id).unwrap_or(TabGroup {
                     id,
                     name: String::new(),
-                    colour: "grey".to_string(),
+                    color: "grey".to_string(),
                     collapsed: false,
                 })
             })

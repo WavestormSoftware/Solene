@@ -2,6 +2,8 @@
 
 #include "bridge_internal.h"
 
+#include <AK/JsonArray.h>
+#include <AK/JsonObject.h>
 #include <LibURL/Parser.h>
 #include <LibWebView/Settings.h>
 #if SOLENE_ENGINE_PATCHED
@@ -13,43 +15,42 @@ namespace solene {
 namespace {
 
 // Empty when the server has no usable name.
-Optional<WebView::DNSSettings> dns_settings_of(protocol::Preferences const& preferences)
+Optional<JsonObject> dns_settings_of(protocol::Preferences const& preferences)
 {
-    if (preferences.dns_mode == protocol::DnsMode::System)
-        return WebView::DNSSettings { WebView::SystemDNS {} };
+    JsonObject settings;
+    if (preferences.dns_mode == protocol::DnsMode::System) {
+        settings.set("mode"sv, "system"sv);
+        return settings;
+    }
 
     bool over_https = preferences.dns_mode == protocol::DnsMode::OverHttps;
     auto text = preferences.dns_server.bytes_as_string_view();
     auto url = URL::Parser::basic_parse(over_https ? String::from_utf8_without_validation(text.bytes()) : MUST(String::formatted("tls://{}", text)));
     if (!url.has_value() || !url->host().has_value() || (over_https && url->scheme() != "https"sv))
         return {};
-    auto host = url->serialized_host().to_byte_string();
+    auto host = url->serialized_host();
     if (host.is_empty())
         return {};
-    if (over_https) {
-        return WebView::DNSSettings { WebView::DNSOverHTTPS {
-            .server_address = move(host),
-            .port = url->port().value_or(443),
-            .path = url->serialize_path().to_byte_string(),
-            .validate_dnssec_locally = false,
-        } };
-    }
-    return WebView::DNSSettings { WebView::DNSOverTLS {
-        .server_address = move(host),
-        .port = url->port().value_or(853),
-        .validate_dnssec_locally = false,
-    } };
+    settings.set("mode"sv, "custom"sv);
+    settings.set("type"sv, over_https ? "https"sv : "tls"sv);
+    settings.set("server"sv, move(host));
+    settings.set("port"sv, url->port().value_or(over_https ? 443 : 853));
+    settings.set("auto"sv, false);
+    settings.set("dnssec"sv, false);
+    if (over_https)
+        settings.set("path"sv, url->serialize_path());
+    return settings;
 }
 
-Web::HTML::AutoplayPolicy to_web(protocol::AutoplayMode mode)
+StringView autoplay_policy(protocol::AutoplayMode mode)
 {
     switch (mode) {
     case protocol::AutoplayMode::Allow:
-        return Web::HTML::AutoplayPolicy::AllowAudioAndVideo;
+        return "allow-audio-and-video"sv;
     case protocol::AutoplayMode::BlockAudio:
-        return Web::HTML::AutoplayPolicy::BlockAudio;
+        return "block-audio"sv;
     case protocol::AutoplayMode::BlockAll:
-        return Web::HTML::AutoplayPolicy::BlockAudioAndVideo;
+        return "block-audio-and-video"sv;
     }
     VERIFY_NOT_REACHED();
 }
@@ -124,20 +125,26 @@ void BridgeEngine::handle(commands::SetPreferences const& command)
 
     auto& application = WebView::Application::the();
     auto& settings = WebView::Application::settings();
-    if (!preferences.languages.is_empty() && settings.languages() != preferences.languages)
-        settings.set_languages(preferences.languages);
-
     auto appearance = settings.appearance();
     appearance.website_color_scheme = to_web(preferences.page_scheme);
     settings.set_appearance(move(appearance));
 
-    auto content = settings.content_settings();
-    content.default_zoom_level_factor = preferences.default_zoom;
-    settings.set_content_settings(move(content));
-
-    settings.set_autoplay_policy(to_web(preferences.autoplay));
-    settings.set_global_privacy_control(preferences.global_privacy_control ? WebView::GlobalPrivacyControl::Yes : WebView::GlobalPrivacyControl::No);
-    settings.set_dns_settings(*dns);
+    JsonObject changes;
+    if (!preferences.languages.is_empty()) {
+        JsonArray languages;
+        for (auto const& language : preferences.languages)
+            languages.must_append(language);
+        changes.set("languages"sv, move(languages));
+    }
+    JsonObject content;
+    content.set("defaultZoomLevelFactor"sv, preferences.default_zoom);
+    changes.set("content"sv, move(content));
+    JsonObject autoplay;
+    autoplay.set("policy"sv, autoplay_policy(preferences.autoplay));
+    changes.set("autoplay"sv, move(autoplay));
+    changes.set("globalPrivacyControl"sv, preferences.global_privacy_control);
+    changes.set("dnsSettings"sv, dns.release_value());
+    settings.apply_changes(changes.serialized());
     settings.set_content_blocker_enabled(preferences.content_blocking);
 
     application.set_preferred_motion(preferences.reduced_motion ? Web::CSS::PreferredMotion::Reduce : Web::CSS::PreferredMotion::Auto);

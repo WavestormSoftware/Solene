@@ -54,7 +54,7 @@ impl std::fmt::Display for Refusal {
 pub struct ListHeader {
     pub title: Option<String>,
     pub homepage: Option<String>,
-    pub licence: Option<String>,
+    pub license: Option<String>,
     pub version: Option<String>,
     /// Seconds between updates that the list asks for.
     pub expires: Option<i64>,
@@ -74,7 +74,7 @@ pub fn parse_header(text: &str) -> ListHeader {
         let slot = match key.trim().to_ascii_lowercase().as_str() {
             "title" => &mut header.title,
             "homepage" => &mut header.homepage,
-            "licence" | "license" => &mut header.licence,
+            "licence" | "license" => &mut header.license,
             "version" => &mut header.version,
             "expires" => {
                 header.expires = header.expires.or_else(|| parse_expiry(value));
@@ -219,7 +219,7 @@ mod tests {
 
     #[test]
     fn headers() {
-        let text = "\u{feff}[Adblock Plus 2.0]\n! Title: My list\n!Homepage:   https://a.example/\n! Licence: CC0\n! Expires: 12 hours (update frequency)\n||ads.example^\n";
+        let text = "\u{feff}[Adblock Plus 2.0]\n! Title: My list\n!Homepage:   https://a.example/\n! License: CC0\n! Expires: 12 hours (update frequency)\n||ads.example^\n";
         let header = parse_header(text);
         assert_eq!(header.title.as_deref(), Some("My list"));
         assert_eq!(header.homepage.as_deref(), Some("https://a.example/"));

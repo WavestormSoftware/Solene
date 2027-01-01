@@ -74,7 +74,7 @@ fn add_score(rank: f64, time: i64, kind: Transition) -> f64 {
     high + (low - high).exp2().ln_1p() / std::f64::consts::LN_2
 }
 
-/// Decode `%XX`; anything that is not valid UTF-8 afterwards becomes a gap.
+/// Decode `%XX`; anything that is not valid UTF-8 afterward becomes a gap.
 fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());

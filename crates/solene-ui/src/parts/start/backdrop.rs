@@ -1,6 +1,6 @@
 //! What lies behind the start page when it isn't the sky: a picture of the
 //! user, or the theme's plain ground. Also how light each spot is, so that text
-//! can pick its colour.
+//! can pick its color.
 
 use std::io::ErrorKind;
 use std::path::Path;
@@ -156,7 +156,7 @@ fn lightest(w: usize, h: usize, rgba: &[u8]) -> Color {
     best.1
 }
 
-/// How much black white text needs over this colour, and what that gives.
+/// How much black white text needs over this color, and what that gives.
 fn tint(ground: Color) -> (f32, Color) {
     (2..=20)
         .map(|step| step as f32 * 0.05)

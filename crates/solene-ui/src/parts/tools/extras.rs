@@ -226,7 +226,7 @@ pub(crate) fn darken(s: &mut State) {
                 let text = if on {
                     "This site is dark from now on"
                 } else {
-                    "This site has its own colours again"
+                    "This site has its own colors again"
                 };
                 s.notify(
                     Notice::new(text)
@@ -234,7 +234,7 @@ pub(crate) fn darken(s: &mut State) {
                         .action("Undo", |s, _| darken(s)),
                 );
             }
-            _ => problem(s, "The page didn't change its colours"),
+            _ => problem(s, "The page didn't change its colors"),
         },
     );
 }

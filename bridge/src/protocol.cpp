@@ -297,7 +297,7 @@ struct Wire<protocol::ContextMenuKind> : EnumWire<protocol::ContextMenuKind, 4> 
 
 template<>
 struct Wire<protocol::ContextMenuRequested> {
-    static constexpr size_t min_size = Wire<u64>::min_size + Wire<protocol::ContextMenuKind>::min_size + Wire<i32>::min_size + Wire<i32>::min_size + Wire<bool>::min_size + Wire<Optional<String>>::min_size + Wire<Optional<String>>::min_size + Wire<Optional<String>>::min_size + Wire<bool>::min_size + Wire<Optional<String>>::min_size + Wire<bool>::min_size + Wire<Optional<String>>::min_size;
+    static constexpr size_t min_size = Wire<u64>::min_size + Wire<protocol::ContextMenuKind>::min_size + Wire<i32>::min_size + Wire<i32>::min_size + Wire<bool>::min_size + Wire<Optional<String>>::min_size + Wire<Optional<String>>::min_size + Wire<Optional<String>>::min_size + Wire<bool>::min_size + Wire<bool>::min_size + Wire<Optional<String>>::min_size;
     static void write(Writer& writer, protocol::ContextMenuRequested const& value)
     {
         writer.write(value.view_id);
@@ -309,7 +309,6 @@ struct Wire<protocol::ContextMenuRequested> {
         writer.write(value.page_url);
         writer.write(value.selected_text);
         writer.write(value.image_can_be_copied);
-        writer.write(value.image_mime_type);
         writer.write(value.has_media);
         writer.write(value.extension_menus_json);
     }
@@ -325,7 +324,6 @@ struct Wire<protocol::ContextMenuRequested> {
         value.page_url = reader.read<Optional<String>>();
         value.selected_text = reader.read<Optional<String>>();
         value.image_can_be_copied = reader.read<bool>();
-        value.image_mime_type = reader.read<Optional<String>>();
         value.has_media = reader.read<bool>();
         value.extension_menus_json = reader.read<Optional<String>>();
         return value;
@@ -3375,16 +3373,16 @@ template<>
 struct Wire<protocol::events::PermissionRequested> : WrapperWire<protocol::events::PermissionRequested, protocol::PermissionRequest> { };
 
 template<>
-struct Wire<protocol::events::PermissionCancelled> {
+struct Wire<protocol::events::PermissionCanceled> {
     static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size;
-    static void write(Writer& writer, protocol::events::PermissionCancelled const& value)
+    static void write(Writer& writer, protocol::events::PermissionCanceled const& value)
     {
         writer.write(value.permission_id);
         writer.write(value.view_id);
     }
-    static protocol::events::PermissionCancelled read(Reader& reader)
+    static protocol::events::PermissionCanceled read(Reader& reader)
     {
-        protocol::events::PermissionCancelled value;
+        protocol::events::PermissionCanceled value;
         value.permission_id = reader.read<u64>();
         value.view_id = reader.read<u64>();
         return value;
@@ -3395,16 +3393,16 @@ template<>
 struct Wire<protocol::events::AuthenticationRequested> : WrapperWire<protocol::events::AuthenticationRequested, protocol::AuthenticationRequest> { };
 
 template<>
-struct Wire<protocol::events::AuthenticationCancelled> {
+struct Wire<protocol::events::AuthenticationCanceled> {
     static constexpr size_t min_size = Wire<u64>::min_size + Wire<u64>::min_size;
-    static void write(Writer& writer, protocol::events::AuthenticationCancelled const& value)
+    static void write(Writer& writer, protocol::events::AuthenticationCanceled const& value)
     {
         writer.write(value.auth_id);
         writer.write(value.view_id);
     }
-    static protocol::events::AuthenticationCancelled read(Reader& reader)
+    static protocol::events::AuthenticationCanceled read(Reader& reader)
     {
-        protocol::events::AuthenticationCancelled value;
+        protocol::events::AuthenticationCanceled value;
         value.auth_id = reader.read<u64>();
         value.view_id = reader.read<u64>();
         return value;
@@ -3735,6 +3733,51 @@ struct Wire<protocol::events::PickerClosed> {
     static protocol::events::PickerClosed read(Reader& reader)
     {
         protocol::events::PickerClosed value;
+        value.view_id = reader.read<u64>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::DialogWithdrawn> {
+    static constexpr size_t min_size = Wire<u64>::min_size;
+    static void write(Writer& writer, protocol::events::DialogWithdrawn const& value)
+    {
+        writer.write(value.view_id);
+    }
+    static protocol::events::DialogWithdrawn read(Reader& reader)
+    {
+        protocol::events::DialogWithdrawn value;
+        value.view_id = reader.read<u64>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::FilePickerWithdrawn> {
+    static constexpr size_t min_size = Wire<u64>::min_size;
+    static void write(Writer& writer, protocol::events::FilePickerWithdrawn const& value)
+    {
+        writer.write(value.view_id);
+    }
+    static protocol::events::FilePickerWithdrawn read(Reader& reader)
+    {
+        protocol::events::FilePickerWithdrawn value;
+        value.view_id = reader.read<u64>();
+        return value;
+    }
+};
+
+template<>
+struct Wire<protocol::events::PrintRequested> {
+    static constexpr size_t min_size = Wire<u64>::min_size;
+    static void write(Writer& writer, protocol::events::PrintRequested const& value)
+    {
+        writer.write(value.view_id);
+    }
+    static protocol::events::PrintRequested read(Reader& reader)
+    {
+        protocol::events::PrintRequested value;
         value.view_id = reader.read<u64>();
         return value;
     }
@@ -4203,9 +4246,9 @@ template void encode(Vector<u8>&, events::FindInPageResult const&);
 template void encode(Vector<u8>&, events::ZoomChanged const&);
 template void encode(Vector<u8>&, events::ContextMenuRequested const&);
 template void encode(Vector<u8>&, events::PermissionRequested const&);
-template void encode(Vector<u8>&, events::PermissionCancelled const&);
+template void encode(Vector<u8>&, events::PermissionCanceled const&);
 template void encode(Vector<u8>&, events::AuthenticationRequested const&);
-template void encode(Vector<u8>&, events::AuthenticationCancelled const&);
+template void encode(Vector<u8>&, events::AuthenticationCanceled const&);
 template void encode(Vector<u8>&, events::FilePickerRequested const&);
 template void encode(Vector<u8>&, events::DownloadPathRequested const&);
 template void encode(Vector<u8>&, events::DownloadChanged const&);
@@ -4229,6 +4272,9 @@ template void encode(Vector<u8>&, events::SelectRequested const&);
 template void encode(Vector<u8>&, events::ColorRequested const&);
 template void encode(Vector<u8>&, events::DateRequested const&);
 template void encode(Vector<u8>&, events::PickerClosed const&);
+template void encode(Vector<u8>&, events::DialogWithdrawn const&);
+template void encode(Vector<u8>&, events::FilePickerWithdrawn const&);
+template void encode(Vector<u8>&, events::PrintRequested const&);
 template void encode(Vector<u8>&, events::NotificationShown const&);
 template void encode(Vector<u8>&, events::NotificationClosed const&);
 template void encode(Vector<u8>&, events::LocationRequested const&);

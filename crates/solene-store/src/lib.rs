@@ -11,7 +11,7 @@ mod clear;
 mod closed;
 mod db;
 mod downloads;
-mod favourites;
+mod favorites;
 mod groups;
 mod history;
 mod icons;
@@ -28,7 +28,7 @@ pub use bookmarks::{Bookmark, BookmarkNode, Bookmarks, ImportedBookmark, ROOT as
 pub use clear::{ClearCategory, ClearRange};
 pub use closed::{Closed, ClosedEntry, ClosedItem};
 pub use downloads::{Download, DownloadState, Downloads};
-pub use favourites::{Favourite, Favourites};
+pub use favorites::{Favorite, Favorites};
 pub use groups::{Groups, TabGroup};
 pub use history::{
     History, HistoryDay, HistoryDays, HistoryPage, HistoryVisit, ImportedVisit, TopSite, Transition,

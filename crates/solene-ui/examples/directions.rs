@@ -116,7 +116,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-// ---------------------------------------------------------------- colour
+// ---------------------------------------------------------------- color
 
 fn hex(v: u32) -> Color {
     Color::srgb(v)
@@ -456,7 +456,7 @@ fn sky_view(w: f32, h: f32, hour: f32, dark: bool, d: f32) -> El {
         .a11y_hidden()
 }
 
-/// Meridian's start page art: today as one thin curve, the sun as the only colour.
+/// Meridian's start page art: today as one thin curve, the sun as the only color.
 fn day_curve(l: &Look, w: f32, h: f32, hour: f32) -> El {
     let y = |hr: f32| h * 0.5 - ((hr - 6.5) / 12.0 * PI).sin() * h * 0.42;
     let pts = |from: f32, to: f32| -> Vec<[f32; 2]> {
@@ -535,7 +535,7 @@ fn soft_sun(w: f32, h: f32, hour: f32, dark: bool) -> El {
 // ---------------------------------------------------------------- content
 
 const TABS: [(&str, usize, &str); 9] = [
-    ("The colour of evening", 0, "almanac.org"),
+    ("The color of evening", 0, "almanac.org"),
     ("Release notes 2026.52", 1, "forge.dev"),
     ("Morning edition", 2, "northern.news"),
     ("Field recordings, vol. 4", 4, "tideline.fm"),
@@ -561,10 +561,10 @@ fn article(l: &Look, w: f32, h: f32) -> El {
             .gap(18.0)
             .child(t("Atmosphere", 13.0, 500.0, l.ink3))
             .child(
-                t("The colour of evening", 40.0, 600.0, l.ink)
+                t("The color of evening", 40.0, 600.0, l.ink)
                     .font(TextStyle::new(40.0, 600.0).tracking(-1.1).lh(44.0)),
             )
-            .child(para("When the sun drops towards the horizon its light crosses up to forty times more air than at noon. Blue scatters away first, and what is left is the slow run from gold to rose."))
+            .child(para("When the sun drops toward the horizon its light crosses up to forty times more air than at noon. Blue scatters away first, and what is left is the slow run from gold to rose."))
             .child(
                 el().size(cw, 290.0)
                     .radius(8.0)
@@ -576,7 +576,7 @@ fn article(l: &Look, w: f32, h: f32) -> El {
     )
 }
 
-fn favourites(l: &Look, ink: Color, glass: bool) -> El {
+fn favorites(l: &Look, ink: Color, glass: bool) -> El {
     let names = ["Almanac", "Forge", "News", "Radio", "Maps", "Recipes"];
     row()
         .gap(if l.dir == Dir::Meridian { 28.0 } else { 14.0 })
@@ -662,7 +662,7 @@ fn start(l: &Look, w: f32, h: f32, hour: f32) -> El {
                         .absolute(0.0, fy + 86.0)
                         .w(w)
                         .items_center()
-                        .child(favourites(l, ink, true)),
+                        .child(favorites(l, ink, true)),
                 )
                 .child(
                     row()
@@ -713,7 +713,7 @@ fn start(l: &Look, w: f32, h: f32, hour: f32) -> El {
                     )
                     .child(rune::rule(1.5, l.ink).w(cw))
                     .child(el().h(24.0))
-                    .child(favourites(l, l.ink2, false)),
+                    .child(favorites(l, l.ink2, false)),
             )
         }
         Dir::Strata => {
@@ -739,7 +739,7 @@ fn start(l: &Look, w: f32, h: f32, hour: f32) -> El {
                         .absolute(0.0, y + 100.0)
                         .w(w)
                         .items_center()
-                        .child(favourites(l, l.ink, true)),
+                        .child(favorites(l, l.ink, true)),
                 )
         }
     }
@@ -809,7 +809,7 @@ fn segment(l: &Look, names: &[&str], at: usize) -> El {
         }))
 }
 
-/// A theme card draws a tiny real window in that theme's own colours.
+/// A theme card draws a tiny real window in that theme's own colors.
 fn theme_card(l: &Look, w: f32, name: &str, dark: bool, storm: bool, on: bool) -> El {
     let m = look(l.dir, dark);
     let (shell, page, bar, accent) = if storm {
@@ -1131,7 +1131,7 @@ fn address(l: &Look, g: &Geo, s: &State) -> El {
     };
     let label =
         if l.dir == Dir::Meridian && s.screen != Screen::Start && s.screen != Screen::Settings {
-            let full = "almanac.org / atmosphere / the-colour-of-evening";
+            let full = "almanac.org / atmosphere / the-color-of-evening";
             rich(full, vec![Span::new(0, 11).weight(600.0).color(l.ink)])
                 .font(TextStyle::new(13.0, 400.0))
                 .color(l.ink3)
@@ -1331,7 +1331,7 @@ fn suggestions(l: &Look, g: &Geo, w: f32) -> El {
     let data: [(&Icon, &str, &str, &str, usize); 6] = [
         (
             &GLOBE,
-            "The colour of evening",
+            "The color of evening",
             "almanac.org",
             "Switch to tab",
             0,

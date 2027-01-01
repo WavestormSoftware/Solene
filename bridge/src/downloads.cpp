@@ -11,6 +11,7 @@
 
 #include <cerrno>
 #include <string>
+#include <LibFileSystem/FileSystem.h>
 #include <filesystem>
 #include <utility>
 #include <unistd.h>
@@ -124,10 +125,34 @@ void BridgeEngine::handle(commands::DownloadUrl const& command)
         reply_error(command, Failure::InvalidRequest, "invalid URL"sv);
         return;
     }
-    auto prompt_for_path = command.prompt_for_path
-        ? WebView::ViewImplementation::PromptForPath::Yes
-        : WebView::ViewImplementation::PromptForPath::No;
-    view->download_url(*parsed, prompt_for_path);
+    if (!view->save_from_context_menu(*parsed, command.prompt_for_path)) {
+        // URLs with an opaque path, such as data: URLs, do not contain a usable filename.
+        auto name = parsed->has_an_opaque_path() ? ByteString {} : parsed->basename();
+        auto& application = WebView::Application::the();
+        NonnullRefPtr<WebView::BrowsingSession> session = view->session();
+        if (!session->may_start_download()) {
+            reply_error(command, Failure::Backend, "the private session ended"sv);
+            return;
+        }
+        if (command.prompt_for_path) {
+            application.path_for_downloaded_file(name)->when_resolved([weak_session = session->make_weak_ptr(), url = *parsed](LexicalPath const& path) {
+                // A private session can end while the user chooses, and takes its cookies with it.
+                auto session = weak_session.strong_ref();
+                if (!session || !session->may_start_download())
+                    return;
+                // Who chose the name of a file that is there was asked whether to replace it.
+                auto replace = FileSystem::exists(path.string())
+                    ? WebView::FileDownloader::MayReplaceDestination::Yes
+                    : WebView::FileDownloader::MayReplaceDestination::No;
+                WebView::Application::the().file_downloader().download_file(*session, url, path, replace);
+            });
+        } else if (auto path = application.default_path_for_downloaded_file(name); path.is_error()) {
+            reply_error(command, Failure::Backend, MUST(String::formatted("{}", path.error())));
+            return;
+        } else {
+            application.file_downloader().download_file(*session, *parsed, path.release_value());
+        }
+    }
     reply_ok(command);
 }
 

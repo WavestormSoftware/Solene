@@ -1,4 +1,4 @@
-//! Just enough HTML to colour it: tags, attributes, values, comments and
+//! Just enough HTML to color it: tags, attributes, values, comments and
 //! entities. Scripts and styles stay as they are. It never fails; what it
 //! can't follow is plain text.
 
@@ -23,7 +23,7 @@ pub(super) enum Raw {
     Style,
 }
 
-/// Where the reader is, so any row can be coloured without the ones before it.
+/// Where the reader is, so any row can be colored without the ones before it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Mode {
     #[default]

@@ -54,11 +54,11 @@ pub(crate) fn initial(title: &str) -> String {
 pub(crate) enum Mark<'a> {
     /// The site's own icon, decoded.
     Picture(&'a rune::Pixels),
-    /// First letter on a colour that belongs to the host.
+    /// First letter on a color that belongs to the host.
     Letter { title: &'a str, host: &'a str },
 }
 
-/// The icon in front of a tab, a favourite or a list entry.
+/// The icon in front of a tab, a favorite or a list entry.
 pub(crate) fn favicon(t: &ThemeTokens, mark: Mark, size: f32) -> El {
     let corner = radius(t, size * 0.22);
     match mark {

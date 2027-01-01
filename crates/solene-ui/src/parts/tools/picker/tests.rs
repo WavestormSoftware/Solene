@@ -156,7 +156,7 @@ fn a_page_that_moves_on_closes_its_picker_without_an_answer() {
 }
 
 #[test]
-fn a_colour_shows_on_the_page_before_it_is_chosen() {
+fn a_color_shows_on_the_page_before_it_is_chosen() {
     let mut rt = Rt::with_page(4);
     let ask = || EngineEvent::ColorRequested {
         view_id: VIEW,

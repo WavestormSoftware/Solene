@@ -4,11 +4,20 @@
 
 namespace solene {
 
-void BridgeView::request_alert(Utf16String const& message)
+// The host names the site of the tab. A frame of another site says itself who it is.
+String BridgeView::dialog_message(URL::Origin const& origin, Utf16String const& message) const
+{
+    auto text = message.to_well_formed_utf8();
+    if (origin.is_same_origin(url().origin()))
+        return text;
+    return MUST(String::formatted("{} says:\n{}", origin.is_opaque() ? "This document"_string : origin.serialize(), text));
+}
+
+void BridgeView::request_alert(URL::Origin const& origin, Utf16String const& message)
 {
     if (m_detached)
         return;
-    auto message_utf8 = message.to_well_formed_utf8();
+    auto message_utf8 = dialog_message(origin, message);
     auto dialog_id = m_engine.allocate_dialog_id();
     if (m_suppressed) {
         m_suppressed_dialogs.append(QueuedDialog { dialog_id, protocol::DialogKind::Alert, message_utf8, {} });
@@ -18,11 +27,11 @@ void BridgeView::request_alert(Utf16String const& message)
     m_engine.emit(events::DialogRequested { .dialog_id = dialog_id, .view_id = m_bridge_id, .kind = protocol::DialogKind::Alert, .message = message_utf8 });
 }
 
-void BridgeView::request_confirm(Utf16String const& message)
+void BridgeView::request_confirm(URL::Origin const& origin, Utf16String const& message)
 {
     if (m_detached)
         return;
-    auto message_utf8 = message.to_well_formed_utf8();
+    auto message_utf8 = dialog_message(origin, message);
     auto dialog_id = m_engine.allocate_dialog_id();
     if (m_suppressed) {
         m_suppressed_dialogs.append(QueuedDialog { dialog_id, protocol::DialogKind::Confirm, message_utf8, {} });
@@ -32,11 +41,11 @@ void BridgeView::request_confirm(Utf16String const& message)
     m_engine.emit(events::DialogRequested { .dialog_id = dialog_id, .view_id = m_bridge_id, .kind = protocol::DialogKind::Confirm, .message = message_utf8 });
 }
 
-void BridgeView::request_prompt(Utf16String const& message, Utf16String const& default_text)
+void BridgeView::request_prompt(URL::Origin const& origin, Utf16String const& message, Utf16String const& default_text)
 {
     if (m_detached)
         return;
-    auto message_utf8 = message.to_well_formed_utf8();
+    auto message_utf8 = dialog_message(origin, message);
     auto default_utf8 = default_text.to_well_formed_utf8();
     auto dialog_id = m_engine.allocate_dialog_id();
     if (m_suppressed) {
@@ -75,6 +84,16 @@ void BridgeView::answer_before_unload(bool leave)
 {
     if (auto answer = std::exchange(m_before_unload_answer, nullptr))
         answer(leave);
+}
+
+// The engine has closed the dialog itself, so the host only has to take it down.
+void BridgeView::dialog_withdrawn()
+{
+    m_before_unload_answer = nullptr;
+    m_suppressed_dialogs.clear();
+    m_engine.remove_pending_dialogs_for_view(m_bridge_id);
+    if (should_emit())
+        m_engine.emit(events::DialogWithdrawn { .view_id = m_bridge_id });
 }
 
 void BridgeView::detach_basics()

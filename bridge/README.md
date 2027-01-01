@@ -348,7 +348,8 @@ env -u DISPLAY -u WAYLAND_DISPLAY ./target/debug/real-smoke --drop-on-engine-thr
 
 ## LibWebView API references
 
-Checked against Ladybird `2026.52.0` (`839165a3e293f736395ac4268ce3c5ea1f489e99`):
+Checked against Ladybird `2026.52.0` (`839165a3e293f736395ac4268ce3c5ea1f489e99`). Solene uses
+`2026.53.1` now, so the line numbers have moved:
 
 - `Libraries/LibWebView/Application.h:601` protected
   `Application(Optional<ByteString> ladybird_binary_path)`; `:608`

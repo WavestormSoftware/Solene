@@ -1,13 +1,13 @@
-//! The favourites below the search field, their menu and their form.
+//! The favorites below the search field, their menu and their form.
 
 use rune::{
     Align, BackdropBlur, Color, El, Phase, PointerPress, ScrollSpec, Side, Tx, col, el, row,
 };
-use solene_store::Favourite;
+use solene_store::Favorite;
 
 use super::backdrop::{self, Kind};
-use super::favourites::{self, Form, Held, Menu};
-use super::frame::{CUSTOMISE, Layout};
+use super::favorites::{self, Form, Held, Menu};
+use super::frame::{CUSTOMIZE, Layout};
 use super::light::Ink;
 use crate::icons;
 use crate::shell::{on, on_drag, on_key, on1};
@@ -22,7 +22,7 @@ const PITCH: f32 = TALL + 14.0;
 pub(super) const MAX_ROWS: usize = 2;
 
 pub(super) fn key(id: i64) -> String {
-    format!("favourite-{id}")
+    format!("favorite-{id}")
 }
 
 /// Rows that fit above `bottom`, and how high they are together.
@@ -116,17 +116,17 @@ pub(super) fn view(s: &State, t: &ThemeTokens, ink: Ink, plain: bool, layout: &L
         plain,
         cell,
     };
-    let list = s.store.favourites().list();
+    let list = s.store.favorites().list();
     let state = &s.parts.start.tiles;
     let offered = &state.offered;
     let kept = list.len() + offered.len();
     // The plus follows the last one. It waits for a hand near a full page, so
-    // it doesn't count when the row is centred and never opens a row to scroll.
+    // it doesn't count when the row is centered and never opens a row to scroll.
     let full = kept.div_ceil(columns);
     let adds = !kept.is_multiple_of(columns) || full < layout.rows;
     let rows = (kept + usize::from(adds)).div_ceil(columns);
     let count = kept + usize::from(list.is_empty());
-    // One centred row, or a grid that lines up with the field.
+    // One centered row, or a grid that lines up with the field.
     let shift = if count < columns {
         ((columns - count) as f32 * cell / 2.0).round()
     } else {
@@ -141,7 +141,7 @@ pub(super) fn view(s: &State, t: &ThemeTokens, ink: Ink, plain: bool, layout: &L
     let held = state.drag.filter(|held| held.moving);
     let mut grid = el().w(layout.w).h(height(rows)).focus_group();
     for (at, entry) in list.iter().enumerate() {
-        grid = grid.child(favourite(s, &look, entry, at, held, place, columns));
+        grid = grid.child(favorite(s, &look, entry, at, held, place, columns));
     }
     for (index, (name, url)) in offered.iter().enumerate() {
         let at = place(list.len() + index);
@@ -150,10 +150,10 @@ pub(super) fn view(s: &State, t: &ThemeTokens, ink: Ink, plain: bool, layout: &L
     let plus = ui::glyph(&icons::PLUS, 18.0, ink.color);
     let add = look
         .tile("Add", plus, place(kept))
-        .key("favourite-add")
-        .label("Add favourite")
+        .key("favorite-add")
+        .label("Add favorite")
         .on_press(on(|s: &mut State, tx: &mut Tx| {
-            favourites::show_form(s, None, tx);
+            favorites::show_form(s, None, tx);
         }));
     grid = grid.children(adds.then(|| {
         if list.is_empty() {
@@ -161,13 +161,13 @@ pub(super) fn view(s: &State, t: &ThemeTokens, ink: Ink, plain: bool, layout: &L
         } else {
             // It only shows when the hand or the keyboard is near.
             add.group_opacity(0.0, 1.0)
-                .group_focus_within("favourite-add")
+                .group_focus_within("favorite-add")
         }
     }));
     let frame = el()
-        .key("start-favourites")
+        .key("start-favorites")
         .role("group")
-        .label("Favourites")
+        .label("Favorites")
         .hover_group_pointer();
     if rows > layout.rows {
         // Room above for a tile that grows, below for a glimpse of the next row.
@@ -177,7 +177,7 @@ pub(super) fn view(s: &State, t: &ThemeTokens, ink: Ink, plain: bool, layout: &L
             .size(layout.w, height(layout.rows) + above + below)
             .child(
                 col()
-                    .key("start-favourites-scroll")
+                    .key("start-favorites-scroll")
                     .w_full()
                     .h_full()
                     .pt(above)
@@ -195,10 +195,10 @@ pub(super) fn view(s: &State, t: &ThemeTokens, ink: Ink, plain: bool, layout: &L
     }
 }
 
-fn favourite(
+fn favorite(
     s: &State,
     look: &Look,
-    entry: &Favourite,
+    entry: &Favorite,
     at: usize,
     held: Option<Held>,
     place: impl Fn(usize) -> [f32; 2],
@@ -228,23 +228,23 @@ fn favourite(
         .on_press(on(move |s: &mut State, tx: &mut Tx| {
             // The drag handler takes the pointer; this is the keyboard.
             if tx.by_keys() {
-                favourites::open(s, id, tx);
+                favorites::open(s, id, tx);
             }
         }))
         .on_drag(on_drag(move |s, drag, tx| {
             if drag.phase == Phase::Move && s.parts.start.tiles.drag.is_none() {
                 return;
             }
-            favourites::drag(s, id, grid, drag, tx);
+            favorites::drag(s, id, grid, drag, tx);
         }))
         .on_middle_press(on(move |s: &mut State, _tx: &mut Tx| {
-            favourites::open_in_tab(s, id);
+            favorites::open_in_tab(s, id);
         }))
         .on_secondary_press(on1(move |s: &mut State, at: PointerPress, tx: &mut Tx| {
-            favourites::show_menu(s, Menu::Tile(id), Some([at.x, at.y]), tx);
+            favorites::show_menu(s, Menu::Tile(id), Some([at.x, at.y]), tx);
         }))
         .on_key(on_key(move |s: &mut State, event, tx: &mut Tx| {
-            favourites::key(s, id, event, tx)
+            favorites::key(s, id, event, tx)
         }));
     if in_hand.is_some() {
         tile.instant_changes().raise()
@@ -258,76 +258,76 @@ fn offer(s: &State, look: &Look, index: usize, name: &str, url: &str, at: [f32; 
     let t = look.t;
     let target = url.to_string();
     let badge = el()
-        .key(format!("favourite-offer-{index}-add"))
+        .key(format!("favorite-offer-{index}-add"))
         .role("button")
-        .label(format!("Add {name} to favourites"))
+        .label(format!("Add {name} to favorites"))
         .absolute(look.cell / 2.0 + TILE / 2.0 - 14.0, -6.0)
         .size(20.0, 20.0)
         .center();
     let badge = ui::pressable(t, ui::rounded(t, badge, 10.0), t.raised, true)
         .box_shadow(ui::shadow(1.0, 4.0, 0.0, 0.25))
         .on_press(on(move |s: &mut State, tx: &mut Tx| {
-            favourites::add_offered(s, index, tx);
+            favorites::add_offered(s, index, tx);
         }))
         .child(ui::glyph(&icons::PLUS, 12.0, t.text));
-    let badge = ui::tooltip(t, badge, "Add to favourites".to_string(), None, Side::Top);
+    let badge = ui::tooltip(t, badge, "Add to favorites".to_string(), None, Side::Top);
     look.tile(name, picture(s, t, name, url).opacity(0.85), at)
-        .key(format!("favourite-offer-{index}"))
+        .key(format!("favorite-offer-{index}"))
         .description("Often visited")
         .on_press(on(move |s: &mut State, tx: &mut Tx| {
-            favourites::visit(s, &target, tx);
+            favorites::visit(s, &target, tx);
         }))
         .child(badge)
 }
 
-/// The menu of a favourite.
+/// The menu of a favorite.
 fn tile_menu(s: &State, t: &ThemeTokens, id: i64) -> Option<El> {
-    let list = s.store.favourites().list();
+    let list = s.store.favorites().list();
     let at = list.iter().position(|entry| entry.id == id)?;
     let run = |act: fn(&mut State, i64, &mut Tx)| {
         move |s: &mut State, tx: &mut Tx| {
-            favourites::close_menu(s, tx);
+            favorites::close_menu(s, tx);
             act(s, id, tx);
         }
     };
     let last = at + 1 == list.len();
     Some(
-        ui::Menu::new(t, "favourite-menu")
+        ui::Menu::new(t, "favorite-menu")
             .width(228.0)
             .item(
-                Item::new("favourite-open", "Open").icon(&icons::ARROW_RIGHT),
-                run(favourites::open),
+                Item::new("favorite-open", "Open").icon(&icons::ARROW_RIGHT),
+                run(favorites::open),
             )
             .item(
-                Item::new("favourite-open-tab", "Open in new tab").icon(&icons::PLUS),
-                run(|s, id, _| favourites::open_in_tab(s, id)),
+                Item::new("favorite-open-tab", "Open in new tab").icon(&icons::PLUS),
+                run(|s, id, _| favorites::open_in_tab(s, id)),
             )
             .line()
             .item(
-                Item::new("favourite-left", "Move left")
+                Item::new("favorite-left", "Move left")
                     .icon(&icons::ARROW_LEFT)
                     .keys("Shift+Left")
                     .enabled(at > 0),
-                run(|s, id, tx| favourites::shift(s, id, -1, tx)),
+                run(|s, id, tx| favorites::shift(s, id, -1, tx)),
             )
             .item(
-                Item::new("favourite-right", "Move right")
+                Item::new("favorite-right", "Move right")
                     .icon(&icons::ARROW_RIGHT)
                     .keys("Shift+Right")
                     .enabled(!last),
-                run(|s, id, tx| favourites::shift(s, id, 1, tx)),
+                run(|s, id, tx| favorites::shift(s, id, 1, tx)),
             )
             .line()
             .item(
-                Item::new("favourite-edit", "Edit").icon(&icons::PENCIL),
-                run(|s, id, tx| favourites::show_form(s, Some(id), tx)),
+                Item::new("favorite-edit", "Edit").icon(&icons::PENCIL),
+                run(|s, id, tx| favorites::show_form(s, Some(id), tx)),
             )
             .item(
-                Item::new("favourite-remove", "Remove")
+                Item::new("favorite-remove", "Remove")
                     .icon(&icons::TRASH_2)
                     .keys("Delete")
                     .danger(),
-                run(favourites::remove),
+                run(favorites::remove),
             )
             .build(),
     )
@@ -341,8 +341,8 @@ fn page_menu(s: &State, t: &ThemeTokens) -> El {
         .title("Background");
     for (key, name, which) in [("sky", "Sky", Kind::Sky), ("plain", "Plain", Kind::Plain)] {
         menu = menu.check(format!("start-{key}"), name, kind == which, move |s, tx| {
-            favourites::close_menu(s, tx);
-            favourites::set(s, "start.background", key, tx);
+            favorites::close_menu(s, tx);
+            favorites::set(s, "start.background", key, tx);
         });
     }
     menu = menu
@@ -351,8 +351,8 @@ fn page_menu(s: &State, t: &ThemeTokens) -> El {
             "Choose image...",
             kind == Kind::Image,
             |s, tx| {
-                favourites::close_menu(s, tx);
-                favourites::choose_image(s, tx);
+                favorites::close_menu(s, tx);
+                favorites::choose_image(s, tx);
             },
         )
         .line()
@@ -361,19 +361,19 @@ fn page_menu(s: &State, t: &ThemeTokens) -> El {
         ("start.clock", "Clock"),
         ("start.daylight", "Sunrise and sunset"),
         ("start.greeting", "Greeting"),
-        ("start.favourites", "Favourites"),
+        ("start.favorites", "Favorites"),
     ] {
         // The menu stays open: people often change more than one.
         menu = menu.check(key, name, s.config.on(key), move |s, tx| {
             let now = !s.config.on(key);
-            favourites::set(s, key, now, tx);
+            favorites::set(s, key, now, tx);
         });
     }
     menu.line()
         .item(
             Item::new("start-settings", "Open settings").icon(&icons::SETTINGS),
             |s, tx| {
-                favourites::close_menu(s, tx);
+                favorites::close_menu(s, tx);
                 s.open_settings_page();
             },
         )
@@ -387,16 +387,16 @@ pub(super) fn overlays(s: &State, t: &ThemeTokens) -> Vec<El> {
     if let Some((menu, at)) = tiles.menu {
         let (menu, owner) = match menu {
             Menu::Tile(id) => (tile_menu(s, t, id), key(id)),
-            Menu::Page => (Some(page_menu(s, t)), CUSTOMISE.to_string()),
+            Menu::Page => (Some(page_menu(s, t)), CUSTOMIZE.to_string()),
         };
         all.extend(menu.map(|menu| {
-            let menu = menu.modal_tx(true, on(favourites::close_menu));
+            let menu = menu.modal_tx(true, on(favorites::close_menu));
             match at {
                 Some([x, y]) => {
                     let point = [x, y, 1.0, 1.0];
                     menu.anchored_rect_fit(point, Side::Bottom, Align::Start, 2.0)
                 }
-                None if owner == CUSTOMISE => menu.anchored_fit(owner, Side::Top, Align::End, 6.0),
+                None if owner == CUSTOMIZE => menu.anchored_fit(owner, Side::Top, Align::End, 6.0),
                 None => menu.anchored_fit(owner, Side::Bottom, Align::Center, 4.0),
             }
         }));
@@ -418,7 +418,7 @@ fn slot(s: &mut State, pick: fn(&mut Form) -> &mut rune::TextEdit) -> &mut rune:
 fn form_view(t: &ThemeTokens, form: &Form) -> El {
     let keys = |s: &mut State, event: &rune::KeyEvent, tx: &mut Tx| {
         if ui::is_enter(event) {
-            favourites::save_form(s, tx);
+            favorites::save_form(s, tx);
             return true;
         }
         false
@@ -430,7 +430,7 @@ fn form_view(t: &ThemeTokens, form: &Form) -> El {
             .child(ui::words(t, name, size::SMALL, ui::MEDIUM, t.text_secondary).a11y_hidden())
             .child(field)
     };
-    let address = ui::Field::new("favourite-address", "Address", &form.address)
+    let address = ui::Field::new("favorite-address", "Address", &form.address)
         .hint("example.com")
         .error(form.wrong.then_some("Type an address such as example.com"))
         .build(
@@ -443,17 +443,17 @@ fn form_view(t: &ThemeTokens, form: &Form) -> El {
             },
             keys,
         );
-    let name = ui::Field::new("favourite-name", "Name", &form.name)
+    let name = ui::Field::new("favorite-name", "Name", &form.name)
         .hint("Optional")
         .build(t, |s| slot(s, |form| &mut form.name), |_, _| {}, keys);
     let (title, save) = match form.id {
-        Some(_) => ("Edit favourite", "Save"),
-        None => ("Add favourite", "Add"),
+        Some(_) => ("Edit favorite", "Save"),
+        None => ("Add favorite", "Add"),
     };
     let ready = !form.address.text.trim().is_empty();
     ui::dialog(
         t,
-        "favourite-form",
+        "favorite-form",
         title,
         380.0,
         col()
@@ -464,20 +464,20 @@ fn form_view(t: &ThemeTokens, form: &Form) -> El {
         [
             ui::button(
                 t,
-                "favourite-cancel",
+                "favorite-cancel",
                 "Cancel",
                 Tone::Normal,
-                favourites::close_form,
+                favorites::close_form,
             ),
             ui::button_if(
                 t,
-                "favourite-save",
+                "favorite-save",
                 save,
                 Tone::Primary,
                 ready,
-                favourites::save_form,
+                favorites::save_form,
             ),
         ],
-        favourites::close_form,
+        favorites::close_form,
     )
 }

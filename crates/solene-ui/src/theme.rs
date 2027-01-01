@@ -205,7 +205,7 @@ impl ThemeTokens {
     }
 
     /// Apply a built-in accent palette. Unknown accent names leave the base
-    /// (sunset) colours unchanged.
+    /// (sunset) colors unchanged.
     pub fn apply_accent(&mut self, accent: &str) {
         let name = accent.trim().to_ascii_lowercase();
         if let Some(palette) = accent_palette(self.family(), &name) {
@@ -337,7 +337,7 @@ impl ThemeTokens {
 }
 
 impl ThemeTokens {
-    /// The colour a theme file calls `field`.
+    /// The color a theme file calls `field`.
     pub fn color_mut(&mut self, field: &str) -> Option<&mut Color> {
         Some(match field {
             "window_bg" => &mut self.window_bg,
@@ -386,35 +386,35 @@ pub fn shell_amount(alpha: f32) -> f32 {
 }
 
 impl ThemeTokens {
-    /// The shell colour as painted, see-through when the setting asks for it.
+    /// The shell color as painted, see-through when the setting asks for it.
     pub fn shell(&self) -> Color {
         self.window_bg.alpha(self.window_bg.a * self.shell_alpha)
     }
 
-    /// The colour of a part of the shell, when it differs from the window.
+    /// The color of a part of the shell, when it differs from the window.
     pub fn shell_part(&self, color: Color) -> Option<Color> {
         (color != self.window_bg).then(|| color.alpha(color.a * self.shell_alpha))
     }
 
-    /// Use solid shell colours. For desktops without transparency.
+    /// Use solid shell colors. For desktops without transparency.
     pub fn solid(&mut self) {
         self.shell_alpha = 1.0;
     }
 
     /// Any wallpaper can sit behind a see-through shell, so push the labels on
-    /// it towards black or white until they hold 4.5:1 over the worst one.
+    /// it toward black or white until they hold 4.5:1 over the worst one.
     pub fn secure_labels(&mut self) {
         if self.shell_alpha >= 1.0 {
             return;
         }
-        // The window has its own text colour: it can be dark around a light page.
+        // The window has its own text color: it can be dark around a light page.
         let pole = if suits(self.window_bg, self.dark) == self.dark {
             Color::WHITE
         } else {
             Color::BLACK
         };
         let shell = blend(self.shell(), pole);
-        // Hover sits on top and moves the ground towards the label as well.
+        // Hover sits on top and moves the ground toward the label as well.
         let grounds = [self.window_bg, self.toolbar_bg, self.sidebar_bg].map(|part| {
             let ground = self
                 .shell_part(part)
@@ -497,7 +497,7 @@ fn custom_base_theme(
 }
 
 /// Resolve a parsed custom theme file on top of its base theme. The configured
-/// built-in accent is applied to the base before explicit theme-file colours
+/// built-in accent is applied to the base before explicit theme-file colors
 /// override it, so explicit `[colors]` always win.
 pub fn resolve_custom_theme(
     name: &str,
@@ -556,8 +556,62 @@ fn apply_theme_file(mut tokens: ThemeTokens, file: &ThemeFileConfig, name: &str)
     tokens
 }
 
-/// Colours a theme file leaves out follow the ones it sets, so that four
-/// colours are enough for a whole theme.
+/// This theme with some colors of its own. The others follow them, like in a
+/// theme file.
+pub fn with_colors(tokens: ThemeTokens, colors: &[(&str, Color)]) -> ThemeTokens {
+    let colors = colors
+        .iter()
+        .map(|(field, color)| (field.to_string(), color.hex()));
+    let file = ThemeFileConfig {
+        colors: colors.collect(),
+        ..ThemeFileConfig::default()
+    };
+    let name = tokens.name.clone();
+    apply_theme_file(tokens, &file, &name)
+}
+
+/// The same theme in its light or dark form. A theme that has only one keeps
+/// its shapes and fonts.
+pub fn family(t: &ThemeTokens, dark: bool) -> ThemeTokens {
+    if t.dark == dark {
+        return t.clone();
+    }
+    let neutral = if dark {
+        ThemeTokens::neutral_dark()
+    } else {
+        ThemeTokens::neutral_light()
+    };
+    ThemeTokens {
+        square: t.square,
+        uppercase_mono: t.uppercase_mono,
+        grid_lines: t.grid_lines,
+        spacing: t.spacing,
+        radius_window: t.radius_window,
+        radius_card: t.radius_card,
+        radius_tab: t.radius_tab,
+        radius_address: t.radius_address,
+        radius_button: t.radius_button,
+        font_sans: t.font_sans.clone(),
+        font_mono: t.font_mono.clone(),
+        motion: t.motion,
+        shell_alpha: t.shell_alpha,
+        ..neutral
+    }
+}
+
+/// Part of the way from the colors of one theme to those of another.
+pub fn mix_tokens(from: &ThemeTokens, mut to: ThemeTokens, k: f32) -> ThemeTokens {
+    let mut from = from.clone();
+    for field in solene_core::THEME_COLOR_FIELDS {
+        if let (Some(from), Some(to)) = (from.color_mut(field), to.color_mut(field)) {
+            *to = mix(*from, *to, k);
+        }
+    }
+    to
+}
+
+/// Colors a theme file leaves out follow the ones it sets, so that four
+/// colors are enough for a whole theme.
 fn follow(t: &mut ThemeTokens, file: &ThemeFileConfig) {
     let set = |field: &str| file.colors.contains_key(field);
     let base = t.clone();
@@ -642,10 +696,10 @@ pub fn suits(page: Color, dark: bool) -> bool {
 /// Text that is too close to what lies behind it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Faint {
-    /// The colour field of the text.
+    /// The color field of the text.
     pub field: &'static str,
     pub name: &'static str,
-    /// The closest colour that reads well, or the best there is.
+    /// The closest color that reads well, or the best there is.
     pub better: Color,
 }
 
@@ -1025,7 +1079,7 @@ mono = "Example Mono"
     }
 
     #[test]
-    fn colours_nobody_chose_can_always_be_read() {
+    fn colors_nobody_chose_can_always_be_read() {
         let paints = ["#000000", "#ffffff", "#202020", "#cfe3d6", "#1d1633"];
         for window in paints {
             for page in paints {

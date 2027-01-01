@@ -65,6 +65,7 @@ fn job(kind: &str) -> &str {
         "MediaServer" => "Sound and video",
         "AudioServer" => "Sound",
         "CameraServer" => "Camera",
+        "ScreenCaptureServer" => "Screen sharing",
         "VideoDecoderServer" => "Video",
         "WebRTCClient" => "Calls",
         _ => "Helper",

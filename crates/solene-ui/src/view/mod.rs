@@ -53,6 +53,11 @@ pub(crate) fn view(s: &State, cx: &mut Cx<Shell>) -> El {
             |s: &mut State, event: PointerEvent, tx: &mut Tx| {
                 s.on_pointer_move(event, tx);
             },
+        ))
+        .on_hover_change(crate::shell::on1(
+            |s: &mut State, inside: bool, tx: &mut Tx| {
+                s.frameless_hover(inside, tx);
+            },
         ));
     let full_screen = cx.is_full_screen();
     let root = root.on_layout_tx(crate::shell::on1(
@@ -73,12 +78,18 @@ pub(crate) fn view(s: &State, cx: &mut Cx<Shell>) -> El {
     root.child(overlays(s, &t, cx))
 }
 
-/// A window that touches the screen edges or its neighbours has no corners.
+/// A window that touches the screen edges or its neighbors has no corners.
 fn window_is_square(cx: &Cx<Shell>) -> bool {
     cx.is_maximized() || cx.is_full_screen() || cx.tiled_edges().is_some_and(|edges| edges.any())
 }
 
 fn chrome(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, mut root: El) -> El {
+    if s.is_popup_window() {
+        let area = el().w_full().grow(1.0).min_h(0.0);
+        return root
+            .child(page::popup::bar(s, t, cx))
+            .child(area.child(page::area(s, t, cx)));
+    }
     if !s.config.layout.frameless {
         let bar = toolbar::view(s, t, cx);
         return root.child(bar).child(main_content(s, t, cx));
@@ -286,7 +297,7 @@ mod tests {
     }
 
     #[test]
-    fn default_view_exposes_labelled_controls() {
+    fn default_view_exposes_labeled_controls() {
         let mut state = test_state();
         // The site button and the star belong to a page.
         let tab = state.browser.active_tab_mut().unwrap();
@@ -333,10 +344,10 @@ mod tests {
             "sidebar-grip",
             "page-card",
         ] {
-            let labelled = tree.nodes.iter().any(|(_, node)| {
+            let labeled = tree.nodes.iter().any(|(_, node)| {
                 node.author_id() == Some(key) && node.label().is_some_and(|label| !label.is_empty())
             });
-            assert!(labelled, "missing accessibility label for {key}");
+            assert!(labeled, "missing accessibility label for {key}");
         }
     }
     #[test]

@@ -68,7 +68,7 @@ pub(crate) fn button_if(
         .center();
     let base = pressable(t, rounded(t, base, t.radius_button), fill, enabled);
     let base = if enabled && matches!(tone, Tone::Primary | Tone::Danger) {
-        // A solid button gets lighter or darker, it doesn't turn grey.
+        // A solid button gets lighter or darker, it doesn't turn gray.
         let pole = if t.dark { Color::WHITE } else { Color::BLACK };
         base.hover(crate::theme::blend(pole.alpha(0.10), fill))
             .press(crate::theme::blend(pole.alpha(0.18), fill))

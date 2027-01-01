@@ -32,13 +32,18 @@ browser.runtime.onMessage.addListener(async message => {
 
 // The page sees what an inline script of it does, although its policy allows none, and this script sees the page.
 constexpr auto CONTENT = R"(
-const script = document.createElement("script");
-script.textContent = "window.fromExtension = 'ran'";
-document.documentElement.append(script);
-script.remove();
-// Objects pass neither way: the page could run code in this world with one.
-const put = value => Reflect.set(window.wrappedJSObject, "put", value);
-document.title = [window.fromPage, window.wrappedJSObject.fromPage, window.wrappedJSObject.fromExtension, typeof window.wrappedJSObject.pageFunction, put({}), put(1)].join();
+const inPage = source => {
+  const script = document.createElement("script");
+  script.textContent = source;
+  document.documentElement.append(script);
+  script.remove();
+};
+inPage("window.fromExtension = 'ran'");
+// The page gets an object of this world only to hold, never to look into.
+window.wrappedJSObject.put = { secret: 1 };
+inPage("try { window.read = put.secret } catch { window.read = 'denied' }");
+const { wrappedJSObject: page } = window;
+document.title = [window.fromPage, page.fromPage, page.fromExtension, typeof page.pageFunction, page.read].join();
 // The background page can still be starting.
 const tell = message => browser.runtime.sendMessage(message).catch(() => setTimeout(tell, 100, message));
 addEventListener("mousedown", event => tell(["take", "give", "open"][Math.floor(event.clientY / 100)]), true);
@@ -156,7 +161,7 @@ void check_extensions(Host& host, Server& server, std::string const& directory)
         return;
     }
     // Its own world has no `fromPage`.
-    host.title(view, ",page,ran,undefined,false,true");
+    host.title(view, ",page,ran,function,denied");
 
     host.click(view, 20, 20);
     wait_for_state(host, "it has the passwords", "\"password_saving\":false");
@@ -172,14 +177,14 @@ void check_extensions(Host& host, Server& server, std::string const& directory)
     host.run_ok("the choice of an earlier start", commands::RestorePasswordManager { .extension_id = text(EXTENSION_ID) });
     wait_for_state(host, "it has them from the start", "\"password_saving\":false");
 
+    // Only the tabs of a window that the engine knows have extensions, and those wait for the first window.
+    host.run_ok("the window", commands::ExtensionWindowReport { .json = text("{\"window_key\":1,\"focused\":true,\"current_index\":0,\"view_ids\":[" + std::to_string(view) + "],\"bounds\":{\"width\":800,\"height\":600}}") });
     host.mark();
     host.click(view, 20, 220);
     auto popup = host.expect<events::PopupRequested>("the tab it opens");
     check(popup.trusted && !popup.is_popup, "the tab counts as one of the page");
     host.run_ok("no", commands::AnswerPopup { .popup_id = popup.popup_id, .accept = false });
 
-    // Only the tabs of a window that the engine knows have extensions.
-    host.run_ok("the window", commands::ExtensionWindowReport { .json = text("{\"window_key\":1,\"focused\":true,\"current_index\":0,\"view_ids\":[" + std::to_string(view) + "],\"bounds\":{\"width\":800,\"height\":600}}") });
     host.mark();
     host.run_ok("the options", commands::ExtensionOpenOptions { .view_id = view, .extension_id = text(EXTENSION_ID) });
     popup = host.expect<events::PopupRequested>("the options page");

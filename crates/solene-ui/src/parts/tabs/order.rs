@@ -1,5 +1,5 @@
 //! Where a tab goes. Pinned tabs come first and are in no group, the tabs of a
-//! group are neighbours. [`tidy`] brings any list back to that.
+//! group are neighbors. [`tidy`] brings any list back to that.
 
 use solene_core::{BrowserState, TabId, TabState};
 

@@ -64,7 +64,7 @@ impl CallbackState {
 }
 
 /// # Safety
-/// A non-null `data` must point to `len` initialised values that stay valid
+/// A non-null `data` must point to `len` initialized values that stay valid
 /// and unchanged for `'a`.
 unsafe fn borrow<'a, T>(data: *const T, len: usize) -> &'a [T] {
     if data.is_null() || len == 0 {

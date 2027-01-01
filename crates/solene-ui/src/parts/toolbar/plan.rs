@@ -180,7 +180,7 @@ pub(super) fn plan(s: &State, t: &ThemeTokens, frame: &Frame) -> Plan {
         AddressBarLayout::Centered => (room.min(FIELD_FOCUSED), room.min(FIELD)),
     };
     let (slot, address) = (slot.floor(), address.floor());
-    // Centred in the window, unless a group is in the way.
+    // Centered in the window, unless a group is in the way.
     let start = edge_left + width(&left, roomy) + SPACE;
     let end = start + room - slot;
     let at = ((frame.width - slot) / 2.0).clamp(start, end.max(start));

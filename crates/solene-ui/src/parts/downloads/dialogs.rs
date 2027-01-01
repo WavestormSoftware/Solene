@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use rune::{FileDialogFilesResult, FileDialogOptions, FileDialogResult, Tx};
-use solene_core::DownloadPathId;
+use solene_core::{DownloadPathId, ViewId};
 use solene_engine::{DownloadStatus, EngineCommand, FilePickerRequest};
 use solene_services::filenames;
 
@@ -39,6 +39,16 @@ pub(crate) fn ask_path(s: &mut State, id: DownloadPathId, suggested: String) -> 
 pub(crate) fn ask_files(s: &mut State, request: FilePickerRequest) -> bool {
     s.parts.downloads.asks.push_back(Ask::Upload(request));
     true
+}
+
+/// The page is gone. A dialog of the desktop that is open can't be closed; the
+/// engine ignores what it answers.
+pub(crate) fn forget_files(s: &mut State, view: ViewId) -> bool {
+    s.parts
+        .downloads
+        .asks
+        .retain(|ask| !matches!(ask, Ask::Upload(request) if request.view_id == view));
+    s.prune_file_prompts(view)
 }
 
 /// A free name in the downloads folder. The engine checks again when it moves

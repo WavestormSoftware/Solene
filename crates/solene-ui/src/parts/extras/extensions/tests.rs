@@ -239,7 +239,7 @@ fn manager_page_renders_all_sections_in_all_themes() {
         let issues: Vec<_> =
             rt.a11y_audit_with(&rune::A11yAuditOptions::all())
                 .into_iter()
-                // The check mixes see-through colours in linear light, the
+                // The check mixes see-through colors in linear light, the
                 // screen does not. The theme tests cover text on a group.
                 .filter(|issue| issue.rule != rune::A11yAuditRule::LowTextContrast)
                 .filter(|issue| {

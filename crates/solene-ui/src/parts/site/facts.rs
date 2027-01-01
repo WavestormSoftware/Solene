@@ -99,7 +99,7 @@ impl State {
         self.parts.site.facts.entry(view).or_default()
     }
 
-    pub(super) fn view_url(&self, view: ViewId) -> Option<&str> {
+    pub(crate) fn view_url(&self, view: ViewId) -> Option<&str> {
         let tab = self.tab_for_view(view)?;
         self.browser.tab(tab).map(|tab| tab.url.as_str())
     }

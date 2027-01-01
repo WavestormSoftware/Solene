@@ -163,12 +163,12 @@ void BridgeEngine::handle(commands::ExtensionContextMenuClick const& command)
 void BridgeEngine::emit_context_menu_requested(u64 view_id, WebView::ContextMenuRequest const& request)
 {
     Optional<String> link_url;
-    if (request.link_navigation.has_value())
-        link_url = request.link_navigation->url.serialize();
+    if (request.link_url.has_value())
+        link_url = request.link_url->serialize();
 
     Optional<String> page_url;
-    if (request.navigation.has_value())
-        page_url = request.navigation->url.serialize();
+    if (request.resource_url.has_value())
+        page_url = request.resource_url->serialize();
     else if (request.media.has_value() && request.media->media_url.has_value())
         page_url = request.media->media_url->serialize();
 
@@ -212,7 +212,6 @@ void BridgeEngine::emit_context_menu_requested(u64 view_id, WebView::ContextMenu
         .page_url = unless_empty(move(page_url)),
         .selected_text = unless_empty(request.selected_text),
         .image_can_be_copied = request.image_can_be_copied,
-        .image_mime_type = unless_empty(request.image_mime_type),
         .has_media = request.media.has_value(),
         .extension_menus_json = move(extension_menus_json),
     } });
@@ -220,8 +219,27 @@ void BridgeEngine::emit_context_menu_requested(u64 view_id, WebView::ContextMenu
 
 void BridgeView::did_request_context_menu(WebView::ContextMenuRequest request)
 {
-    if (should_emit())
-        m_engine.emit_context_menu_requested(m_bridge_id, request);
+    if (!should_emit())
+        return;
+    m_engine.emit_context_menu_requested(m_bridge_id, request);
+    m_context_menu = { request.id, move(request.link_url), move(request.resource_url) };
+}
+
+// The page that showed the link or picture asks for it, as if it was clicked, so it goes with its cookies and referrer.
+bool BridgeView::save_from_context_menu(URL::URL const& url, bool prompt_for_path)
+{
+    using WebView::ContextMenuNavigationAction;
+    using WebView::ContextMenuNavigationTarget;
+    auto menu = exchange(m_context_menu, {});
+    Optional<ContextMenuNavigationTarget> target;
+    if (menu.link == url)
+        target = ContextMenuNavigationTarget::Link;
+    else if (menu.resource == url)
+        target = ContextMenuNavigationTarget::Resource;
+    if (!target.has_value())
+        return false;
+    do_context_menu_navigation_action(menu.id, *target, prompt_for_path ? ContextMenuNavigationAction::SaveAs : ContextMenuNavigationAction::Download);
+    return true;
 }
 
 } // namespace solene

@@ -52,7 +52,7 @@ pub(crate) struct Ui {
     dark: std::cell::Cell<bool>,
     /// Open pickers, with where the pointer was on the page.
     pickers: HashMap<ViewId, ((f32, f32), picker::Open)>,
-    /// Colours chosen since the start.
+    /// Colors chosen since the start.
     colors: Vec<u32>,
     /// Takes an edit that arrives after its field closed.
     spare: TextEdit,
@@ -145,6 +145,7 @@ pub(crate) fn event(s: &mut State, event: &EngineEvent) -> bool {
         | zoom::event(s, event)
         | picker::event(s, event)
         | reader::event(s, event)
+        | print::event(s, event)
 }
 
 pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
@@ -153,6 +154,7 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     picker::poll(s, tx);
     source::poll(s, tx);
     reader::poll(s);
+    print::poll(s, tx);
     if std::mem::take(&mut s.parts.tools.moved) {
         tx.motion(s.motion().standard());
         return true;
@@ -192,6 +194,10 @@ fn gone(s: &State, t: &ThemeTokens, title: &str) -> El {
 }
 
 /// Whether Reader view can show the page in front.
+pub(crate) fn reader_is_open(s: &State) -> bool {
+    reader::is_open(s)
+}
+
 pub(crate) fn reader_available(s: &State) -> bool {
     reader::available(s)
 }

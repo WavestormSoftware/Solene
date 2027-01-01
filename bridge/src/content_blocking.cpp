@@ -2,6 +2,9 @@
 
 #include "bridge_internal.h"
 
+#include <AK/JsonArray.h>
+#include <AK/JsonObject.h>
+
 namespace solene {
 
 namespace {
@@ -28,6 +31,34 @@ u32 blocked_count(WebView::BlockedResource const&)
     return 1;
 }
 #endif
+
+// The settings take the lists from files as a whole. They skip an ID that is not theirs, so this names every list.
+void set_list_enabled(String const& id, bool enabled)
+{
+    auto& settings = WebView::Application::settings();
+    auto list = settings.content_blocker_list(id);
+    if (!list.has_value() || list->enabled == enabled)
+        return;
+
+    JsonObject built_in;
+    built_in.set(id, enabled);
+    JsonArray local;
+    for (auto const& other : settings.content_blocker_lists()) {
+        if (other.url.has_value())
+            continue;
+        JsonObject entry;
+        entry.set("identifier"sv, other.identifier);
+        entry.set("name"sv, other.name);
+        entry.set("enabled"sv, other.identifier == id ? enabled : other.enabled);
+        local.must_append(move(entry));
+    }
+    JsonObject blockers;
+    blockers.set("builtInLists"sv, move(built_in));
+    blockers.set("localLists"sv, move(local));
+    JsonObject changes;
+    changes.set("contentBlockers"sv, move(blockers));
+    settings.apply_changes(changes.serialized());
+}
 
 }
 
@@ -88,7 +119,7 @@ void BridgeEngine::handle(commands::SetBlockList const& command)
         reply_error(command, Failure::InvalidRequest, "unknown list, and no contents for it"sv);
         return;
     }
-    settings.set_content_blocker_list_enabled(list.id, list.enabled);
+    set_list_enabled(list.id, list.enabled);
     reply_ok(command);
 }
 
@@ -106,7 +137,14 @@ void BridgeEngine::handle(commands::RemoveBlockList const& command)
 
 void BridgeEngine::handle(commands::SetBlockRules const& command)
 {
-    WebView::Application::settings().set_custom_content_blocker_filters(command.rules);
+    auto& settings = WebView::Application::settings();
+    if (settings.custom_content_blocker_filters() != command.rules) {
+        JsonObject blockers;
+        blockers.set("customFilters"sv, command.rules);
+        JsonObject changes;
+        changes.set("contentBlockers"sv, move(blockers));
+        settings.apply_changes(changes.serialized());
+    }
     reply_ok(command);
 }
 

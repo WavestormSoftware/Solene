@@ -127,7 +127,12 @@ impl State {
         let mut windows = self.store.session().previous().to_vec();
         windows.retain(|window| !window.tabs.is_empty());
         let mut windows = windows.into_iter();
-        if let Some(first) = windows.next() {
+        let first = windows.next();
+        // Before the first window reports to extensions, which wait for all of them.
+        if let Some(hub) = &self.hub {
+            hub.expect_windows(windows.len());
+        }
+        if let Some(first) = first {
             self.restore_window(first);
         }
         for window in windows {
@@ -176,7 +181,7 @@ impl State {
     }
 
     fn save_session(&mut self, window: SessionWindow) {
-        if self.is_video_window() {
+        if !self.has_tab_strip() {
             return;
         }
         self.session.saved = Some(window.clone());
@@ -289,7 +294,7 @@ impl State {
     }
 
     pub(super) fn remember_closed_tab(&mut self, id: TabId) {
-        let Some(index) = self.browser.index_of(id) else {
+        let Some(index) = self.browser.index_of(id).filter(|_| self.has_tab_strip()) else {
             return;
         };
         let tab = &self.browser.tabs[index];
@@ -305,7 +310,7 @@ impl State {
     }
 
     pub(super) fn remember_closed_window(&mut self) {
-        if self.is_video_window() {
+        if !self.has_tab_strip() {
             return;
         }
         let window = self.session_window();

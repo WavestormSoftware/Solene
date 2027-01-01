@@ -29,6 +29,10 @@ impl State {
         self.parts.page.fullscreen.window_full = full;
     }
 
+    pub(crate) fn window_fills_screen(&self) -> bool {
+        self.parts.page.fullscreen.window_full
+    }
+
     /// What the window should do for the page: never leave a full screen that
     /// the person chose.
     pub(crate) fn window_full_for_page(&self, wanted: bool) -> bool {

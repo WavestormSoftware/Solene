@@ -7,29 +7,29 @@ use rusqlite::{Connection, Result, params};
 use std::sync::Mutex;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Favourite {
+pub struct Favorite {
     pub id: i64,
     pub title: String,
     pub url: String,
     /// Written and read back as given; the UI decides what it means.
-    pub colour: Option<String>,
+    pub color: Option<String>,
 }
 
-pub struct Favourites {
+pub struct Favorites {
     db: Db,
-    list: Mutex<Vec<Favourite>>,
+    list: Mutex<Vec<Favorite>>,
 }
 
-impl Favourites {
+impl Favorites {
     pub(crate) fn load(db: Db, conn: &Connection) -> Result<Self> {
         let list = conn
             .prepare("SELECT id, title, url, colour FROM favourites ORDER BY position, id")?
             .query_map([], |row| {
-                Ok(Favourite {
+                Ok(Favorite {
                     id: row.get(0)?,
                     title: row.get(1)?,
                     url: row.get(2)?,
-                    colour: row.get(3)?,
+                    color: row.get(3)?,
                 })
             })?
             .collect::<Result<_>>()?;
@@ -39,32 +39,32 @@ impl Favourites {
         })
     }
 
-    pub fn list(&self) -> Vec<Favourite> {
+    pub fn list(&self) -> Vec<Favorite> {
         lock(&self.list).clone()
     }
 
     /// Add at the end.
-    pub fn add(&self, title: &str, url: &str, colour: Option<&str>) -> i64 {
-        let favourite = Favourite {
+    pub fn add(&self, title: &str, url: &str, color: Option<&str>) -> i64 {
+        let favorite = Favorite {
             id: new_id(),
             title: title.trim().to_owned(),
             url: url.trim().to_owned(),
-            colour: colour.map(str::to_owned),
+            color: color.map(str::to_owned),
         };
-        let id = favourite.id;
+        let id = favorite.id;
         let mut list = lock(&self.list);
         let position = list.len() as i64;
-        list.push(favourite.clone());
-        self.db.write(Area::Favourites, move |conn| {
+        list.push(favorite.clone());
+        self.db.write(Area::Favorites, move |conn| {
             conn.execute(
                 "INSERT INTO favourites (id, position, title, url, colour)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![
-                    favourite.id,
+                    favorite.id,
                     position,
-                    favourite.title,
-                    favourite.url,
-                    favourite.colour
+                    favorite.title,
+                    favorite.url,
+                    favorite.color
                 ],
             )
             .map(drop)
@@ -72,22 +72,17 @@ impl Favourites {
         id
     }
 
-    /// Replace the favourite with the same id.
-    pub fn edit(&self, favourite: Favourite) -> bool {
+    /// Replace the favorite with the same id.
+    pub fn edit(&self, favorite: Favorite) -> bool {
         let mut list = lock(&self.list);
-        let Some(entry) = list.iter_mut().find(|entry| entry.id == favourite.id) else {
+        let Some(entry) = list.iter_mut().find(|entry| entry.id == favorite.id) else {
             return false;
         };
-        entry.clone_from(&favourite);
-        self.db.write(Area::Favourites, move |conn| {
+        entry.clone_from(&favorite);
+        self.db.write(Area::Favorites, move |conn| {
             conn.execute(
                 "UPDATE favourites SET title = ?2, url = ?3, colour = ?4 WHERE id = ?1",
-                params![
-                    favourite.id,
-                    favourite.title,
-                    favourite.url,
-                    favourite.colour
-                ],
+                params![favorite.id, favorite.title, favorite.url, favorite.color],
             )
             .map(drop)
         });
@@ -121,9 +116,9 @@ impl Favourites {
         true
     }
 
-    fn write_order(&self, list: &[Favourite]) {
+    fn write_order(&self, list: &[Favorite]) {
         let order: Vec<i64> = list.iter().map(|entry| entry.id).collect();
-        self.db.write(Area::Favourites, move |conn| {
+        self.db.write(Area::Favorites, move |conn| {
             write_order(conn, "favourites", &order)
         });
     }
@@ -138,20 +133,20 @@ mod tests {
     fn order_and_edits_survive_a_restart() {
         let dir = TestDir::new();
         let store = Store::open(&dir);
-        let favourites = store.favourites();
-        let ids = ["a", "b", "c", "d"].map(|name| favourites.add(name, name, Some("red")));
-        assert!(favourites.move_to(ids[3], 1));
-        assert!(favourites.remove(ids[1]));
-        let mut c = favourites.list()[2].clone();
-        (c.title, c.colour) = ("C".into(), None);
-        assert!(favourites.edit(c));
-        favourites.add("e", "e", None);
-        let list = favourites.list();
+        let favorites = store.favorites();
+        let ids = ["a", "b", "c", "d"].map(|name| favorites.add(name, name, Some("red")));
+        assert!(favorites.move_to(ids[3], 1));
+        assert!(favorites.remove(ids[1]));
+        let mut c = favorites.list()[2].clone();
+        (c.title, c.color) = ("C".into(), None);
+        assert!(favorites.edit(c));
+        favorites.add("e", "e", None);
+        let list = favorites.list();
         drop(store);
         let store = Store::open(&dir);
-        assert_eq!(store.favourites().list(), list);
+        assert_eq!(store.favorites().list(), list);
         let titles: String = list.iter().map(|entry| &*entry.title).collect();
         assert_eq!(titles, "adCe");
-        assert!(!store.favourites().remove(ids[1]));
+        assert!(!store.favorites().remove(ids[1]));
     }
 }

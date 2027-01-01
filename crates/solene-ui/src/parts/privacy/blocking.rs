@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use solene_engine::{BlockList, EngineCommand, EngineEvent};
 use solene_services::adblock::{
-    self, CATALOGUE, Category, Entry, Request, Response, RuleError, check_rules, default_selection,
+    self, CATALOG, Category, Entry, Request, Response, RuleError, check_rules, default_selection,
     find_list, normalize_site, system_locales,
 };
 use solene_services::addons::UBLOCK_ORIGIN;
@@ -201,13 +201,13 @@ fn choice(s: &State) -> Choice {
     }
 }
 
-fn catalogue_choice(choice: &Choice, locales: &[&str]) -> BTreeSet<&'static str> {
+fn catalog_choice(choice: &Choice, locales: &[&str]) -> BTreeSet<&'static str> {
     if choice.level == "off" {
         return BTreeSet::new();
     }
     let mut on: BTreeSet<_> = default_selection(locales).into_iter().collect();
     if choice.level == "strict" {
-        let extra = CATALOGUE
+        let extra = CATALOG
             .iter()
             .filter(|list| list.category == Category::Annoyances);
         on.extend(extra.map(|list| list.id));
@@ -243,7 +243,7 @@ pub(crate) fn lists_with(s: &State, id: &str, on: bool) -> Vec<String> {
         .retain(|name| name.strip_prefix('-').unwrap_or(name) != id);
     let locales = system_locales();
     let locales: Vec<&str> = locales.iter().map(String::as_str).collect();
-    if catalogue_choice(&choice, &locales).contains(id) != on {
+    if catalog_choice(&choice, &locales).contains(id) != on {
         choice
             .lists
             .push(if on { id.into() } else { format!("-{id}") });
@@ -295,8 +295,8 @@ fn apply(
         ..Outcome::default()
     };
     if choice.level != "off" {
-        let wanted = catalogue_choice(choice, &locales);
-        for list in CATALOGUE {
+        let wanted = catalog_choice(choice, &locales);
+        for list in CATALOG {
             if store.is_enabled(list.id) != wanted.contains(list.id) {
                 store.set_enabled(list.id, wanted.contains(list.id))?;
             }
@@ -868,7 +868,7 @@ mod tests {
 
     #[test]
     fn levels_choose_the_lists() {
-        let on = |level, lists: &[&str]| catalogue_choice(&choice(level, lists), &["nl_NL"]);
+        let on = |level, lists: &[&str]| catalog_choice(&choice(level, lists), &["nl_NL"]);
         assert!(on("off", &["easylist"]).is_empty());
         let standard = on("standard", &[]);
         let annoying = |id: &&str| find_list(id).unwrap().category == Category::Annoyances;
@@ -880,7 +880,7 @@ mod tests {
         assert!(on("standard", &[extra, "no-such-list"]).contains(extra));
         // The engine takes only these characters.
         let valid = |c: char| c.is_ascii_alphanumeric() || c == '-';
-        assert!(CATALOGUE.iter().all(|list| list.id.chars().all(valid)));
+        assert!(CATALOG.iter().all(|list| list.id.chars().all(valid)));
     }
 
     #[test]

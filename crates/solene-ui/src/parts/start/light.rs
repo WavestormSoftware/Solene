@@ -1,4 +1,4 @@
-//! The colours of the sky for a moment, and where the sun and moon stand.
+//! The colors of the sky for a moment, and where the sun and moon stand.
 //!
 //! Everything follows the real height of the sun, so nothing jumps: not at
 //! sunrise, not when the seasons change the length of the day.
@@ -12,7 +12,7 @@ pub(crate) fn hex(value: u32) -> Color {
     Color::srgb(value)
 }
 
-/// Halfway between blue and orange lies grey in RGB. OKLab keeps it clean.
+/// Halfway between blue and orange lies gray in RGB. OKLab keeps it clean.
 pub(crate) fn mix(a: Color, b: Color, k: f32) -> Color {
     let (a, b) = (a.to_oklab(), b.to_oklab());
     Color::from_oklab_mapped(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * k))
@@ -64,7 +64,7 @@ fn ramp(keys: &[Key; 10], elevation: f32) -> [Color; 3] {
 }
 
 /// The dark theme keeps the hour and turns the light down. Darkening the
-/// pale colours above would give olive and brown, so it has its own day.
+/// pale colors above would give olive and brown, so it has its own day.
 const DARK_MORNING: [Key; 10] = [
     MORNING[0],
     MORNING[1],
@@ -173,7 +173,7 @@ pub(crate) struct Place {
     pub w: f32,
     pub h: f32,
     pub horizon: f32,
-    /// Centre and diameter.
+    /// Center and diameter.
     pub sun: [f32; 3],
     pub moon: [f32; 3],
 }
@@ -239,7 +239,7 @@ impl Place {
 
 pub(crate) const MIDDLE: f32 = 0.56;
 pub(crate) const GLOW: f32 = 3.2;
-/// Opacity of the glow at its centre, at a third and at the edge.
+/// Opacity of the glow at its center, at a third and at the edge.
 pub(crate) const GLOW_STOPS: [(f32, f32); 5] = [
     (0.0, 0.52),
     (0.16, 0.34),
@@ -294,7 +294,7 @@ pub(crate) fn sky_at(light: &Light, place: &Place, x: f32, y: f32) -> Color {
     color
 }
 
-/// Text on the sky: which colour, and how much of a plate it needs behind it.
+/// Text on the sky: which color, and how much of a plate it needs behind it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Ink {
     pub color: Color,

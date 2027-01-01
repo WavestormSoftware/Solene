@@ -147,20 +147,23 @@ void BridgeView::install_callbacks()
             on_activate_tab();
     };
 
-    on_request_alert = [this](Utf16String const& message) {
-        request_alert(message);
+    on_request_alert = [this](URL::Origin const& origin, Utf16String const& message) {
+        request_alert(origin, message);
     };
-    on_request_confirm = [this](Utf16String const& message) {
-        request_confirm(message);
+    on_request_confirm = [this](URL::Origin const& origin, Utf16String const& message) {
+        request_confirm(origin, message);
     };
-    on_request_prompt = [this](Utf16String const& message, Utf16String const& default_text) {
-        request_prompt(message, default_text);
+    on_request_prompt = [this](URL::Origin const& origin, Utf16String const& message, Utf16String const& default_text) {
+        request_prompt(origin, message, default_text);
     };
     on_request_set_prompt_text = [this](Utf16String const& text) {
         request_set_prompt_text(text);
     };
     on_request_before_unload = [this](String const&, Function<void(bool)> on_complete) {
         request_before_unload(move(on_complete));
+    };
+    on_withdraw_dialog = [this] {
+        dialog_withdrawn();
     };
     on_request_authentication = [this](AuthenticationRequestId request_id, URL::URL const& url, NavigatesTopLevelTraversable navigates_top_level) {
         m_engine.handle_request_authentication(m_bridge_id, request_id, url, navigates_top_level);
@@ -171,11 +174,14 @@ void BridgeView::install_callbacks()
     on_request_permission = [this](WebView::PermissionPromptRequest const& request, WebView::PermissionPromptCallback on_outcome) {
         m_engine.handle_request_permission(m_bridge_id, request, std::move(on_outcome));
     };
-    on_cancel_permission_prompts = [this](ReadonlySpan<WebView::PermissionPromptRequest> requests) {
-        m_engine.handle_cancel_permission_prompts(m_bridge_id, requests);
+    on_cancel_permission_prompts = [this] {
+        m_engine.handle_cancel_permission_prompts(m_bridge_id);
     };
     on_request_file_picker = [this](Web::HTML::FileFilter const& filters, Web::HTML::AllowMultipleFiles allow_multiple) {
         m_engine.handle_request_file_picker(m_bridge_id, filters, allow_multiple);
+    };
+    on_withdraw_file_picker = [this] {
+        m_engine.withdraw_file_pickers(m_bridge_id);
     };
     on_find_in_page = [this](size_t current_match_index, Optional<size_t> const& total_match_count) {
         if (should_emit())
@@ -239,11 +245,13 @@ void BridgeView::detach_handlers()
     on_request_prompt = nullptr;
     on_request_set_prompt_text = nullptr;
     on_request_before_unload = nullptr;
+    on_withdraw_dialog = nullptr;
     on_request_authentication = nullptr;
     on_cancel_authentication_request = nullptr;
     on_request_permission = nullptr;
     on_cancel_permission_prompts = nullptr;
     on_request_file_picker = nullptr;
+    on_withdraw_file_picker = nullptr;
     on_find_in_page = nullptr;
     on_request_paste_confirmation = nullptr;
     on_cancel_paste_confirmation = nullptr;

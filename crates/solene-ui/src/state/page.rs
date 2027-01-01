@@ -10,6 +10,8 @@ pub(crate) struct PageInfo {
     /// Also right while one of Solene's pages is in front.
     pub(crate) load: Option<LoadState>,
     pub(crate) icon: Option<Pixels>,
+    /// The color that stands out in the icon.
+    pub(crate) icon_color: Option<u32>,
     pub(crate) indicators: Indicators,
     pub(crate) media: Option<MediaInfo>,
     pub(crate) hovered_link: Option<String>,
@@ -150,13 +152,17 @@ impl State {
             self.store.icons().put(&url, png);
             self.icons.borrow_mut().remove(&host_of_url(&url));
         }
-        self.page_mut(view_id).icon = icon;
+        let page = self.page_mut(view_id);
+        let (icon, color) = icon.unzip();
+        page.icon = icon;
+        page.icon_color = color.flatten();
         true
     }
 
     /// Icons show where someone was, so they go with the history.
     pub(crate) fn forget_icons(&mut self) {
         self.icons.borrow_mut().clear();
+        self.parts.page.forget_colors();
     }
 
     /// The icon of a site from an earlier visit.
@@ -173,6 +179,7 @@ impl State {
                     .icons()
                     .get(&host)
                     .and_then(|png| decode_icon(&png))
+                    .map(|(icon, _)| icon)
             })
             .clone()
     }
@@ -207,11 +214,13 @@ impl State {
 /// Larger than any favicon; keeps a hostile page from filling the memory.
 const MAX_ICON_BYTES: usize = 256 * 1024;
 
-fn decode_icon(png: &[u8]) -> Option<Pixels> {
+/// The icon, and the color that stands out in it.
+fn decode_icon(png: &[u8]) -> Option<(Pixels, Option<u32>)> {
     if png.is_empty() || png.len() > MAX_ICON_BYTES {
         return None;
     }
     let limits = rune::ImageLimits::default();
     let (width, height, rgba) = rune::raster_rgba_contain(png, 64, 64, limits).ok()?;
-    Some(Pixels::from_rgba(width, height, rgba))
+    let color = crate::parts::page::colors::vivid(&rgba);
+    Some((Pixels::from_rgba(width, height, rgba), color))
 }

@@ -45,7 +45,7 @@ Web::Permissions::PromptOutcome to_web(protocol::PermissionOutcome outcome)
         return Web::Permissions::PromptOutcome::Dismissed;
     case protocol::PermissionOutcome::Ignored:
         return Web::Permissions::PromptOutcome::Ignored;
-    case protocol::PermissionOutcome::Cancelled:
+    case protocol::PermissionOutcome::Canceled:
         return Web::Permissions::PromptOutcome::Cancelled;
     }
     VERIFY_NOT_REACHED();
@@ -84,30 +84,20 @@ void BridgeEngine::handle_request_permission(u64 view_id, WebView::PermissionPro
     view->did_show_permission_prompt(request);
 }
 
-void BridgeEngine::handle_cancel_permission_prompts(u64 view_id,
-    ReadonlySpan<WebView::PermissionPromptRequest> requests)
+void BridgeEngine::handle_cancel_permission_prompts(u64 view_id)
 {
-    std::vector<u64> cancelled;
+    std::vector<u64> canceled;
     for (auto it = m_pending_permissions.begin(); it != m_pending_permissions.end();) {
-        bool matches = false;
         if (it->second.view_id == view_id) {
-            for (auto const& request : requests) {
-                if (it->second.request.is_same_request_as(request)) {
-                    matches = true;
-                    break;
-                }
-            }
-        }
-        if (matches) {
-            cancelled.push_back(it->first);
+            canceled.push_back(it->first);
             it = m_pending_permissions.erase(it);
         } else {
             ++it;
         }
     }
 
-    for (auto permission_id : cancelled)
-        emit(events::PermissionCancelled { .permission_id = permission_id, .view_id = view_id });
+    for (auto permission_id : canceled)
+        emit(events::PermissionCanceled { .permission_id = permission_id, .view_id = view_id });
 }
 
 void BridgeEngine::handle(commands::AnswerPermission const& command)
@@ -153,18 +143,18 @@ void BridgeEngine::handle_request_authentication(u64 view_id,
 void BridgeEngine::handle_cancel_authentication(u64 view_id,
     WebView::ViewImplementation::AuthenticationRequestId request_id)
 {
-    std::vector<u64> cancelled;
+    std::vector<u64> canceled;
     for (auto it = m_pending_auths.begin(); it != m_pending_auths.end();) {
         if (it->second.view_id == view_id && it->second.request_id == request_id) {
-            cancelled.push_back(it->first);
+            canceled.push_back(it->first);
             it = m_pending_auths.erase(it);
         } else {
             ++it;
         }
     }
 
-    for (auto auth_id : cancelled)
-        emit(events::AuthenticationCancelled { .auth_id = auth_id, .view_id = view_id });
+    for (auto auth_id : canceled)
+        emit(events::AuthenticationCanceled { .auth_id = auth_id, .view_id = view_id });
 }
 
 void BridgeEngine::handle(commands::AnswerAuthentication const& command)
@@ -262,6 +252,14 @@ void BridgeEngine::handle_request_file_picker(u64 view_id, Web::HTML::FileFilter
         .allow_multiple = multiple,
         .accepted_types = to_text(accepted_types_builder.string_view()),
     } });
+}
+
+// The page that asked is gone. An answer that comes later must not reach the next page that asks.
+void BridgeEngine::withdraw_file_pickers(u64 view_id)
+{
+    auto removed = std::erase_if(m_pending_file_pickers, [&](auto const& entry) { return entry.second.view_id == view_id; });
+    if (removed > 0)
+        emit(events::FilePickerWithdrawn { .view_id = view_id });
 }
 
 void BridgeEngine::handle(commands::AnswerFilePicker const& command)

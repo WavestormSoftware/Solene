@@ -12,7 +12,7 @@ use crate::theme::ThemeTokens;
 use crate::ui::{self, IconButton};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum WindowButton {
+pub(crate) enum WindowButton {
     Minimize,
     Maximize,
     Close,
@@ -81,7 +81,7 @@ pub(crate) fn follow_desktop(waker: Waker) {
 }
 
 /// What to draw on the left and on the right.
-pub(super) fn sides(cx: &Cx<Shell>) -> (Vec<WindowButton>, Vec<WindowButton>) {
+pub(crate) fn sides(cx: &Cx<Shell>) -> (Vec<WindowButton>, Vec<WindowButton>) {
     if cx.is_full_screen() {
         return Default::default();
     }
@@ -105,7 +105,7 @@ fn allowed(layout: Layout, can: &WindowActions) -> (Vec<WindowButton>, Vec<Windo
     (keep(layout.left), keep(layout.right))
 }
 
-pub(super) fn build(t: &ThemeTokens, button: WindowButton, maximized: bool) -> El {
+pub(crate) fn build(t: &ThemeTokens, button: WindowButton, maximized: bool) -> El {
     match button {
         WindowButton::Minimize => IconButton::new("tb-minimize", "Minimize", &icons::MINUS)
             .on_shell(true)

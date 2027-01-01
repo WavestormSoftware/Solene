@@ -1,6 +1,7 @@
 // History autocomplete and opt-in search suggestions.
 #include "bridge_internal.h"
 
+#include <AK/JsonObject.h>
 #include <AK/JsonValue.h>
 #include <AK/StringUtils.h>
 #include <LibCore/EventLoop.h>
@@ -17,7 +18,7 @@ namespace {
 
 Optional<WebView::SearchEngine> select_search_engine(StringView requested)
 {
-    auto engines = WebView::builtin_search_engines();
+    auto engines = WebView::Application::settings().search_engines();
     auto matches = [&](WebView::SearchEngine const& engine) {
         auto name = engine.name.bytes_as_string_view();
         if (name.equals_ignoring_ascii_case(requested))
@@ -88,22 +89,20 @@ void BridgeEngine::handle(commands::ConfigureSearch const& command)
     auto requested = command.engine.bytes_as_string_view().trim_whitespace();
     auto selected = select_search_engine(requested);
 
-    WebView::SearchEngineSettings settings;
     // Never send remote search suggestions in private windows.
-    settings.suggestions = command.suggestions && !m_private_profile;
-    if (selected.has_value()) {
-        m_search_engine_name = selected->name;
-        settings.engine = selected;
-    } else {
-        m_search_engine_name = String {};
-    }
-    m_search_suggestions_enabled = settings.suggestions;
+    m_search_suggestions_enabled = command.suggestions && !m_private_profile;
+    m_search_engine_name = selected.has_value() ? selected->name : String {};
     if (!m_search_suggestions_enabled && m_suggestions_request) {
         m_suggestions_request_id = 0;
         m_suggestions_request->stop();
         m_suggestions_request = nullptr;
     }
-    WebView::Application::settings().set_search_engine_settings(move(settings));
+    JsonObject search_engine;
+    search_engine.set("engine"sv, selected.has_value() ? JsonValue { m_search_engine_name } : JsonValue {});
+    search_engine.set("suggestions"sv, m_search_suggestions_enabled);
+    JsonObject changes;
+    changes.set("searchEngine"sv, move(search_engine));
+    WebView::Application::settings().apply_changes(changes.serialized());
     reply_ok(command);
 }
 
@@ -152,7 +151,7 @@ void BridgeEngine::handle(commands::AutocompleteQuery const& command)
     if (!suggestions_url.has_value())
         return;
 
-    auto client_or_error = WebView::Application::request_server_client(WebView::IsPrivate::No);
+    auto client_or_error = WebView::Application::request_server_client();
     if (client_or_error.is_error())
         return;
     auto client = client_or_error.release_value();

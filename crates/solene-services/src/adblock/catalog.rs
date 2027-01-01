@@ -20,7 +20,7 @@ pub struct FilterList {
     pub category: Category,
     pub url: &'static str,
     pub homepage: &'static str,
-    pub licence: &'static str,
+    pub license: &'static str,
     /// Language codes, or `zh`-like codes that also cover variants. Empty for
     /// lists that are not regional.
     pub languages: &'static [&'static str],
@@ -40,7 +40,7 @@ struct Base<'a> {
     name: &'a str,
     url: &'a str,
     homepage: &'a str,
-    licence: &'a str,
+    license: &'a str,
 }
 
 const fn general(
@@ -56,7 +56,7 @@ const fn general(
         category,
         url: base.url,
         homepage: base.homepage,
-        licence: base.licence,
+        license: base.license,
         languages: &[],
         default,
     }
@@ -78,19 +78,19 @@ const fn base(
     name: &'static str,
     url: &'static str,
     homepage: &'static str,
-    licence: &'static str,
+    license: &'static str,
 ) -> Base<'static> {
     Base {
         id,
         name,
         url,
         homepage,
-        licence,
+        license,
     }
 }
 
 /// Every address was fetched once on 29 December 2026.
-pub const CATALOGUE: &[FilterList] = &[
+pub const CATALOG: &[FilterList] = &[
     general(
         base(
             "easylist",
@@ -592,7 +592,7 @@ pub const CATALOGUE: &[FilterList] = &[
 ];
 
 pub fn find_list(id: &str) -> Option<&'static FilterList> {
-    CATALOGUE.iter().find(|list| list.id == id)
+    CATALOG.iter().find(|list| list.id == id)
 }
 
 /// Lists for a first start: the general ones, plus regional ones for the
@@ -610,7 +610,7 @@ pub fn default_selection(locales: &[&str]) -> Vec<&'static str> {
             .iter()
             .any(|l| list.languages.contains(&l.as_str()))
     };
-    CATALOGUE
+    CATALOG
         .iter()
         .filter(|list| list.default || speaks(list))
         .map(|list| list.id)
@@ -640,7 +640,7 @@ mod tests {
     fn entries_are_complete() {
         let mut ids = HashSet::new();
         let mut urls = HashSet::new();
-        for list in CATALOGUE {
+        for list in CATALOG {
             assert!(ids.insert(list.id) && urls.insert(list.url), "{}", list.id);
             assert!(
                 list.id
@@ -648,7 +648,7 @@ mod tests {
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
             );
             assert!(list.url.starts_with("https://") && list.homepage.starts_with("https://"));
-            assert!(!list.licence.is_empty() && !list.description.is_empty());
+            assert!(!list.license.is_empty() && !list.description.is_empty());
             assert_eq!(
                 list.category == Category::Regional,
                 !list.languages.is_empty(),

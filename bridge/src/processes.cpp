@@ -31,6 +31,8 @@ StringView kind_of(WebView::ProcessType type)
         return "MediaServer"sv;
     case AudioServer:
         return "AudioServer"sv;
+    case ScreenCaptureServer:
+        return "ScreenCaptureServer"sv;
     case CameraServer:
         return "CameraServer"sv;
     case VideoDecoderServer:
@@ -96,7 +98,7 @@ void BridgeEngine::handle(commands::SetDevTools const& command)
     emit(events::DevTools {
         .request_id = command.request_id,
         .enabled = application.devtools_enabled(),
-        .port = WebView::Application::browser_options().devtools_port.value_or(0),
+        .port = application.bound_devtools_port().value_or(0),
     });
 }
 

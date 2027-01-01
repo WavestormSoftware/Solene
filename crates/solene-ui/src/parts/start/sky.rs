@@ -93,16 +93,16 @@ fn reflection(light: &Light, place: &Place) -> Vec<El> {
     if shown < 0.01 {
         return Vec::new();
     }
-    let centre = cy - place.horizon;
+    let center = cy - place.horizon;
     let left = cx - d / 2.0;
-    let apart = (centre / 0.4 / d).clamp(0.0, 1.4);
+    let apart = (center / 0.4 / d).clamp(0.0, 1.4);
     const STRIPES: usize = 7;
     let step = d / STRIPES as f32;
     (0..STRIPES)
         .filter_map(|i| {
             // The slits lie above their stripe, so the lowest one stays round.
             let slit = (step * apart * (0.05 + 0.08 * i as f32)).min(step * 0.7);
-            let start = centre - d / 2.0 + step * i as f32;
+            let start = center - d / 2.0 + step * i as f32;
             let top = (start + slit).max(0.0);
             let tall = start + step - top;
             if tall < 0.5 {
@@ -116,7 +116,7 @@ fn reflection(light: &Light, place: &Place) -> Vec<El> {
                     .size(d, tall)
                     .clip_rounded(0.0)
                     .child(
-                        el().absolute(0.0, centre - d / 2.0 - top)
+                        el().absolute(0.0, center - d / 2.0 - top)
                             .size(d, d)
                             .radius(d / 2.0)
                             .opacity(fade)
@@ -214,7 +214,7 @@ fn grain(place: &Place, scale: f32) -> El {
     })
 }
 
-/// Few, small and still. They thin out towards the horizon.
+/// Few, small and still. They thin out toward the horizon.
 fn stars(place: &Place, strength: f32) -> El {
     let random = |seed: u32| {
         let mut v = seed.wrapping_mul(0x9e37_79b9);

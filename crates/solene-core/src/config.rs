@@ -617,7 +617,7 @@ fn parse_string_list_from_value(
     parsed
 }
 
-/// All colour fields a custom theme file may set in `[colors]` (ThemeTokens
+/// All color fields a custom theme file may set in `[colors]` (ThemeTokens
 /// snake_case names).
 pub const THEME_COLOR_FIELDS: &[&str] = &[
     "window_bg",
@@ -719,7 +719,7 @@ fn validate_hex_color(value: &str) -> bool {
 }
 
 /// Parses and validates a custom theme file. Only data is accepted: unknown
-/// fields, invalid colours, out-of-range spacing or unknown base names are
+/// fields, invalid colors, out-of-range spacing or unknown base names are
 /// rejected with the 1-based line number.
 pub fn parse_theme_file(source: &str) -> Result<ThemeFileConfig, ConfigError> {
     let raw: RawThemeFile =
@@ -1111,6 +1111,25 @@ pub fn parse_config_lenient(source: &str, fallback: &Config) -> (Config, Option<
     )
 }
 
+/// What settings are called now, and the last part of their name in files that
+/// are still around.
+pub(crate) const RENAMED: [(&str, &str); 1] = [("start.favorites", "favourites")];
+
+fn old_key(key: &str) -> Option<&'static str> {
+    RENAMED
+        .iter()
+        .find(|(now, _)| *now == key)
+        .map(|(_, old)| *old)
+}
+
+/// What a choice is called now.
+fn new_value(value: &str) -> &str {
+    match value {
+        "neighbour" => "neighbor",
+        value => value,
+    }
+}
+
 /// Settings described in `crate::settings` that have no typed field.
 fn parse_extra(source: &str, fallback: &Config, first_error: &mut Option<ConfigError>) -> Extra {
     let mut extra = Extra::new();
@@ -1123,13 +1142,16 @@ fn parse_extra(source: &str, fallback: &Config, first_error: &mut Option<ConfigE
         let Some(RawTableOrOther::Table(entries)) = tables.get(table).map(|t| t.get_ref()) else {
             continue;
         };
-        let Some(entry) = entries.get(key) else {
+        let entry = entries
+            .get(key)
+            .or_else(|| entries.get(old_key(setting.key)?));
+        let Some(entry) = entry else {
             continue;
         };
         let parsed = match entry.get_ref() {
             toml::Value::Boolean(value) => Ok(Value::Bool(*value)),
             toml::Value::Integer(value) => Ok(Value::Int(*value)),
-            toml::Value::String(value) => Ok(Value::Text(value.clone())),
+            toml::Value::String(value) => Ok(Value::Text(new_value(value).into())),
             toml::Value::Array(items) => items
                 .iter()
                 .map(|item| item.as_str().map(str::to_string))
@@ -1630,6 +1652,21 @@ page_card = false
 
         let error = parse_config("[layout]\ntabs = [\n").unwrap_err();
         assert_eq!(error.line, Some(2));
+    }
+
+    #[test]
+    fn a_setting_is_still_found_under_its_old_name() {
+        let on = |source: &str| parse_config(source).unwrap().on("start.favorites");
+        assert!(!on("[start]\nfavourites = false\n"));
+        assert!(on("[start]\nfavourites = false\nfavorites = true\n"));
+
+        // Turning it back on is not undone by the old line.
+        let config = parse_config("[tabs]\nclose_selects = \"neighbour\"\n").unwrap();
+        assert_eq!(config.text("tabs.close_selects"), "neighbor");
+        let old = "[start]\nfavourites = false\n";
+        let mut config = parse_config(old).unwrap();
+        config.extra.remove("start.favorites");
+        assert!(on(&crate::settings_edit::update_config_text(old, &config)));
     }
 
     #[test]

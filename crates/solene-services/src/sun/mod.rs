@@ -91,7 +91,7 @@ pub struct Sky {
     pub moon: Option<Position>,
     /// Real age of the moon: 0 new, 0.25 first quarter, 0.5 full.
     pub moon_cycle: f32,
-    /// Real height of the sun in degrees, for colours that should not jump.
+    /// Real height of the sun in degrees, for colors that should not jump.
     pub elevation: f32,
     /// `None` only where the sun does not rise or set for a year.
     pub next_event: Option<(SunEvent, i64)>,

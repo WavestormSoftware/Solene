@@ -65,7 +65,7 @@ pub(crate) fn reset_browser(state: &mut State) {
     state.page_focused = false;
     state.page_buttons = MouseButtons::default();
     state.page_pointer_view = None;
-    state.page_pointer_cancelled = false;
+    state.page_pointer_canceled = false;
     state.held_page_keys.clear();
     state.shutdown_requested = false;
     state.engine_drain_pending = false;

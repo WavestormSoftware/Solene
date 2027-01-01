@@ -40,7 +40,7 @@ fn forget_page(s: &mut State, url: &str) {
     tell_engine(s, url);
 }
 
-/// The engine colours visited links from a list of its own.
+/// The engine colors visited links from a list of its own.
 fn tell_engine(s: &mut State, url: &str) {
     let url = url.to_string();
     s.tell(|request_id| EngineCommand::HistoryRemove { request_id, url });

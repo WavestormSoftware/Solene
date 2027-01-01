@@ -13,7 +13,7 @@
 
 namespace solene::protocol {
 
-inline constexpr u64 HASH = 0xdbd00026e4208fe2;
+inline constexpr u64 HASH = 0x58ba83c1db90701c;
 
 struct ViewportSize {
     u32 width { 0 };
@@ -273,7 +273,6 @@ struct ContextMenuRequested {
     Optional<String> page_url {};
     Optional<String> selected_text {};
     bool image_can_be_copied { false };
-    Optional<String> image_mime_type {};
     bool has_media { false };
     Optional<String> extension_menus_json {};
 };
@@ -308,7 +307,7 @@ enum class PermissionOutcome : u8 {
     Block,
     Dismissed,
     Ignored,
-    Cancelled,
+    Canceled,
 };
 
 struct PermissionRequest {
@@ -406,7 +405,7 @@ enum class ScreenshotArea : u8 {
     FullPage,
 };
 
-// Paper sizes and margins are in millimetres.
+// Paper sizes and margins are in millimeters.
 struct PrintOptions {
     String path {};
     f32 paper_width { 0 };
@@ -489,7 +488,7 @@ struct HistoryStep {
 struct Location {
     f64 latitude { 0 };
     f64 longitude { 0 };
-    // In metres, like the others.
+    // In meters, like the others.
     f64 accuracy { 0 };
     Optional<f64> altitude {};
 };
@@ -1235,7 +1234,7 @@ struct AnswerSelect {
     Optional<u32> id {};
 };
 
-// `0xRRGGBB`. `done` false previews the colour while the picker stays open.
+// `0xRRGGBB`. `done` false previews the color while the picker stays open.
 struct AnswerColor {
     static constexpr u16 TAG = 77;
     u64 request_id { 0 };
@@ -1655,7 +1654,7 @@ struct PermissionRequested {
     protocol::PermissionRequest value {};
 };
 
-struct PermissionCancelled {
+struct PermissionCanceled {
     static constexpr u16 TAG = 24;
     u64 permission_id { 0 };
     u64 view_id { 0 };
@@ -1666,7 +1665,7 @@ struct AuthenticationRequested {
     protocol::AuthenticationRequest value {};
 };
 
-struct AuthenticationCancelled {
+struct AuthenticationCanceled {
     static constexpr u16 TAG = 26;
     u64 auth_id { 0 };
     u64 view_id { 0 };
@@ -1801,53 +1800,71 @@ struct DateRequested {
     protocol::DateRequest value {};
 };
 
-// The page closed its own select, colour or date picker.
+// The page closed its own select, color or date picker.
 struct PickerClosed {
     static constexpr u16 TAG = 49;
     u64 view_id { 0 };
 };
 
-struct NotificationShown {
+// The page whose alert, question or "leave this page?" was open is gone.
+struct DialogWithdrawn {
     static constexpr u16 TAG = 50;
+    u64 view_id { 0 };
+};
+
+// The page that asked for files is gone. An answer does nothing any more.
+struct FilePickerWithdrawn {
+    static constexpr u16 TAG = 51;
+    u64 view_id { 0 };
+};
+
+// The page asked to be printed, with `window.print()`. At most once a second.
+struct PrintRequested {
+    static constexpr u16 TAG = 52;
+    u64 view_id { 0 };
+};
+
+struct NotificationShown {
+    static constexpr u16 TAG = 53;
     protocol::PageNotification value {};
 };
 
 struct NotificationClosed {
-    static constexpr u16 TAG = 51;
+    static constexpr u16 TAG = 54;
     u64 notification_id { 0 };
 };
 
 // A page that may know the position asks for it. One question at a time.
 struct LocationRequested {
-    static constexpr u16 TAG = 52;
+    static constexpr u16 TAG = 55;
 };
 
 // A page wants to open an address that belongs to another app.
 struct ExternalLinkRequested {
-    static constexpr u16 TAG = 53;
+    static constexpr u16 TAG = 56;
     u64 view_id { 0 };
     String url {};
 };
 
 struct LoginFieldFocused {
-    static constexpr u16 TAG = 54;
+    static constexpr u16 TAG = 57;
     protocol::LoginField value {};
 };
 
 struct LoginFieldBlurred {
-    static constexpr u16 TAG = 55;
+    static constexpr u16 TAG = 58;
     u64 view_id { 0 };
 };
 
 // Sent after a form with a password; it does not mean the login worked.
 struct LoginSubmitted {
-    static constexpr u16 TAG = 56;
+    static constexpr u16 TAG = 59;
     protocol::SubmittedLogin value {};
 };
 
 // Blocked on this page since it started loading.
 struct PageBlockedChanged {
-    static constexpr u16 TAG = 57;
+    static constexpr u16 TAG = 60;
     u64 view_id { 0 };
     u64 total { 0 };
     Vector<protocol::BlockedHost> hosts {};
@@ -1855,13 +1872,13 @@ struct PageBlockedChanged {
 
 // Blocked in the whole browser since the last event.
 struct RequestsBlocked {
-    static constexpr u16 TAG = 58;
+    static constexpr u16 TAG = 61;
     u64 count { 0 };
     bool private_ { false };
 };
 
 struct ScreenshotReady {
-    static constexpr u16 TAG = 59;
+    static constexpr u16 TAG = 62;
     u64 request_id { 0 };
     u64 view_id { 0 };
     u32 width { 0 };
@@ -1871,7 +1888,7 @@ struct ScreenshotReady {
 
 // Opaque RGBA, 8 bits each, rows without padding.
 struct ThumbnailReady {
-    static constexpr u16 TAG = 60;
+    static constexpr u16 TAG = 63;
     u64 request_id { 0 };
     u64 view_id { 0 };
     u32 width { 0 };
@@ -1880,7 +1897,7 @@ struct ThumbnailReady {
 };
 
 struct PageSource {
-    static constexpr u16 TAG = 61;
+    static constexpr u16 TAG = 64;
     u64 request_id { 0 };
     u64 view_id { 0 };
     String url {};
@@ -1888,7 +1905,7 @@ struct PageSource {
 };
 
 struct ScriptResult {
-    static constexpr u16 TAG = 62;
+    static constexpr u16 TAG = 65;
     u64 request_id { 0 };
     u64 view_id { 0 };
     // The value as JSON.
@@ -1897,7 +1914,7 @@ struct ScriptResult {
 };
 
 struct ViewHistory {
-    static constexpr u16 TAG = 63;
+    static constexpr u16 TAG = 66;
     u64 request_id { 0 };
     u64 view_id { 0 };
     Vector<protocol::HistoryStep> entries {};
@@ -1905,7 +1922,7 @@ struct ViewHistory {
 };
 
 struct ViewSnapshot {
-    static constexpr u16 TAG = 64;
+    static constexpr u16 TAG = 67;
     u64 request_id { 0 };
     u64 view_id { 0 };
     // Empty when the page can't be brought back.
@@ -1913,20 +1930,20 @@ struct ViewSnapshot {
 };
 
 struct SiteInfoResult {
-    static constexpr u16 TAG = 65;
+    static constexpr u16 TAG = 68;
     u64 request_id { 0 };
     u64 view_id { 0 };
     protocol::SiteInfo info {};
 };
 
 struct SiteDataResult {
-    static constexpr u16 TAG = 66;
+    static constexpr u16 TAG = 69;
     u64 request_id { 0 };
     Vector<protocol::SiteData> sites {};
 };
 
 struct Fetched {
-    static constexpr u16 TAG = 67;
+    static constexpr u16 TAG = 70;
     u64 request_id { 0 };
     u32 status { 0 };
     Vector<u8> bytes {};
@@ -1934,13 +1951,13 @@ struct Fetched {
 };
 
 struct Processes {
-    static constexpr u16 TAG = 68;
+    static constexpr u16 TAG = 71;
     u64 request_id { 0 };
     Vector<protocol::ProcessInfo> processes {};
 };
 
 struct DevTools {
-    static constexpr u16 TAG = 69;
+    static constexpr u16 TAG = 72;
     u64 request_id { 0 };
     bool enabled { false };
     u32 port { 0 };
@@ -1949,7 +1966,7 @@ struct DevTools {
 // The engine host received a process termination signal (SIGINT/SIGTERM).
 // The host should shut the application down through its normal quit path.
 struct ShutdownRequested {
-    static constexpr u16 TAG = 70;
+    static constexpr u16 TAG = 73;
 };
 
 }
@@ -1979,9 +1996,9 @@ using Event = Variant<
     events::ZoomChanged,
     events::ContextMenuRequested,
     events::PermissionRequested,
-    events::PermissionCancelled,
+    events::PermissionCanceled,
     events::AuthenticationRequested,
-    events::AuthenticationCancelled,
+    events::AuthenticationCanceled,
     events::FilePickerRequested,
     events::DownloadPathRequested,
     events::DownloadChanged,
@@ -2005,6 +2022,9 @@ using Event = Variant<
     events::ColorRequested,
     events::DateRequested,
     events::PickerClosed,
+    events::DialogWithdrawn,
+    events::FilePickerWithdrawn,
+    events::PrintRequested,
     events::NotificationShown,
     events::NotificationClosed,
     events::LocationRequested,
@@ -2163,9 +2183,9 @@ void encode(Vector<u8>&, Message const&);
     M(ZoomChanged) \
     M(ContextMenuRequested) \
     M(PermissionRequested) \
-    M(PermissionCancelled) \
+    M(PermissionCanceled) \
     M(AuthenticationRequested) \
-    M(AuthenticationCancelled) \
+    M(AuthenticationCanceled) \
     M(FilePickerRequested) \
     M(DownloadPathRequested) \
     M(DownloadChanged) \
@@ -2189,6 +2209,9 @@ void encode(Vector<u8>&, Message const&);
     M(ColorRequested) \
     M(DateRequested) \
     M(PickerClosed) \
+    M(DialogWithdrawn) \
+    M(FilePickerWithdrawn) \
+    M(PrintRequested) \
     M(NotificationShown) \
     M(NotificationClosed) \
     M(LocationRequested) \

@@ -96,6 +96,7 @@ endif()
 target_link_libraries(solene_bridge PRIVATE
     Lagom::AK
     Lagom::Core
+    Lagom::FileSystem
     Lagom::Gfx
     Lagom::IPC
     Lagom::URL

@@ -1,4 +1,4 @@
-//! Lists, colours and dates that a page lets the browser draw.
+//! Lists, colors and dates that a page lets the browser draw.
 //!
 //! `PageInfo::picker` holds what the page asked and says that a picker is
 //! open. This keeps what you did with it so far.

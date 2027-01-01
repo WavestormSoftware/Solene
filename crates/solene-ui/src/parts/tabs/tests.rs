@@ -359,14 +359,13 @@ fn one_window_answers_an_extension_and_each_has_its_own_number() {
             serde_json::json!({"id": 6, "kind": "create", "window": 0, "urls": []}),
         ),
     );
-    let count = |rt: &Runtime<Shell>| {
-        let tabs = |key| rt.state.window(Some(key)).browser.tabs.len();
-        tabs("main") + tabs(&key)
-    };
-    let before = count(&rt);
     settle(&mut rt);
     rt.with_window(&key, settle);
-    assert_eq!(count(&rt), before + 1);
+    let keys = rt.shared_window_keys();
+    assert_eq!(keys.len(), 2, "one new window, whoever heard the request");
+    let new = keys.iter().find(|new| new.to_string() != key).unwrap();
+    let new = new.to_string();
+    rt.with_window(&new, settle);
     let answers = |wanted: u64, all: &[EngineCommand]| {
         all.iter()
             .filter(|command| matches!(command, EngineCommand::ExtensionWindowRequestDone { window_request_id, error, .. }
@@ -375,6 +374,7 @@ fn one_window_answers_an_extension_and_each_has_its_own_number() {
     };
     let all = take_commands(&commands);
     assert_eq!(answers(5, &all), 1);
+    assert_eq!(answers(6, &all), 1);
     let failed = all.iter().any(|command| {
         matches!(command, EngineCommand::ExtensionWindowRequestDone { error, .. } if !error.is_empty())
     });
@@ -611,6 +611,177 @@ fn a_tab_dropped_outside_gets_its_own_window() {
 }
 
 /// A page with its video in a window of its own, and the key of that window.
+fn extension_popup(more: serde_json::Value) -> (Runtime<Shell>, CommandLog, EventQueue, String) {
+    let (mut rt, commands, events) = app();
+    live_tab(&mut rt.state, 71);
+    rt.state.start_extensions();
+    settle(&mut rt);
+    take_commands(&commands);
+    let mut json = serde_json::json!({
+        "id": 9, "kind": "create", "window": 0, "extension": "Keys", "popup": true,
+        "urls": ["https://keys.example/passkey"], "focused": true,
+    });
+    json.as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    let event = EngineEvent::ExtensionWindowRequest {
+        request_id: 9,
+        json: json.to_string(),
+    };
+    queue(&events, event);
+    settle(&mut rt);
+    let keys = rt.shared_window_keys();
+    assert_eq!(keys.len(), 1, "no window for the popup");
+    let key = keys[0].to_string();
+    rt.with_window(&key, settle);
+    (rt, commands, events, key)
+}
+
+/// The engine made the page that a window asked for.
+fn page_arrives(rt: &mut Runtime<Shell>, key: &str, all: &[EngineCommand], events: &EventQueue) {
+    let request_id = all
+        .iter()
+        .find_map(|command| match command {
+            EngineCommand::CreateView {
+                request_id,
+                options,
+                ..
+            } if options.url == "https://keys.example/passkey" => Some(*request_id),
+            _ => None,
+        })
+        .expect("the page was not asked for");
+    queue(
+        events,
+        EngineEvent::Reply {
+            request_id,
+            reply: Ok(solene_engine::EngineReply::ViewCreated {
+                view_id: ViewId::new(90),
+            }),
+        },
+    );
+    settle(rt);
+    rt.with_window(key, settle);
+}
+
+fn window_answers(all: &[EngineCommand]) -> Vec<(u64, String, u64)> {
+    let answer = |command: &EngineCommand| match command {
+        EngineCommand::ExtensionWindowRequestDone {
+            window_request_id,
+            error,
+            window_key,
+            ..
+        } => Some((*window_request_id, error.clone(), *window_key)),
+        _ => None,
+    };
+    all.iter().filter_map(answer).collect()
+}
+
+#[test]
+fn an_extension_popup_is_a_small_window_with_only_the_page() {
+    let size = serde_json::json!({"left": 40, "top": 60, "width": 380, "height": 630});
+    let (mut rt, commands, events, key) = extension_popup(size);
+    let all = take_commands(&commands);
+    assert!(
+        window_answers(&all).is_empty(),
+        "answered before the page was there"
+    );
+    page_arrives(&mut rt, &key, &all, &events);
+    let number = 1 + (1 << crate::shell::EXTENSION_WINDOW_SHIFT);
+    let all = take_commands(&commands);
+    assert_eq!(window_answers(&all), [(9, String::new(), number)]);
+    let report = all
+        .iter()
+        .filter_map(|command| match command {
+            EngineCommand::ExtensionWindowReport { json, .. } => {
+                serde_json::from_str::<serde_json::Value>(json).ok()
+            }
+            _ => None,
+        })
+        .rfind(|report| report["window_key"] == number)
+        .expect("the window was not reported");
+    assert_eq!(report["is_popup"], true);
+    assert_eq!(report["view_ids"], serde_json::json!([90]));
+    assert_eq!(
+        report["bounds"],
+        serde_json::json!({"x": 40, "y": 60, "width": 380, "height": 630})
+    );
+    rt.with_window(&key, |rt| {
+        assert!(rt.find("popup-bar").is_some());
+        assert!(rt.find("page-surface").is_some());
+        assert!(rt.find("address").is_none(), "an address field");
+        assert!(rt.find("new-tab").is_none(), "a tab strip");
+    });
+    settle(&mut rt);
+    assert!(rt.state.window(Some("main")).other_windows.is_empty());
+    assert_eq!(rt.state.window(Some("main")).browser.tabs.len(), 2);
+}
+
+#[test]
+fn an_extension_popup_closes_when_asked_and_says_so_then() {
+    let (mut rt, commands, events, key) = extension_popup(serde_json::json!({}));
+    let all = take_commands(&commands);
+    page_arrives(&mut rt, &key, &all, &events);
+    take_commands(&commands);
+    let number: u64 = 1 + (1 << crate::shell::EXTENSION_WINDOW_SHIFT);
+    queue(
+        &events,
+        EngineEvent::ExtensionWindowRequest {
+            request_id: 10,
+            json: serde_json::json!({"id": 10, "kind": "close", "window": number}).to_string(),
+        },
+    );
+    settle(&mut rt);
+    rt.with_window(&key, settle);
+    settle(&mut rt);
+    assert!(rt.shared_window_keys().is_empty(), "the window stayed");
+    assert_eq!(
+        window_answers(&take_commands(&commands)),
+        [(10, String::new(), 0)]
+    );
+}
+
+#[test]
+fn an_extension_popup_goes_with_its_page() {
+    let (mut rt, commands, events, key) = extension_popup(serde_json::json!({}));
+    let all = take_commands(&commands);
+    page_arrives(&mut rt, &key, &all, &events);
+    queue(
+        &events,
+        EngineEvent::ViewClosed {
+            view_id: ViewId::new(90),
+        },
+    );
+    settle(&mut rt);
+    rt.with_window(&key, settle);
+    settle(&mut rt);
+    assert!(rt.shared_window_keys().is_empty(), "the window stayed");
+}
+
+#[test]
+fn a_page_that_a_popup_opens_goes_to_a_window_with_tabs() {
+    let (mut rt, commands, events, key) = extension_popup(serde_json::json!({}));
+    let all = take_commands(&commands);
+    page_arrives(&mut rt, &key, &all, &events);
+    let tab = {
+        let popup = rt.state.window_mut(Some(&key));
+        let tab = popup.browser.new_tab("https://help.example/", "Help");
+        popup.browser.set_view(tab, Some(ViewId::new(91)));
+        tab
+    };
+    rt.with_window(&key, settle);
+    settle(&mut rt);
+    assert_eq!(rt.state.window(Some(&key)).browser.tabs.len(), 1);
+    assert!(
+        rt.state
+            .window(Some("main"))
+            .browser
+            .tabs
+            .iter()
+            .any(|tab| tab.view == Some(ViewId::new(91))),
+        "{tab:?} is nowhere"
+    );
+}
+
 fn video_window() -> (Runtime<Shell>, CommandLog, EventQueue, TabId, String) {
     let (mut rt, commands, events) = app();
     let id = live_tab(&mut rt.state, 71);
@@ -741,4 +912,67 @@ fn a_page_on_the_gpu_gets_its_picture_from_the_engine() {
     );
     settle(&mut rt);
     assert!(rt.state.parts.tabs.pictures.contains_key(&id));
+}
+
+#[test]
+fn extensions_wait_until_every_restored_window_told_of_itself() {
+    use solene_store::{SessionTab, SessionWindow, Store};
+    let dir = std::env::temp_dir().join(format!("solene-two-windows-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let window = |n: u64| SessionWindow {
+        id: n,
+        tabs: vec![SessionTab {
+            id: n,
+            url: format!("https://site{n}.example/"),
+            ..SessionTab::default()
+        }],
+        ..SessionWindow::default()
+    };
+    let store = Store::open(&dir);
+    store.session().save(vec![window(1), window(2)]);
+    store.flush();
+    drop(store);
+
+    let (engine, commands, _events) = FakeEngine::new();
+    let hub = Hub::new(Box::new(engine));
+    let mut state = State::with_store(
+        hub.port(0),
+        solene_core::ConfigStore::new(dir.join("config.toml")),
+        Store::open(&dir),
+        true,
+    );
+    state.hub = Some(hub);
+    let app = crate::app::build_app(state, rune::ColorScheme::Light);
+    let mut rt = app.headless_runtime((1280.0, 800.0), Env::new(true, 1.0));
+    // The start waits for the filter lists, on another thread.
+    for _ in 0..500 {
+        settle(&mut rt);
+        if !rt.shared_window_keys().is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let key = rt.shared_window_keys()[0].to_string();
+    rt.with_window(&key, settle);
+    settle(&mut rt);
+
+    let reports: Vec<(u64, bool)> = take_commands(&commands)
+        .iter()
+        .filter_map(|command| match command {
+            EngineCommand::ExtensionWindowReport { json, .. } => {
+                let report: serde_json::Value = serde_json::from_str(json).unwrap();
+                let key = report["window_key"].as_u64().unwrap();
+                Some((key, report["is_starting"].as_bool().unwrap()))
+            }
+            _ => None,
+        })
+        .collect();
+    let second = 1 + (1 << crate::shell::EXTENSION_WINDOW_SHIFT);
+    let over = reports.iter().position(|(_, starting)| !starting);
+    let over = over.expect("extensions would wait forever");
+    assert!(over > 0, "{reports:?}");
+    let told = |key| reports[..=over].iter().any(|(window, _)| *window == key);
+    assert!(told(1) && told(second), "{reports:?}");
+    let _ = std::fs::remove_dir_all(dir);
 }

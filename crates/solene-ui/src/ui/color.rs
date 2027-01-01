@@ -1,4 +1,4 @@
-//! Choosing a colour: a square for saturation and brightness, a strip for hue.
+//! Choosing a color: a square for saturation and brightness, a strip for hue.
 
 use std::f32::consts::{FRAC_PI_2, PI};
 
@@ -69,7 +69,7 @@ pub(crate) fn parse_hex(text: &str) -> Option<u32> {
     }
 }
 
-/// The square and the strip, with the keys they get. `edit` changes the colour
+/// The square and the strip, with the keys they get. `edit` changes the color
 /// that is open now; `enter` is the Enter key on the square.
 pub(crate) fn spectrum(
     t: &ThemeTokens,
@@ -175,7 +175,7 @@ fn part(at: f32, of: f32) -> f32 {
     (at / of.max(1.0)).clamp(0.0, 1.0)
 }
 
-/// Changes the colour that is open now.
+/// Changes the color that is open now.
 type Edit<'a> = &'a dyn Fn(&mut State, &dyn Fn(Hsv) -> Hsv, &mut Tx);
 
 fn square_keys(
@@ -207,7 +207,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn colours_survive_the_way_through_hue() {
+    fn colors_survive_the_way_through_hue() {
         for rgb in (0..=0xff_ffff)
             .step_by(4_099)
             .chain([0, 0xff_ffff, 0xff_0000])

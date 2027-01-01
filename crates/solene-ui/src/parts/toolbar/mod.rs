@@ -20,7 +20,7 @@ mod problem;
 mod scenes;
 #[cfg(test)]
 mod tests;
-mod window_buttons;
+pub(crate) mod window_buttons;
 
 use rune::{Cx, El, Tx, row};
 use solene_core::Place;

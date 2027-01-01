@@ -186,7 +186,7 @@ impl State {
     pub(crate) fn toggle_pins(&mut self, ids: &[TabId]) {
         let pinned = |id: &TabId| self.browser.tab(*id).is_some_and(|tab| tab.pinned);
         let pin = !ids.iter().all(pinned);
-        // Unpinning puts a tab in front of the others, so go backwards.
+        // Unpinning puts a tab in front of the others, so go backward.
         let mut ids = ids.to_vec();
         if !pin {
             ids.reverse();
@@ -219,14 +219,14 @@ impl State {
         let Some(first) = ids.first().and_then(|id| self.browser.index_of(*id)) else {
             return;
         };
-        // The first colour that no group in this window has.
+        // The first color that no group in this window has.
         let here = self.groups_here();
-        let free = groups::COLOURS[1..]
+        let free = groups::COLORS[1..]
             .iter()
-            .chain(&groups::COLOURS[..1])
-            .find(|(name, ..)| !here.iter().any(|group| group.colour == *name));
-        let colour = free.map_or("grey", |(name, ..)| name);
-        let group = self.store.groups().add("", colour);
+            .chain(&groups::COLORS[..1])
+            .find(|(name, ..)| !here.iter().any(|group| group.color == *name));
+        let color = free.map_or("grey", |(name, ..)| name);
+        let group = self.store.groups().add("", color);
         let pinned = self.browser.tabs.iter().filter(|tab| tab.pinned).count();
         let before = self.browser.tabs[..first]
             .iter()

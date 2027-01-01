@@ -160,6 +160,17 @@ pub(crate) fn on_app_key(state: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool 
     if state.is_video_window() {
         return crate::parts::page::video::key(state, ev, tx);
     }
+    if state.is_popup_window() {
+        match action_for_key(state, ev).as_deref() {
+            // The page is all there is to close.
+            Some("tab.close") => {
+                tx.close_window();
+                return true;
+            }
+            Some(action) if !crate::parts::page::popup::knows(action) => return false,
+            _ => {}
+        }
+    }
     if crate::parts::tabs::switch_key(state, ev, tx) {
         return true;
     }

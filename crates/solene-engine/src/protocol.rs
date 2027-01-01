@@ -8,7 +8,7 @@ use solene_core::{
 use std::os::fd::OwnedFd;
 
 /// Changes with the schema. The bridge refuses to start when its hash differs.
-pub const PROTOCOL_HASH: u64 = 0xdbd00026e4208fe2;
+pub const PROTOCOL_HASH: u64 = 0x58ba83c1db90701c;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewportSize {
@@ -996,7 +996,6 @@ pub struct ContextMenuRequested {
     pub page_url: Option<String>,
     pub selected_text: Option<String>,
     pub image_can_be_copied: bool,
-    pub image_mime_type: Option<String>,
     pub has_media: bool,
     pub extension_menus_json: Option<String>,
 }
@@ -1011,7 +1010,6 @@ impl Wire for ContextMenuRequested {
         + <Option<String> as Wire>::MIN_SIZE
         + <Option<String> as Wire>::MIN_SIZE
         + <bool as Wire>::MIN_SIZE
-        + <Option<String> as Wire>::MIN_SIZE
         + <bool as Wire>::MIN_SIZE
         + <Option<String> as Wire>::MIN_SIZE;
 
@@ -1025,7 +1023,6 @@ impl Wire for ContextMenuRequested {
         self.page_url.encode(out);
         self.selected_text.encode(out);
         self.image_can_be_copied.encode(out);
-        self.image_mime_type.encode(out);
         self.has_media.encode(out);
         self.extension_menus_json.encode(out);
     }
@@ -1040,7 +1037,6 @@ impl Wire for ContextMenuRequested {
         let page_url = Wire::decode(reader)?;
         let selected_text = Wire::decode(reader)?;
         let image_can_be_copied = Wire::decode(reader)?;
-        let image_mime_type = Wire::decode(reader)?;
         let has_media = Wire::decode(reader)?;
         let extension_menus_json = Wire::decode(reader)?;
         Ok(Self {
@@ -1053,7 +1049,6 @@ impl Wire for ContextMenuRequested {
             page_url,
             selected_text,
             image_can_be_copied,
-            image_mime_type,
             has_media,
             extension_menus_json,
         })
@@ -1166,7 +1161,7 @@ pub enum PermissionOutcome {
     Block,
     Dismissed,
     Ignored,
-    Cancelled,
+    Canceled,
 }
 
 impl Wire for PermissionOutcome {
@@ -1183,7 +1178,7 @@ impl Wire for PermissionOutcome {
             2 => Self::Block,
             3 => Self::Dismissed,
             4 => Self::Ignored,
-            5 => Self::Cancelled,
+            5 => Self::Canceled,
             tag => {
                 return Err(DecodeError::UnknownTag {
                     what: "PermissionOutcome",
@@ -1650,7 +1645,7 @@ impl Wire for ScreenshotArea {
     }
 }
 
-/// Paper sizes and margins are in millimetres.
+/// Paper sizes and margins are in millimeters.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PrintOptions {
     pub path: String,
@@ -2014,7 +2009,7 @@ impl Wire for HistoryStep {
 pub struct Location {
     pub latitude: f64,
     pub longitude: f64,
-    /// In metres, like the others.
+    /// In meters, like the others.
     pub accuracy: f64,
     pub altitude: Option<f64>,
 }
@@ -3299,7 +3294,7 @@ pub enum EngineCommand {
         view_id: ViewId,
         id: Option<u32>,
     },
-    /// `0xRRGGBB`. `done` false previews the colour while the picker stays open.
+    /// `0xRRGGBB`. `done` false previews the color while the picker stays open.
     AnswerColor {
         request_id: RequestId,
         view_id: ViewId,
@@ -5483,12 +5478,12 @@ pub enum EngineEvent {
     },
     ContextMenuRequested(ContextMenuRequested),
     PermissionRequested(PermissionRequest),
-    PermissionCancelled {
+    PermissionCanceled {
         permission_id: PermissionId,
         view_id: ViewId,
     },
     AuthenticationRequested(AuthenticationRequest),
-    AuthenticationCancelled {
+    AuthenticationCanceled {
         auth_id: AuthId,
         view_id: ViewId,
     },
@@ -5569,8 +5564,20 @@ pub enum EngineEvent {
         color: u32,
     },
     DateRequested(DateRequest),
-    /// The page closed its own select, colour or date picker.
+    /// The page closed its own select, color or date picker.
     PickerClosed {
+        view_id: ViewId,
+    },
+    /// The page whose alert, question or "leave this page?" was open is gone.
+    DialogWithdrawn {
+        view_id: ViewId,
+    },
+    /// The page that asked for files is gone. An answer does nothing any more.
+    FilePickerWithdrawn {
+        view_id: ViewId,
+    },
+    /// The page asked to be printed, with `window.print()`. At most once a second.
+    PrintRequested {
         view_id: ViewId,
     },
     NotificationShown(PageNotification),
@@ -5704,8 +5711,8 @@ impl EngineEvent {
             | Self::ClipboardReadRequested { view_id, .. }
             | Self::FindInPageResult { view_id, .. }
             | Self::ZoomChanged { view_id, .. }
-            | Self::PermissionCancelled { view_id, .. }
-            | Self::AuthenticationCancelled { view_id, .. }
+            | Self::PermissionCanceled { view_id, .. }
+            | Self::AuthenticationCanceled { view_id, .. }
             | Self::FaviconChanged { view_id, .. }
             | Self::IndicatorsChanged { view_id, .. }
             | Self::LinkHovered { view_id, .. }
@@ -5714,6 +5721,9 @@ impl EngineEvent {
             | Self::FullscreenChanged { view_id, .. }
             | Self::ColorRequested { view_id, .. }
             | Self::PickerClosed { view_id, .. }
+            | Self::DialogWithdrawn { view_id, .. }
+            | Self::FilePickerWithdrawn { view_id, .. }
+            | Self::PrintRequested { view_id, .. }
             | Self::ExternalLinkRequested { view_id, .. }
             | Self::LoginFieldBlurred { view_id, .. }
             | Self::PageBlockedChanged { view_id, .. }
@@ -5890,15 +5900,15 @@ impl EngineEvent {
             },
             Self::ContextMenuRequested(value) => Self::ContextMenuRequested(value.clone()),
             Self::PermissionRequested(value) => Self::PermissionRequested(value.clone()),
-            Self::PermissionCancelled {
+            Self::PermissionCanceled {
                 permission_id,
                 view_id,
-            } => Self::PermissionCancelled {
+            } => Self::PermissionCanceled {
                 permission_id: permission_id.clone(),
                 view_id: view_id.clone(),
             },
             Self::AuthenticationRequested(value) => Self::AuthenticationRequested(value.clone()),
-            Self::AuthenticationCancelled { auth_id, view_id } => Self::AuthenticationCancelled {
+            Self::AuthenticationCanceled { auth_id, view_id } => Self::AuthenticationCanceled {
                 auth_id: auth_id.clone(),
                 view_id: view_id.clone(),
             },
@@ -5994,6 +6004,15 @@ impl EngineEvent {
             },
             Self::DateRequested(value) => Self::DateRequested(value.clone()),
             Self::PickerClosed { view_id } => Self::PickerClosed {
+                view_id: view_id.clone(),
+            },
+            Self::DialogWithdrawn { view_id } => Self::DialogWithdrawn {
+                view_id: view_id.clone(),
+            },
+            Self::FilePickerWithdrawn { view_id } => Self::FilePickerWithdrawn {
+                view_id: view_id.clone(),
+            },
+            Self::PrintRequested { view_id } => Self::PrintRequested {
                 view_id: view_id.clone(),
             },
             Self::NotificationShown(value) => Self::NotificationShown(value.clone()),
@@ -6312,7 +6331,7 @@ impl EngineEvent {
                 23u16.encode(out);
                 value.encode(out);
             }
-            Self::PermissionCancelled {
+            Self::PermissionCanceled {
                 permission_id,
                 view_id,
             } => {
@@ -6324,7 +6343,7 @@ impl EngineEvent {
                 25u16.encode(out);
                 value.encode(out);
             }
-            Self::AuthenticationCancelled { auth_id, view_id } => {
+            Self::AuthenticationCanceled { auth_id, view_id } => {
                 26u16.encode(out);
                 auth_id.encode(out);
                 view_id.encode(out);
@@ -6452,30 +6471,42 @@ impl EngineEvent {
                 49u16.encode(out);
                 view_id.encode(out);
             }
-            Self::NotificationShown(value) => {
+            Self::DialogWithdrawn { view_id } => {
                 50u16.encode(out);
+                view_id.encode(out);
+            }
+            Self::FilePickerWithdrawn { view_id } => {
+                51u16.encode(out);
+                view_id.encode(out);
+            }
+            Self::PrintRequested { view_id } => {
+                52u16.encode(out);
+                view_id.encode(out);
+            }
+            Self::NotificationShown(value) => {
+                53u16.encode(out);
                 value.encode(out);
             }
             Self::NotificationClosed { notification_id } => {
-                51u16.encode(out);
+                54u16.encode(out);
                 notification_id.encode(out);
             }
-            Self::LocationRequested => 52u16.encode(out),
+            Self::LocationRequested => 55u16.encode(out),
             Self::ExternalLinkRequested { view_id, url } => {
-                53u16.encode(out);
+                56u16.encode(out);
                 view_id.encode(out);
                 url.encode(out);
             }
             Self::LoginFieldFocused(value) => {
-                54u16.encode(out);
+                57u16.encode(out);
                 value.encode(out);
             }
             Self::LoginFieldBlurred { view_id } => {
-                55u16.encode(out);
+                58u16.encode(out);
                 view_id.encode(out);
             }
             Self::LoginSubmitted(value) => {
-                56u16.encode(out);
+                59u16.encode(out);
                 value.encode(out);
             }
             Self::PageBlockedChanged {
@@ -6483,13 +6514,13 @@ impl EngineEvent {
                 total,
                 hosts,
             } => {
-                57u16.encode(out);
+                60u16.encode(out);
                 view_id.encode(out);
                 total.encode(out);
                 hosts.encode(out);
             }
             Self::RequestsBlocked { count, private } => {
-                58u16.encode(out);
+                61u16.encode(out);
                 count.encode(out);
                 private.encode(out);
             }
@@ -6500,7 +6531,7 @@ impl EngineEvent {
                 height,
                 png,
             } => {
-                59u16.encode(out);
+                62u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
                 width.encode(out);
@@ -6514,7 +6545,7 @@ impl EngineEvent {
                 height,
                 rgba,
             } => {
-                60u16.encode(out);
+                63u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
                 width.encode(out);
@@ -6527,7 +6558,7 @@ impl EngineEvent {
                 url,
                 source,
             } => {
-                61u16.encode(out);
+                64u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
                 url.encode(out);
@@ -6539,7 +6570,7 @@ impl EngineEvent {
                 json,
                 error,
             } => {
-                62u16.encode(out);
+                65u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
                 json.encode(out);
@@ -6551,7 +6582,7 @@ impl EngineEvent {
                 entries,
                 position,
             } => {
-                63u16.encode(out);
+                66u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
                 entries.encode(out);
@@ -6562,7 +6593,7 @@ impl EngineEvent {
                 view_id,
                 state,
             } => {
-                64u16.encode(out);
+                67u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
                 state.encode(out);
@@ -6572,13 +6603,13 @@ impl EngineEvent {
                 view_id,
                 info,
             } => {
-                65u16.encode(out);
+                68u16.encode(out);
                 request_id.encode(out);
                 view_id.encode(out);
                 info.encode(out);
             }
             Self::SiteDataResult { request_id, sites } => {
-                66u16.encode(out);
+                69u16.encode(out);
                 request_id.encode(out);
                 sites.encode(out);
             }
@@ -6588,7 +6619,7 @@ impl EngineEvent {
                 bytes,
                 error,
             } => {
-                67u16.encode(out);
+                70u16.encode(out);
                 request_id.encode(out);
                 status.encode(out);
                 bytes.encode(out);
@@ -6598,7 +6629,7 @@ impl EngineEvent {
                 request_id,
                 processes,
             } => {
-                68u16.encode(out);
+                71u16.encode(out);
                 request_id.encode(out);
                 processes.encode(out);
             }
@@ -6607,12 +6638,12 @@ impl EngineEvent {
                 enabled,
                 port,
             } => {
-                69u16.encode(out);
+                72u16.encode(out);
                 request_id.encode(out);
                 enabled.encode(out);
                 port.encode(out);
             }
-            Self::ShutdownRequested => 70u16.encode(out),
+            Self::ShutdownRequested => 73u16.encode(out),
         }
     }
 
@@ -6797,7 +6828,7 @@ impl EngineEvent {
             24 => {
                 let permission_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
-                Self::PermissionCancelled {
+                Self::PermissionCanceled {
                     permission_id,
                     view_id,
                 }
@@ -6806,7 +6837,7 @@ impl EngineEvent {
             26 => {
                 let auth_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
-                Self::AuthenticationCancelled { auth_id, view_id }
+                Self::AuthenticationCanceled { auth_id, view_id }
             }
             27 => Self::FilePickerRequested(Wire::decode(reader)?),
             28 => {
@@ -6919,24 +6950,36 @@ impl EngineEvent {
                 let view_id = Wire::decode(reader)?;
                 Self::PickerClosed { view_id }
             }
-            50 => Self::NotificationShown(Wire::decode(reader)?),
+            50 => {
+                let view_id = Wire::decode(reader)?;
+                Self::DialogWithdrawn { view_id }
+            }
             51 => {
+                let view_id = Wire::decode(reader)?;
+                Self::FilePickerWithdrawn { view_id }
+            }
+            52 => {
+                let view_id = Wire::decode(reader)?;
+                Self::PrintRequested { view_id }
+            }
+            53 => Self::NotificationShown(Wire::decode(reader)?),
+            54 => {
                 let notification_id = Wire::decode(reader)?;
                 Self::NotificationClosed { notification_id }
             }
-            52 => Self::LocationRequested,
-            53 => {
+            55 => Self::LocationRequested,
+            56 => {
                 let view_id = Wire::decode(reader)?;
                 let url = Wire::decode(reader)?;
                 Self::ExternalLinkRequested { view_id, url }
             }
-            54 => Self::LoginFieldFocused(Wire::decode(reader)?),
-            55 => {
+            57 => Self::LoginFieldFocused(Wire::decode(reader)?),
+            58 => {
                 let view_id = Wire::decode(reader)?;
                 Self::LoginFieldBlurred { view_id }
             }
-            56 => Self::LoginSubmitted(Wire::decode(reader)?),
-            57 => {
+            59 => Self::LoginSubmitted(Wire::decode(reader)?),
+            60 => {
                 let view_id = Wire::decode(reader)?;
                 let total = Wire::decode(reader)?;
                 let hosts = Wire::decode(reader)?;
@@ -6946,12 +6989,12 @@ impl EngineEvent {
                     hosts,
                 }
             }
-            58 => {
+            61 => {
                 let count = Wire::decode(reader)?;
                 let private = Wire::decode(reader)?;
                 Self::RequestsBlocked { count, private }
             }
-            59 => {
+            62 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 let width = Wire::decode(reader)?;
@@ -6965,7 +7008,7 @@ impl EngineEvent {
                     png,
                 }
             }
-            60 => {
+            63 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 let width = Wire::decode(reader)?;
@@ -6979,7 +7022,7 @@ impl EngineEvent {
                     rgba,
                 }
             }
-            61 => {
+            64 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 let url = Wire::decode(reader)?;
@@ -6991,7 +7034,7 @@ impl EngineEvent {
                     source,
                 }
             }
-            62 => {
+            65 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 let json = Wire::decode(reader)?;
@@ -7003,7 +7046,7 @@ impl EngineEvent {
                     error,
                 }
             }
-            63 => {
+            66 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 let entries = Wire::decode(reader)?;
@@ -7015,7 +7058,7 @@ impl EngineEvent {
                     position,
                 }
             }
-            64 => {
+            67 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 let state = Wire::decode(reader)?;
@@ -7025,7 +7068,7 @@ impl EngineEvent {
                     state,
                 }
             }
-            65 => {
+            68 => {
                 let request_id = Wire::decode(reader)?;
                 let view_id = Wire::decode(reader)?;
                 let info = Wire::decode(reader)?;
@@ -7035,12 +7078,12 @@ impl EngineEvent {
                     info,
                 }
             }
-            66 => {
+            69 => {
                 let request_id = Wire::decode(reader)?;
                 let sites = Wire::decode(reader)?;
                 Self::SiteDataResult { request_id, sites }
             }
-            67 => {
+            70 => {
                 let request_id = Wire::decode(reader)?;
                 let status = Wire::decode(reader)?;
                 let bytes = Wire::decode(reader)?;
@@ -7052,7 +7095,7 @@ impl EngineEvent {
                     error,
                 }
             }
-            68 => {
+            71 => {
                 let request_id = Wire::decode(reader)?;
                 let processes = Wire::decode(reader)?;
                 Self::Processes {
@@ -7060,7 +7103,7 @@ impl EngineEvent {
                     processes,
                 }
             }
-            69 => {
+            72 => {
                 let request_id = Wire::decode(reader)?;
                 let enabled = Wire::decode(reader)?;
                 let port = Wire::decode(reader)?;
@@ -7070,7 +7113,7 @@ impl EngineEvent {
                     port,
                 }
             }
-            70 => Self::ShutdownRequested,
+            73 => Self::ShutdownRequested,
             tag => {
                 return Err(DecodeError::UnknownTag {
                     what: "EngineEvent",

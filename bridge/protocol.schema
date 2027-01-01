@@ -253,7 +253,6 @@ struct ContextMenuRequested {
     page_url: opt<str>
     selected_text: opt<str>
     image_can_be_copied: bool
-    image_mime_type: opt<str>
     has_media: bool
     extension_menus_json: opt<str>
 }
@@ -288,7 +287,7 @@ enum PermissionOutcome {
     Block
     Dismissed
     Ignored
-    Cancelled
+    Canceled
 }
 
 struct PermissionRequest {
@@ -388,7 +387,7 @@ enum ScreenshotArea {
     FullPage
 }
 
-/// Paper sizes and margins are in millimetres.
+/// Paper sizes and margins are in millimeters.
 struct PrintOptions {
     path: str
     paper_width: f32
@@ -470,7 +469,7 @@ struct HistoryStep {
 struct Location {
     latitude: f64
     longitude: f64
-    /// In metres, like the others.
+    /// In meters, like the others.
     accuracy: f64
     altitude: opt<f64>
 }
@@ -1060,7 +1059,7 @@ command AnswerSelect {
     id: opt<u32>
 }
 
-/// `0xRRGGBB`. `done` false previews the colour while the picker stays open.
+/// `0xRRGGBB`. `done` false previews the color while the picker stays open.
 command AnswerColor {
     view_id: view
     color: opt<u32>
@@ -1306,14 +1305,14 @@ event ContextMenuRequested(ContextMenuRequested)
 
 event PermissionRequested(PermissionRequest)
 
-event PermissionCancelled {
+event PermissionCanceled {
     permission_id: permission
     view_id: view
 }
 
 event AuthenticationRequested(AuthenticationRequest)
 
-event AuthenticationCancelled {
+event AuthenticationCanceled {
     auth_id: auth
     view_id: view
 }
@@ -1417,8 +1416,23 @@ event ColorRequested {
 
 event DateRequested(DateRequest)
 
-/// The page closed its own select, colour or date picker.
+/// The page closed its own select, color or date picker.
 event PickerClosed {
+    view_id: view
+}
+
+/// The page whose alert, question or "leave this page?" was open is gone.
+event DialogWithdrawn {
+    view_id: view
+}
+
+/// The page that asked for files is gone. An answer does nothing any more.
+event FilePickerWithdrawn {
+    view_id: view
+}
+
+/// The page asked to be printed, with `window.print()`. At most once a second.
+event PrintRequested {
     view_id: view
 }
 

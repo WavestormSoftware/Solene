@@ -116,7 +116,6 @@ fn a_context_menu_opens_over_its_own_half() {
             page_url: None,
             selected_text: None,
             image_can_be_copied: false,
-            image_mime_type: None,
             has_media: false,
             extension_menus_json: None,
         },

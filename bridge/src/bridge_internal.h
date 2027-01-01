@@ -185,17 +185,19 @@ public:
     void did_change_visited_page_title(URL::URL const& url, String const& title) override;
 
     // Everyday-basics hooks implemented in basics.cpp.
-    void request_alert(Utf16String const& message);
-    void request_confirm(Utf16String const& message);
-    void request_prompt(Utf16String const& message, Utf16String const& default_text);
+    void request_alert(URL::Origin const& origin, Utf16String const& message);
+    void request_confirm(URL::Origin const& origin, Utf16String const& message);
+    void request_prompt(URL::Origin const& origin, Utf16String const& message, Utf16String const& default_text);
     void request_set_prompt_text(Utf16String const& text);
     void request_before_unload(Function<void(bool)> answer);
     void answer_before_unload(bool leave);
     void detach_basics();
+    void dialog_withdrawn();
 
     // Implemented in page_features.cpp, pickers.cpp and media.cpp.
     void set_pending_state(Vector<u8> state) { m_pending_state = move(state); }
     void report_indicators();
+    bool save_from_context_menu(URL::URL const&, bool prompt_for_path);
     bool answer_select(Optional<u32> item_id);
     bool answer_color(Optional<Color> color, bool done);
     bool answer_date(Optional<Utf16String> value);
@@ -232,6 +234,7 @@ private:
     void report_fullscreen(bool fullscreen);
     void report_picker_closed();
     void forget_pickers();
+    String dialog_message(URL::Origin const& origin, Utf16String const& message) const;
     void detach_navigation_listener();
     void handle_navigation_load_start(URL::URL const& url);
     void handle_navigation_load_finish(URL::URL const& url);
@@ -299,9 +302,16 @@ private:
     bool m_failure_is_pending { false };
     RefPtr<Core::Timer> m_failure_deadline;
     Function<void(bool)> m_before_unload_answer;
-    Optional<u64> m_select_request;
+    // What the last context menu was about.
+    struct ContextMenu {
+        u64 id { 0 };
+        Optional<URL::URL> link;
+        Optional<URL::URL> resource;
+    };
+    ContextMenu m_context_menu;
+    bool m_select_open { false };
     Optional<Web::CompositorContextId> m_frames_context;
-    bool m_color_picker_open { false };
+    Optional<u64> m_color_picker;
     bool m_date_picker_open { false };
 
     Optional<URL::URL> m_pending_initial_url;
@@ -486,9 +496,10 @@ public:
     void notify_download(protocol::DownloadChange change, WebView::FileDownloader::Download const& download);
     void notify_download_removed(u64 id, WebView::IsPrivate is_private);
     void handle_request_permission(u64 view_id, WebView::PermissionPromptRequest const& request, WebView::PermissionPromptCallback callback);
-    void handle_cancel_permission_prompts(u64 view_id, ReadonlySpan<WebView::PermissionPromptRequest> requests);
+    void handle_cancel_permission_prompts(u64 view_id);
     void handle_request_authentication(u64 view_id, WebView::ViewImplementation::AuthenticationRequestId request_id, URL::URL const& url, WebView::ViewImplementation::NavigatesTopLevelTraversable navigates_top_level);
     void handle_cancel_authentication(u64 view_id, WebView::ViewImplementation::AuthenticationRequestId request_id);
+    void withdraw_file_pickers(u64 view_id);
     void handle_request_file_picker(u64 view_id, Web::HTML::FileFilter const& filters, Web::HTML::AllowMultipleFiles allow_multiple);
     void remove_pending_prompts_for_view(u64 view_id);
 
@@ -528,7 +539,9 @@ public:
     OwnPtr<WebView::ExtensionPopup> create_extension_popup(WebView::ViewImplementation& owner_view, String extension_id);
     OwnPtr<WebView::ExtensionSidebar> create_extension_sidebar(WebView::ViewImplementation& owner, u64 window_id, String extension_id);
     Vector<String> browser_shortcuts() const;
-    void handle_extension_window_request_from_engine(WebView::WindowRequest const& request);
+    void handle_extension_window_request_from_engine(WebView::WindowRequest const& request, WebView::ExtensionTabs::WindowRequestCallback answer);
+    void fail_extension_window_requests();
+    void report_tab_successor(u64 tab_id, Optional<u64> successor_id);
     void extension_popup_closed(u64 view_id);
     void extension_popup_changed(u64 view_id);
     void extension_popup_shown(u64 view_id);
@@ -627,6 +640,10 @@ private:
     };
     std::unordered_map<u64, ExpectedAnswer> m_expected_answers;
     u64 m_next_answer_id { 1 };
+    // What extensions asked the host's windows for, until the host answers.
+    std::unordered_map<u64, WebView::ExtensionTabs::WindowRequestCallback> m_window_requests;
+    u64 m_next_window_request_id { 1 };
+    bool m_reported_windows { false };
     std::unordered_map<u64, NonnullRefPtr<HostFetch>> m_fetches;
     bool m_report_logins { false };
 

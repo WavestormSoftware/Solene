@@ -11,7 +11,7 @@ use std::sync::Mutex;
 pub struct TabGroup {
     pub id: i64,
     pub name: String,
-    pub colour: String,
+    pub color: String,
     pub collapsed: bool,
 }
 
@@ -28,7 +28,7 @@ impl Groups {
                 let group = TabGroup {
                     id: row.get(0)?,
                     name: row.get(1)?,
-                    colour: row.get(2)?,
+                    color: row.get(2)?,
                     collapsed: row.get(3)?,
                 };
                 Ok((group.id, group))
@@ -49,12 +49,12 @@ impl Groups {
         lock(&self.groups).get(&id).cloned()
     }
 
-    pub fn add(&self, name: &str, colour: &str) -> i64 {
+    pub fn add(&self, name: &str, color: &str) -> i64 {
         let id = new_id();
         self.put(TabGroup {
             id,
             name: name.to_owned(),
-            colour: colour.to_owned(),
+            color: color.to_owned(),
             collapsed: false,
         });
         id
@@ -72,7 +72,7 @@ impl Groups {
             conn.execute(
                 "INSERT OR REPLACE INTO tab_groups (id, name, colour, collapsed)
                  VALUES (?1, ?2, ?3, ?4)",
-                params![group.id, group.name, group.colour, group.collapsed],
+                params![group.id, group.name, group.color, group.collapsed],
             )
             .map(drop)
         });

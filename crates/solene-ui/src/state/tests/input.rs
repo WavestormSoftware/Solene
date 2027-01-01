@@ -26,7 +26,7 @@ fn tab_switch_releases_held_pointer_buttons_to_the_press_view() {
             if *view_id == ViewId::new(8) && event.event_type == MouseEventType::Cancel
     )));
     assert_eq!(state.page_buttons.bits(), 0);
-    assert!(state.page_pointer_cancelled);
+    assert!(state.page_pointer_canceled);
 
     // The rest of the same drag must not deliver Move/Up to the new tab.
     let mut tx = Tx {
@@ -39,7 +39,7 @@ fn tab_switch_releases_held_pointer_buttons_to_the_press_view() {
     let mut up_drag = test_drag(Phase::Up);
     state.on_page_pointer_drag(&mut up_drag, &mut tx);
     assert!(take_commands(&commands).is_empty());
-    assert!(!state.page_pointer_cancelled);
+    assert!(!state.page_pointer_canceled);
     assert_eq!(state.page_buttons.bits(), 0);
 }
 

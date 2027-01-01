@@ -537,7 +537,7 @@ impl SmokeContext {
             EngineEvent::PermissionRequested(request) => {
                 self.permission_requests.push(request);
             }
-            EngineEvent::PermissionCancelled {
+            EngineEvent::PermissionCanceled {
                 permission_id,
                 view_id,
             } => {
@@ -546,7 +546,7 @@ impl SmokeContext {
             EngineEvent::AuthenticationRequested(request) => {
                 self.authentication_requests.push(request);
             }
-            EngineEvent::AuthenticationCancelled { auth_id, view_id } => {
+            EngineEvent::AuthenticationCanceled { auth_id, view_id } => {
                 self.authentication_cancellations.push((auth_id, view_id));
             }
             EngineEvent::FilePickerRequested(request) => {

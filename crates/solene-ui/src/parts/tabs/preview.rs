@@ -296,7 +296,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shrink_keeps_colours_and_shape() {
+    fn shrink_keeps_colors_and_shape() {
         let (w, h) = (1280u32, 1600u32);
         let mut pixels = Vec::new();
         for y in 0..h {

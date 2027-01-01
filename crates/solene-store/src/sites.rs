@@ -41,6 +41,8 @@ pub const MUTED: SiteKey<bool> = SiteKey::new("muted");
 pub const AD_BLOCKING_OFF: SiteKey<bool> = SiteKey::new("ad_blocking_off");
 pub const JAVASCRIPT: SiteKey<bool> = SiteKey::new("javascript");
 pub const DARK_MODE: SiteKey<bool> = SiteKey::new("dark_mode");
+/// `false` when Solene keeps its own colors on this site.
+pub const SITE_COLORS: SiteKey<bool> = SiteKey::new("site_colors");
 pub const NOTIFICATIONS: SiteKey<bool> = SiteKey::new("notifications");
 
 struct Value {

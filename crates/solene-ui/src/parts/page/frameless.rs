@@ -10,7 +10,9 @@ use crate::state::{State, TOOLBAR_HEIGHT};
 use crate::theme::ThemeTokens;
 use crate::ui;
 
-const EDGE: f32 = 4.0;
+/// How close to an edge the pointer has to rest. The outermost points belong to
+/// the strip that resizes the window, see `Strip`, so this reaches past it.
+const EDGE: f32 = 12.0;
 /// The pointer has to rest: crossing the edge on the way out shows nothing.
 const REST: f64 = 0.15;
 const LEAVE: f64 = 0.45;
@@ -21,12 +23,52 @@ const SLACK: f32 = 8.0;
 pub(crate) struct Frameless {
     /// `(x, y, window width)`
     pointer: Option<(f32, f32, f32)>,
+    /// The pointer is over something that isn't Solene's.
+    left: bool,
     show_at: Option<f64>,
 }
 
+/// Rune lays a strip that resizes the window over its edges, with these keys
+/// (rune-el `runtime_pods/titlebar/caption.rs` at 46d482a, `EDGES_KEY` and
+/// `SERVER_EDGES_KEY`). The window hears nothing of a pointer there, which is
+/// where one ends up that goes for an edge.
+const STRIPS: [&str; 2] = ["rune-frame-edges", "rune-resize-edges"];
+
+struct Strip {
+    top: bool,
+    left: bool,
+    right: bool,
+}
+
+impl Strip {
+    fn under_pointer(tx: &Tx) -> Self {
+        let over = |parts: &[&str]| {
+            STRIPS.iter().any(|frame| {
+                parts
+                    .iter()
+                    .any(|part| tx.is_hovered(&format!("{frame}/{part}")))
+            })
+        };
+        Self {
+            top: over(&["n", "nw-x", "nw-y", "ne-x", "ne-y"]),
+            left: over(&["w", "nw-y", "sw-y"]),
+            right: over(&["e", "ne-y", "se-y"]),
+        }
+    }
+}
+
 impl State {
+    /// The pointer came into the window or left it, for its edge or for elsewhere.
+    pub(crate) fn frameless_hover(&mut self, inside: bool, tx: &mut Tx) {
+        self.parts.page.frameless.left = !inside;
+        if self.config.layout.frameless {
+            step(self, tx.clock(), tx);
+        }
+    }
+
     pub(crate) fn frameless_pointer(&mut self, event: PointerEvent, tx: &mut Tx) {
         if self.config.layout.frameless {
+            self.parts.page.frameless.left = false;
             self.parts.page.frameless.pointer = Some((event.x, event.y, event.w));
             step(self, tx.clock(), tx);
         }
@@ -46,15 +88,17 @@ impl State {
     }
 
     /// How far the pointer is from the bars' edges, inside `reach` of one.
-    fn at_bars(&self, top: f32, side: f32) -> bool {
+    fn at_bars(&self, top: f32, side: f32, tx: &Tx) -> bool {
+        let vertical = self.config.layout.tabs == TabsLayout::Vertical;
+        let on_left = self.config.layout.sidebar_side == SidebarSide::Left;
+        if self.parts.page.frameless.left {
+            let strip = Strip::under_pointer(tx);
+            return strip.top || (vertical && if on_left { strip.left } else { strip.right });
+        }
         let Some((x, y, w)) = self.parts.page.frameless.pointer else {
             return false;
         };
-        let vertical = self.config.layout.tabs == TabsLayout::Vertical;
-        let from_side = match self.config.layout.sidebar_side {
-            SidebarSide::Left => x,
-            SidebarSide::Right => w - x,
-        };
+        let from_side = if on_left { x } else { w - x };
         y <= top || (vertical && from_side <= side)
     }
 }
@@ -63,7 +107,7 @@ fn step(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let wake = |tx: &mut Tx, at: f64| tx.wake_after(Duration::from_secs_f64((at - t).max(0.001)));
     if !s.frameless_revealed {
         s.frameless_hide_at = None;
-        if !s.at_bars(EDGE, EDGE) || s.is_page_fullscreen() || s.page_pressed() {
+        if !s.at_bars(EDGE, EDGE, tx) || s.is_page_fullscreen() || s.page_pressed() {
             s.parts.page.frameless.show_at = None;
             return false;
         }
@@ -83,7 +127,7 @@ fn step(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     } else {
         TOOLBAR_HEIGHT
     };
-    let over = s.at_bars(bars + SLACK, s.effective_sidebar_width() + SLACK);
+    let over = s.at_bars(bars + SLACK, s.effective_sidebar_width() + SLACK, tx);
     // Without a pointer, as with a pen or a script, they stay.
     if over || s.bars_busy() || s.page_size_held() || s.parts.page.frameless.pointer.is_none() {
         s.frameless_hide_at = None;

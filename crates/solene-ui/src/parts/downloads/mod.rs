@@ -13,7 +13,7 @@ use rune::{Cx, El, Tx};
 use solene_engine::{DownloadChange, DownloadEntry, DownloadStatus, EngineCommand, EngineEvent};
 use solene_store::DownloadState;
 
-pub(crate) use dialogs::{ask_files, ask_path};
+pub(crate) use dialogs::{ask_files, ask_path, forget_files};
 pub(crate) use panel::button;
 
 use crate::icons;

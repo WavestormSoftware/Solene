@@ -44,7 +44,7 @@ impl Default for ReaderStyle {
 const STYLE: &str = include_str!("reader.css");
 
 /// Inline styles are allowed because the style element needs them. The content
-/// itself is sanitised and carries none.
+/// itself is sanitized and carries none.
 const POLICY: &str = concat!(
     "default-src 'none'; img-src https: http: data:; style-src ",
     // Split because `cargo xtask check` looks for this word in safe crates.

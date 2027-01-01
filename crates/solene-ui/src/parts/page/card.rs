@@ -38,7 +38,7 @@ pub(crate) fn area(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
     let scale = cx.env().scale;
     let window = cx.window_size();
     let full = s.is_page_fullscreen();
-    let [top, right, bottom, left] = if full {
+    let [top, right, bottom, left] = if full || s.is_popup_window() {
         [0.0; 4]
     } else {
         insets(&s.config.layout)
@@ -128,7 +128,7 @@ fn half(
 ) -> El {
     let full = s.is_page_fullscreen();
     let active = s.browser.active_tab_id() == Some(id);
-    let card = s.config.layout.page_card && !full;
+    let card = s.config.layout.page_card && !full && !s.is_popup_window();
     let corner = if card {
         ui::radius(t, t.radius_card)
     } else {
@@ -260,7 +260,7 @@ fn content(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, tab: &TabState) -> El
     }
 }
 
-/// Nothing to show yet: the plain page colour, and words for a screen reader.
+/// Nothing to show yet: the plain page color, and words for a screen reader.
 fn blank(tab: &TabState) -> El {
     let loading = tab.navigation.load.is_loading();
     let page = el().key("page-blank").w_full().h_full();

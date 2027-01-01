@@ -114,7 +114,7 @@ fn five_megabytes_are_ready_soon_and_drawn_in_part() {
     let begin = std::time::Instant::now();
     let code = index(html);
     let marks = search(&code, "page");
-    // Far more than it takes, for a slow machine without optimisation.
+    // Far more than it takes, for a slow machine without optimization.
     assert!(begin.elapsed().as_secs() < 20, "{:?}", begin.elapsed());
     assert_eq!(marks.len(), MOST_MARKS);
     assert!(code.rows.len() > 70_000);

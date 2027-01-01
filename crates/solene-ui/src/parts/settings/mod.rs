@@ -450,7 +450,7 @@ fn found(s: &State, t: &ThemeTokens, mut body: El, query: &str) -> El {
         let row = ui::setting_row(
             t,
             "Your own themes",
-            "Choose every colour, corner and font.",
+            "Choose every color, corner and font.",
             go,
         );
         body = body.child(rows::titled(t, Section::Themes.label(), vec![row]));

@@ -284,7 +284,7 @@ impl Drop for RealEngine {
         } else {
             // SAFETY: Handle and reserved callback reference are uniquely
             // owned by this drop. solene_bridge_destroy shuts down and joins
-            // the engine thread and guarantees no callback runs afterwards;
+            // the engine thread and guarantees no callback runs afterward;
             // the C side's strong reference is then released exactly once.
             unsafe {
                 solene_bridge_destroy(handle);

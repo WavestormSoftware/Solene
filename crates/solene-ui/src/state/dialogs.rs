@@ -115,14 +115,14 @@ pub(crate) struct Prompt {
 
 /// Which control the user chose on a prompt. `Safe` is the focused default,
 /// `Allow`/`Extra` are the affirmative choices, and `Dismissed` is Escape or a
-/// scrim click. `Cancelled` is used when the owning tab or view goes away.
+/// scrim click. `Canceled` is used when the owning tab or view goes away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PromptChoice {
     Safe,
     Allow,
     Extra,
     Dismissed,
-    Cancelled,
+    Canceled,
 }
 
 #[derive(Clone, Copy)]
@@ -461,8 +461,8 @@ impl State {
                 ..
             } => {
                 let outcome = if *prompt_kind == PermissionPromptKind::SystemDeniedNotice {
-                    if choice == PromptChoice::Cancelled {
-                        PermissionOutcome::Cancelled
+                    if choice == PromptChoice::Canceled {
+                        PermissionOutcome::Canceled
                     } else {
                         PermissionOutcome::Dismissed
                     }
@@ -472,7 +472,7 @@ impl State {
                         PromptChoice::Extra => PermissionOutcome::AllowAlways,
                         PromptChoice::Safe => PermissionOutcome::Block,
                         PromptChoice::Dismissed => PermissionOutcome::Dismissed,
-                        PromptChoice::Cancelled => PermissionOutcome::Cancelled,
+                        PromptChoice::Canceled => PermissionOutcome::Canceled,
                     }
                 };
                 self.answer_permission(*permission_id, outcome);
@@ -566,24 +566,27 @@ impl State {
     }
 
     /// Close prompts and notices that belong to a view whose page navigated
-    /// away, crashed or closed. Pending engine questions are cancelled safely.
+    /// away, crashed or closed. Pending engine questions are canceled safely.
     pub(crate) fn prune_view_prompts(&mut self, view_id: ViewId) -> bool {
-        if !self
-            .dialogs
-            .prompts
-            .iter()
-            .any(|prompt| prompt.view_id == view_id)
-        {
+        self.prune_prompts(|prompt| prompt.view_id == view_id)
+    }
+
+    /// Close only what asks for files for a view.
+    pub(crate) fn prune_file_prompts(&mut self, view_id: ViewId) -> bool {
+        self.prune_prompts(|prompt| {
+            prompt.view_id == view_id && matches!(prompt.kind, PromptKind::FilePicker { .. })
+        })
+    }
+
+    fn prune_prompts(&mut self, goes: impl Fn(&Prompt) -> bool) -> bool {
+        if !self.dialogs.prompts.iter().any(&goes) {
             return false;
         }
-        let current_removed = self
-            .dialogs
-            .current_prompt()
-            .is_some_and(|prompt| prompt.view_id == view_id);
+        let current_removed = self.dialogs.current_prompt().is_some_and(&goes);
         let mut kept = Vec::new();
         let mut removed = Vec::new();
         for prompt in self.dialogs.prompts.drain(..) {
-            if prompt.view_id == view_id {
+            if goes(&prompt) {
                 removed.push(prompt);
             } else {
                 kept.push(prompt);
@@ -591,7 +594,7 @@ impl State {
         }
         self.dialogs.prompts = kept;
         for prompt in removed {
-            self.apply_prompt_decision(&prompt, PromptChoice::Cancelled);
+            self.apply_prompt_decision(&prompt, PromptChoice::Canceled);
         }
         if current_removed {
             self.restore_focus_after_modal_change(None);
@@ -602,7 +605,7 @@ impl State {
     pub(crate) fn prune_all_prompts(&mut self) {
         let prompts: Vec<Prompt> = std::mem::take(&mut self.dialogs.prompts);
         for prompt in prompts {
-            self.apply_prompt_decision(&prompt, PromptChoice::Cancelled);
+            self.apply_prompt_decision(&prompt, PromptChoice::Canceled);
         }
         self.dialogs.auth_inputs.clear();
         self.dialogs.path_inputs.clear();
@@ -634,7 +637,7 @@ impl State {
         }
         self.dialogs.prompts = kept;
         for prompt in removed {
-            self.apply_prompt_decision(&prompt, PromptChoice::Cancelled);
+            self.apply_prompt_decision(&prompt, PromptChoice::Canceled);
         }
         if current_removed {
             self.restore_focus_after_modal_change(None);
@@ -647,7 +650,7 @@ impl State {
         request: solene_engine::PermissionRequest,
     ) -> bool {
         let Some(tab_id) = self.tab_for_view(request.view_id) else {
-            self.answer_permission(request.permission_id, PermissionOutcome::Cancelled);
+            self.answer_permission(request.permission_id, PermissionOutcome::Canceled);
             return false;
         };
         if self.dialogs.prompts.iter().any(|prompt| {
@@ -723,7 +726,7 @@ impl State {
         true
     }
 
-    pub(crate) fn on_permission_cancelled(
+    pub(crate) fn on_permission_canceled(
         &mut self,
         permission_id: PermissionId,
         view_id: ViewId,
@@ -802,7 +805,7 @@ impl State {
         true
     }
 
-    pub(crate) fn on_authentication_cancelled(&mut self, auth_id: AuthId, view_id: ViewId) -> bool {
+    pub(crate) fn on_authentication_canceled(&mut self, auth_id: AuthId, view_id: ViewId) -> bool {
         let Some(index) = self.dialogs.prompts.iter().position(|prompt| {
             prompt.view_id == view_id
                 && matches!(
@@ -2280,7 +2283,7 @@ mod tests {
         let _ = take_commands(&commands);
         queue(
             &events,
-            EngineEvent::PermissionCancelled {
+            EngineEvent::PermissionCanceled {
                 permission_id: solene_core::PermissionId::new(7),
                 view_id: ViewId::new(3),
             },
@@ -2289,7 +2292,7 @@ mod tests {
         assert!(state.current_prompt().is_none());
         assert!(
             take_commands(&commands).is_empty(),
-            "a cancelled permission prompt must not be answered again"
+            "a canceled permission prompt must not be answered again"
         );
         let mut tx = Tx::default();
         state.allow_current_prompt(&mut tx);
@@ -2319,7 +2322,7 @@ mod tests {
             command,
             EngineCommand::AnswerPermission {
                 permission_id,
-                outcome: PermissionOutcome::Cancelled,
+                outcome: PermissionOutcome::Canceled,
                 ..
             } if *permission_id == solene_core::PermissionId::new(8)
         )));
@@ -2432,7 +2435,7 @@ mod tests {
         let _ = take_commands(&commands);
         queue(
             &events,
-            EngineEvent::AuthenticationCancelled {
+            EngineEvent::AuthenticationCanceled {
                 auth_id: solene_core::AuthId::new(6),
                 view_id: ViewId::new(3),
             },

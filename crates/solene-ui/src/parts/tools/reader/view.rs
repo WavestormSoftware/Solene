@@ -59,7 +59,7 @@ impl Look {
         Self {
             paper,
             ink,
-            // Colours mix in linear light, where dark ink fades much sooner.
+            // Colors mix in linear light, where dark ink fades much sooner.
             quiet: crate::theme::mix(ink, paper, if ink.r < paper.r { 0.14 } else { 0.4 }),
             line: ink.alpha(0.14),
             shade: ink.alpha(0.06),
@@ -405,7 +405,7 @@ fn bar(s: &State, t: &ThemeTokens) -> El {
         .map(|url| host_of_url(&url))
         .unwrap_or_default();
     let open = s.popover.as_deref() == Some(LOOK);
-    let mut look = IconButton::new(LOOK, "Text and colours", &icons::LETTERS)
+    let mut look = IconButton::new(LOOK, "Text and colors", &icons::LETTERS)
         .active(open)
         .small()
         .build(t, |s, tx| s.toggle_popover(LOOK, tx));
@@ -477,7 +477,7 @@ fn options(s: &State, t: &ThemeTokens) -> El {
     };
     col()
         .role("dialog")
-        .label("Text and colours")
+        .label("Text and colors")
         .w(sp(t, 340.0))
         .px(sp(t, 16.0))
         .py(sp(t, 10.0))

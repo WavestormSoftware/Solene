@@ -449,7 +449,7 @@ fn problem_page(
     if open {
         page = page.child(facts(t, tab, message));
     }
-    // Centred when it fits, from the top when it doesn't.
+    // Centered when it fits, from the top when it doesn't.
     col()
         .key(keys.page)
         .w_full()

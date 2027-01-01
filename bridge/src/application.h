@@ -2,8 +2,6 @@
 
 #include "bridge_internal.h"
 
-#include <AK/LexicalPath.h>
-#include <AK/StringBuilder.h>
 #include <LibCore/Directory.h>
 #include <LibGfx/VulkanContext.h>
 #include <LibWebView/Utilities.h>
@@ -35,25 +33,16 @@ public:
         return WebView::Application::ask_user_for_download_path(file);
     }
 
-    virtual ErrorOr<LexicalPath> default_path_for_downloaded_file(ByteString const& file) const override
+    virtual ErrorOr<ByteString> default_download_directory() const override
     {
         if (!m_smoke_test)
-            return WebView::Application::default_path_for_downloaded_file(file);
+            return WebView::Application::default_download_directory();
         // Smoke tests run with headless_mode set, which bypasses the path
         // prompt and saves into the default downloads directory. Keep those
         // files inside a temporary directory instead of the user's Downloads.
         auto directory = ByteString::formatted("/tmp/solene-bridge-smoke-{}-downloads", getpid());
-        auto created = Core::Directory::create(directory, Core::Directory::CreateDirectories::Yes);
-        if (created.is_error())
-            return created.release_error();
-        StringBuilder name;
-        for (size_t i = 0; i < file.length(); ++i) {
-            char ch = file.characters()[i];
-            name.append(ch == '/' || ch == '\\' || ch == 0 ? '_' : ch);
-        }
-        if (name.is_empty())
-            name.append("download"sv);
-        return LexicalPath::join(directory, name.to_byte_string());
+        TRY(Core::Directory::create(directory, Core::Directory::CreateDirectories::Yes));
+        return directory;
     }
 
 #if SOLENE_ENGINE_PATCHED

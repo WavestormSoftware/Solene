@@ -196,16 +196,16 @@ void BridgeEngine::run()
                 // checks. Site issue reports have no host hook and are never triggered. The SDK is built with
                 // LADYBIRD_ENABLE_UPDATE_CHECK=OFF, and these settings remain off if that changes.
                 auto& settings = WebView::Application::settings();
-                settings.set_crash_report_sending(WebView::CrashReportSending::NeverSend);
-                settings.set_background_networking_enabled(false);
-                settings.set_filter_list_updates_enabled(false);
-                // Solene scrolls by middle click itself.
-                auto browsing_behavior = settings.browsing_behavior();
-                browsing_behavior.enable_autoscroll = false;
-                settings.set_browsing_behavior(browsing_behavior);
-#if defined(LADYBIRD_HAS_UPDATE_CHECK)
-                settings.set_update_checks_enabled(false);
-#endif
+                // Solene scrolls by middle click and puts tabs to sleep itself.
+                settings.apply_changes(R"json({
+                    "crashReportSending": "never",
+                    "backgroundNetworking": {
+                        "enabled": false,
+                        "features": { "contentBlockerSubscriptionUpdates": false, "updateChecks": false }
+                    },
+                    "browsingBehavior": { "enableAutoscroll": false },
+                    "tabs": { "discardHiddenTabsAfterMinutes": 0 }
+                })json"sv);
                 if (auto result = settings.complete_first_run(); result.is_error())
                     warnln("solene-bridge: could not complete first-run settings: {}", result.error());
 

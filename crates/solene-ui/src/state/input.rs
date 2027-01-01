@@ -125,7 +125,7 @@ impl State {
             });
         }
         if self.page_buttons.bits() != 0 {
-            self.page_pointer_cancelled = true;
+            self.page_pointer_canceled = true;
             if let Some(view_id) = self.page_pointer_view.or_else(|| self.active_page_view()) {
                 let request_id = self.next_request();
                 let (x, y) = self.page_pointer;
@@ -241,6 +241,9 @@ impl State {
     }
 
     pub(crate) fn send_mouse_to_view(&mut self, view_id: ViewId, event: MouseInput) {
+        if event.event_type == MouseEventType::Up {
+            self.parts.page.clicked(view_id);
+        }
         let request_id = self.next_request();
         self.send_untracked(EngineCommand::MouseInput {
             request_id,
@@ -345,13 +348,13 @@ impl State {
             Phase::Down => {
                 if self.stop_autoscroll() {
                     // The click that ends it does nothing else.
-                    self.page_pointer_cancelled = true;
+                    self.page_pointer_canceled = true;
                     return;
                 }
                 match button {
                     MouseButton::Backward | MouseButton::Forward => {
                         // Up belongs to a press the page never saw.
-                        self.page_pointer_cancelled = true;
+                        self.page_pointer_canceled = true;
                         if button == MouseButton::Backward {
                             self.go_back();
                         } else {
@@ -365,13 +368,13 @@ impl State {
                 if button == MouseButton::Middle
                     && view_id.is_some_and(|view| self.start_autoscroll(view, (x, y)))
                 {
-                    self.page_pointer_cancelled = true;
+                    self.page_pointer_canceled = true;
                     return;
                 }
                 if view_id.is_some() && is_popup_activation_button(button) {
                     self.mark_user_action();
                 }
-                self.page_pointer_cancelled = false;
+                self.page_pointer_canceled = false;
                 self.page_pointer_view = view_id;
                 self.update_page_button(button, true);
                 let modifiers = input_map::key_modifiers(drag.press_mods());
@@ -390,7 +393,7 @@ impl State {
                 }
             }
             Phase::Move => {
-                if self.autoscroll_moved((x, y)) || self.page_pointer_cancelled {
+                if self.autoscroll_moved((x, y)) || self.page_pointer_canceled {
                     return;
                 }
                 let event = Self::page_mouse_event(
@@ -410,11 +413,11 @@ impl State {
             }
             Phase::Up => {
                 self.autoscroll_released();
-                if self.page_pointer_cancelled {
-                    // The gesture was already cancelled when the tab, window
+                if self.page_pointer_canceled {
+                    // The gesture was already canceled when the tab, window
                     // focus or visibility changed; do not deliver a stray Up
                     // or Move to whichever tab is active now.
-                    self.page_pointer_cancelled = false;
+                    self.page_pointer_canceled = false;
                     self.page_buttons = MouseButtons::default();
                     self.page_pointer_view = None;
                     return;
@@ -686,7 +689,7 @@ impl State {
                     .aux_input
                     .entry(view_id)
                     .or_default()
-                    .pointer_cancelled = false;
+                    .pointer_canceled = false;
                 let input = self.extensions.aux_input.entry(view_id).or_default();
                 input.pointer = (x, y);
                 input.press_view = Some(view_id);
@@ -713,12 +716,12 @@ impl State {
                 self.send_mouse_to_view(view_id, event);
             }
             Phase::Move => {
-                let (cancelled, buttons, press_view) = {
+                let (canceled, buttons, press_view) = {
                     let input = self.aux_buttons_mut(view_id);
                     input.pointer = (x, y);
-                    (input.pointer_cancelled, input.buttons, input.press_view)
+                    (input.pointer_canceled, input.buttons, input.press_view)
                 };
-                if cancelled {
+                if canceled {
                     return;
                 }
                 let event = Self::page_mouse_event(
@@ -733,15 +736,15 @@ impl State {
                 self.send_mouse_to_view(press_view.unwrap_or(view_id), event);
             }
             Phase::Up => {
-                let (cancelled, mut buttons, press_view) = {
+                let (canceled, mut buttons, press_view) = {
                     let input = self.aux_buttons_mut(view_id);
                     input.pointer = (x, y);
-                    (input.pointer_cancelled, input.buttons, input.press_view)
+                    (input.pointer_canceled, input.buttons, input.press_view)
                 };
                 let target = press_view.unwrap_or(view_id);
-                if cancelled || drag.cancelled() || drag.escaped() {
+                if canceled || drag.cancelled() || drag.escaped() {
                     let input = self.aux_buttons_mut(view_id);
-                    input.pointer_cancelled = false;
+                    input.pointer_canceled = false;
                     input.buttons = MouseButtons::default();
                     input.press_view = None;
                     let event = Self::page_mouse_event(

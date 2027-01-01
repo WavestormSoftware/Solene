@@ -221,7 +221,7 @@ fn content(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>, plan: &Plan, frame: F
             }
             Item::Line(id) => {
                 let name = groups.iter().find(|group| group.id == *id);
-                let ink = groups::colour(t, name.map_or("", |group| &group.colour));
+                let ink = groups::color(t, name.map_or("", |group| &group.color));
                 el().key(format!("group-line-{id}"))
                     .absolute(rect[0], rect[1])
                     .size(rect[2], rect[3])
@@ -285,7 +285,7 @@ pub(super) fn header(
 ) -> El {
     let id = group.id;
     let name = groups::name(group);
-    let ink = groups::colour(t, &group.colour);
+    let ink = groups::color(t, &group.color);
     let count = held.unwrap_or_else(|| s.group_tabs(id).len());
     let folded = group.collapsed || held.is_some();
     let base = row()

@@ -142,7 +142,11 @@ fn known_value(section: &str, key: &str, config: &Config) -> Option<String> {
         .find(|(name, _)| *name == key)
         .map(|(_, value)| value)
         .or_else(|| {
-            let setting = crate::settings::setting(&format!("{section}.{key}"))?;
+            let name = format!("{section}.{key}");
+            let renamed = crate::config::RENAMED.iter().find(|(now, old)| {
+                *old == key && now.split_once('.').is_some_and(|(at, _)| at == section)
+            });
+            let setting = crate::settings::setting(renamed.map_or(&name, |(now, _)| now))?;
             Some(format_value(&config.get(setting.key)))
         })
 }

@@ -1,7 +1,7 @@
-//! The start page: the sky, the search field and favourites.
+//! The start page: the sky, the search field and favorites.
 
 mod backdrop;
-mod favourites;
+mod favorites;
 mod field;
 mod frame;
 mod light;
@@ -13,7 +13,7 @@ mod tests;
 mod tiles;
 mod wave;
 
-pub(crate) use favourites::choose_image;
+pub(crate) use favorites::choose_image;
 
 use rune::{Cx, El, Tx, WakeKey};
 use solene_core::TabId;
@@ -33,7 +33,7 @@ const MINUTE: WakeKey = WakeKey::new(0x5354_4152_5430);
 pub(crate) struct Ui {
     watch: Watch,
     pub(crate) search: search::Search,
-    pub(crate) tiles: favourites::Tiles,
+    pub(crate) tiles: favorites::Tiles,
     image: backdrop::Image,
     /// The tab whose field got the keyboard when it opened.
     greeted: Option<TabId>,
@@ -92,17 +92,17 @@ impl Shown {
 pub(crate) const SCENES: &[SceneEntry] = &[
     ("start", |s| scene(s)),
     ("new-tab", |s| scene(s)),
-    ("start-favourites", |s| {
+    ("start-favorites", |s| {
         scene(s);
         let count = std::env::var("COUNT").ok().and_then(|n| n.parse().ok());
         for (name, url) in NAMES.iter().cycle().take(count.unwrap_or(6)) {
-            s.store.favourites().add(name, url, None);
+            s.store.favorites().add(name, url, None);
         }
         s.parts.start.tiles.offered.clear();
     }),
     ("start-form", |s| {
         scene(s);
-        s.parts.start.tiles.form = Some(favourites::Form {
+        s.parts.start.tiles.form = Some(favorites::Form {
             id: None,
             name: Default::default(),
             address: Default::default(),
@@ -116,11 +116,11 @@ pub(crate) const SCENES: &[SceneEntry] = &[
     ("start-private", |s| {
         scene(s);
         s.set_private_window(true);
-        favourites::opened(s);
+        favorites::opened(s);
     }),
     ("start-menu", |s| {
         scene(s);
-        s.parts.start.tiles.menu = Some((favourites::Menu::Page, None));
+        s.parts.start.tiles.menu = Some((favorites::Menu::Page, None));
     }),
     ("start-search", |s| {
         scene(s);
@@ -145,11 +145,7 @@ fn furnish(s: &mut State) {
     use solene_store::{ImportedVisit, Transition};
     let now = solene_store::now();
     let visits = [
-        (
-            "https://almanac.example/evening",
-            "The colour of evening",
-            9,
-        ),
+        ("https://almanac.example/evening", "The color of evening", 9),
         ("https://almanac.example/", "Almanac", 12),
         ("https://forge.example/rune", "Rune: layout and springs", 7),
         ("https://northern.example/", "Northern News", 5),
@@ -185,7 +181,7 @@ fn scene(s: &mut State) {
     s.new_tab();
     s.address_focused = false;
     s.parts.start.greeted = s.browser.active_tab_id();
-    favourites::opened(s);
+    favorites::opened(s);
     let midnight = 1_798_502_400 - 363 * 86_400 + (read("DAY", 95.0) * 86_400.0) as i64;
     s.parts.start.watch.stop_with(
         midnight + (read("HOUR", 18.9) * 3600.0) as i64 - 7200,
@@ -218,7 +214,7 @@ fn keep_focus(s: &mut State, tx: &mut Tx) {
     if s.parts.start.greeted != tab {
         s.parts.start.greeted = tab;
         s.parts.start.search.clear();
-        favourites::opened(s);
+        favorites::opened(s);
     }
     let free = match tx.focused() {
         None => true,

@@ -1,4 +1,4 @@
-//! Config reload, colour scheme and theme selection.
+//! Config reload, color scheme and theme selection.
 
 use super::*;
 
@@ -45,7 +45,7 @@ impl State {
         }
     }
 
-    /// Follow the transparency setting. The view keeps its solid colours until
+    /// Follow the transparency setting. The view keeps its solid colors until
     /// the window really is see-through.
     pub(crate) fn sync_transparency(&mut self, tx: &mut Tx) -> bool {
         let wanted = self.wanted_alpha(&self.theme_tokens(true)) < 1.0;
@@ -79,7 +79,7 @@ impl State {
 
     /// The theme with the window settings applied.
     pub(crate) fn tokens(&self, system_dark: bool) -> ThemeTokens {
-        let mut tokens = self.theme_tokens(system_dark);
+        let mut tokens = crate::parts::page::colors::apply(self, self.theme_tokens(system_dark));
         tokens.motion = crate::theme::Motion::from_setting(&self.config.text("appearance.motion"));
         tokens.shell_alpha = self.wanted_alpha(&tokens);
         if !self.see_through {
@@ -94,20 +94,7 @@ impl State {
         if t.dark {
             return t.clone();
         }
-        let mut dark = ThemeTokens {
-            square: t.square,
-            uppercase_mono: t.uppercase_mono,
-            spacing: t.spacing,
-            radius_window: t.radius_window,
-            radius_card: t.radius_card,
-            radius_tab: t.radius_tab,
-            radius_address: t.radius_address,
-            radius_button: t.radius_button,
-            font_sans: t.font_sans.clone(),
-            font_mono: t.font_mono.clone(),
-            motion: t.motion,
-            ..ThemeTokens::neutral_dark()
-        };
+        let mut dark = crate::theme::family(t, true);
         dark.apply_accent(&self.config.appearance.accent);
         dark
     }

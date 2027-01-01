@@ -21,8 +21,11 @@ void BridgeEngine::initialize_extensions()
             return;
         extensions_did_change(1);
     });
-    WebView::ExtensionTabs::set_ui_window_request_handler([this](WebView::WindowRequest const& request) {
-        handle_extension_window_request_from_engine(request);
+    WebView::ExtensionTabs::set_ui_window_request_handler([this](WebView::WindowRequest const& request, WebView::ExtensionTabs::WindowRequestCallback answer) {
+        handle_extension_window_request_from_engine(request, move(answer));
+    });
+    WebView::ExtensionTabs::set_ui_tab_successor_handler([this](u64 tab_id, Optional<u64> successor_id) {
+        report_tab_successor(tab_id, successor_id);
     });
     extensions_did_change(0);
 }
@@ -38,7 +41,9 @@ void BridgeEngine::shutdown_extensions()
     m_extensions_initialized = false;
     m_extension_toolbar_icons = nullptr;
     if (WebView::Application::is_initialized()) {
+        fail_extension_window_requests();
         WebView::ExtensionTabs::set_ui_window_request_handler({});
+        WebView::ExtensionTabs::set_ui_tab_successor_handler({});
         if (WebView::Application::has_extension_registry()) {
             WebView::Application::the().close_all_extension_popups();
             WebView::Application::the().close_all_extension_sidebars();
@@ -186,7 +191,7 @@ void BridgeEngine::handle(commands::ExtensionSetAllowUnsigned const& command)
         return;
     }
     WebView::Application::settings().set_config_variable(
-        WebView::ConfigVariableID::AllowUnsignedExtensions, JsonValue { command.enabled });
+        WebView::ConfigVariableID::AllowUnsignedExtensions, command.enabled ? 1 : 0);
     extensions_did_change(0);
     reply_ok(command);
 }

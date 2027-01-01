@@ -507,6 +507,48 @@ fn bars_slide_over_a_frameless_page_without_resizing_it() {
     assert!(window.resizes().is_empty());
 }
 
+/// A window that isn't maximized has a strip over its edges that resizes it.
+#[test]
+fn hidden_bars_come_when_the_pointer_rests_on_the_edge_that_resizes() {
+    let mut window = Window::with(1, |s| {
+        s.config.layout.frameless = true;
+        s.frameless_revealed = false;
+    });
+    // Rune has no public name for the type, but the first call tells it.
+    let mut sides = Default::default();
+    let core = window.rt.core_mut();
+    core.set_server_resize_edges(Some(sides));
+    (sides.top, sides.right, sides.bottom, sides.left) = (true, true, true, true);
+    core.set_server_resize_edges(Some(sides));
+    window.run(0.1);
+    for edge in [(600.0, 1.0), (1.0, 400.0), (1.0, 1.0), (600.0, 9.0)] {
+        window.rt.pointer_move(600.0, 400.0);
+        window.run(1.5);
+        assert!(window.rt.find("toolbar").is_none(), "{edge:?}");
+        // One jump, as a quick hand makes.
+        window.rt.pointer_move(edge.0, edge.1);
+        window.run(1.0);
+        assert!(window.rt.find("toolbar").is_some(), "{edge:?}");
+        window.run(2.0);
+        assert!(window.rt.find("toolbar").is_some(), "{edge:?} let go");
+    }
+    // The other edges have no bars.
+    for edge in [(1279.0, 400.0), (600.0, 799.0)] {
+        window.rt.pointer_move(600.0, 400.0);
+        window.run(1.5);
+        window.rt.pointer_move(edge.0, edge.1);
+        window.run(1.0);
+        assert!(window.rt.find("toolbar").is_none(), "{edge:?}");
+    }
+    // A pointer that leaves the window takes the bars with it.
+    window.rt.pointer_move(600.0, 1.0);
+    window.run(1.0);
+    assert!(window.rt.find("toolbar").is_some());
+    window.rt.pointer_leave();
+    window.run(1.5);
+    assert!(window.rt.find("toolbar").is_none());
+}
+
 /// How far everything that scrolls is from its start.
 fn offsets(rt: &Runtime<Shell>) -> Vec<(String, f64)> {
     let view = rt.core().semantic_view();

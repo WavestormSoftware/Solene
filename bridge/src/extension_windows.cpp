@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <utility>
 
 namespace solene {
 
@@ -42,6 +43,8 @@ StringView window_request_kind_name(WebView::WindowRequest::Kind kind)
         return "update"sv;
     case WebView::WindowRequest::Kind::RemoveWindow:
         return "close"sv;
+    case WebView::WindowRequest::Kind::RemoveTab:
+        return "remove"sv;
     }
     return "update"sv;
 }
@@ -78,6 +81,9 @@ void BridgeEngine::handle(commands::ExtensionWindowReport const& command)
     report.is_focused = root.get_bool("focused"sv).value_or(false);
     report.is_closing = root.get_bool("is_closing"sv).value_or(false);
     report.is_private = root.get_bool("is_private"sv).value_or(false);
+
+    if (auto preface = root.get_string("title_preface"sv); preface.has_value())
+        report.title_preface = *preface;
 
     if (auto state = root.get_string("state"sv); state.has_value()) {
         if (*state == "minimized"sv)
@@ -148,34 +154,65 @@ void BridgeEngine::handle(commands::ExtensionWindowReport const& command)
         reply_error(command, Failure::InvalidRequest, "window report rejected"sv);
         return;
     }
+    // Extensions wait for the tabs of the start, in every window that comes back.
+    if (!m_reported_windows && !root.get_bool("is_starting"sv).value_or(false)) {
+        m_reported_windows = true;
+        WebView::ExtensionTabs::ui_did_start();
+    }
     reply_ok(command);
 }
 
 void BridgeEngine::handle(commands::ExtensionWindowRequestDone const& command)
 {
-    if (WebView::Application::is_initialized() && WebView::Application::has_extension_registry()) {
+    if (auto it = m_window_requests.find(command.window_request_id); it != m_window_requests.end()) {
+        auto answer = std::move(it->second);
+        m_window_requests.erase(it);
         Optional<String> error;
         if (!command.error.is_empty())
             error = command.error;
         Optional<u64> window_key;
         if (command.has_window_key)
             window_key = command.window_key;
-        WebView::ExtensionTabs::window_request_done(command.window_request_id, move(error), window_key);
+        answer(move(error), window_key);
     }
     reply_ok(command);
 }
 
-void BridgeEngine::handle_extension_window_request_from_engine(WebView::WindowRequest const& request)
+void BridgeEngine::fail_extension_window_requests()
 {
-    if (m_tearing_down)
+    for (auto& [id, answer] : std::exchange(m_window_requests, {}))
+        answer("The browser is closing"_string, {});
+}
+
+void BridgeEngine::report_tab_successor(u64 tab_id, Optional<u64> successor_id)
+{
+    auto* view = find_bridge_view_for_internal(tab_id);
+    if (!view || m_tearing_down)
         return;
+    JsonObject root;
+    root.set("id"sv, 0);
+    root.set("kind"sv, "successor"sv);
+    root.set("tab"sv, view->bridge_id());
+    if (auto* successor = successor_id.has_value() ? find_bridge_view_for_internal(*successor_id) : nullptr)
+        root.set("next"sv, successor->bridge_id());
+    emit(events::ExtensionWindowRequest { .request_id = 0, .json = root.serialized() });
+}
+
+void BridgeEngine::handle_extension_window_request_from_engine(WebView::WindowRequest const& request, WebView::ExtensionTabs::WindowRequestCallback answer)
+{
+    if (m_tearing_down) {
+        answer("The browser is closing"_string, {});
+        return;
+    }
+    auto id = m_next_window_request_id++;
+    m_window_requests.emplace(id, std::move(answer));
     auto bridge_id_for = [&](u64 internal_id) -> u64 {
         auto* view = find_bridge_view_for_internal(internal_id);
         return view ? view->bridge_id() : 0;
     };
 
     JsonObject root;
-    root.set("id"sv, request.id);
+    root.set("id"sv, id);
     root.set("kind"sv, window_request_kind_name(request.kind));
     JsonArray moves;
     for (auto const& tab_move : request.moves) {
@@ -209,10 +246,12 @@ void BridgeEngine::handle_extension_window_request_from_engine(WebView::WindowRe
     if (request.height.has_value())
         root.set("height"sv, *request.height);
     root.set("drawAttention"sv, request.draw_attention);
+    if (request.title_preface.has_value())
+        root.set("titlePreface"sv, *request.title_preface);
     if (!request.extension_name.is_empty())
         root.set("extension"sv, request.extension_name);
 
-    emit(events::ExtensionWindowRequest { .request_id = request.id, .json = root.serialized() });
+    emit(events::ExtensionWindowRequest { .request_id = id, .json = root.serialized() });
 }
 
 }

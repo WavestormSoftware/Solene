@@ -1,6 +1,6 @@
 # Third-party notices
 
-Solene itself does not have a chosen licence yet (see `plan.md` section 1).
+Solene itself does not have a chosen license yet (see `plan.md` section 1).
 Until one is chosen, the notices below cover the third-party material that is
 present in this repository or will be linked into Solene.
 

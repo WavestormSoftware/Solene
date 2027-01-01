@@ -2,7 +2,7 @@
 //! result.
 //!
 //! The scripts share the page's world, so a hostile page can fake their
-//! answer. Everything that comes back is therefore sanitised again here.
+//! answer. Everything that comes back is therefore sanitized again here.
 
 mod render;
 mod sanitize;

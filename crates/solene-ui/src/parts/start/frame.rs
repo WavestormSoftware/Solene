@@ -1,10 +1,10 @@
-//! Puts the start page together: what lies behind, the field, the favourites,
+//! Puts the start page together: what lies behind, the field, the favorites,
 //! the clock and the few words of a private window.
 
 use rune::{Cx, El, PointerPress, Side, Tx, col, el, row};
 
 use super::backdrop::{self, Ground, Kind, Trouble};
-use super::favourites::{self, Menu};
+use super::favorites::{self, Menu};
 use super::light::{Ink, Light, Place};
 use super::moment::Moment;
 use super::{field, search, sky, tiles, wave};
@@ -114,9 +114,9 @@ pub(crate) fn view(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
         .children(behind);
     if !private {
         root = root
-            .on_drop_text(on_text(favourites::dropped))
+            .on_drop_text(on_text(favorites::dropped))
             .on_secondary_press(on1(|s: &mut State, at: PointerPress, tx: &mut Tx| {
-                favourites::show_menu(s, Menu::Page, Some([at.x, at.y]), tx);
+                favorites::show_menu(s, Menu::Page, Some([at.x, at.y]), tx);
             }))
             .children(foot(s, t, &moment, &ground, h));
     }
@@ -134,14 +134,14 @@ pub(crate) fn view(s: &State, t: &ThemeTokens, cx: &mut Cx<Shell>) -> El {
     if private {
         root = root.child(about_private(t, &ground, &layout, h));
     } else {
-        if s.config.on("start.favourites") {
+        if s.config.on("start.favorites") {
             let tall = tiles::height(layout.rows);
             let ink = ink_on(t, &ground, [layout.x, layout.tiles, layout.w, tall]);
             let plain = kind == Kind::Plain;
             root = root.child(tiles::view(s, &glass(ink), ink, plain, &layout));
         }
         root = root
-            .child(customise(t, &ground, w, h))
+            .child(customize(t, &ground, w, h))
             .children(match (backdrop::kind(s), image) {
                 (Kind::Image, Some(Err(trouble))) => Some(missing(t, *trouble, w)),
                 _ => None,
@@ -204,15 +204,15 @@ fn about_private(t: &ThemeTokens, ground: &Ground, layout: &Layout, h: f32) -> E
 
 /// Opens the same menu as a right click. It shows when the pointer is on the
 /// page or the keyboard is on the button.
-fn customise(t: &ThemeTokens, ground: &Ground, w: f32, h: f32) -> El {
+fn customize(t: &ThemeTokens, ground: &Ground, w: f32, h: f32) -> El {
     const SIZE: f32 = 32.0;
     let edge = 16.0;
     let [x, y] = [w - SIZE - edge, h - SIZE - edge];
     let ink = ink_on(t, ground, [x, y, SIZE, SIZE]);
     let button = el()
-        .key(CUSTOMISE)
+        .key(CUSTOMIZE)
         .role("button")
-        .label("Customise start page")
+        .label("Customize start page")
         .absolute(x, y)
         .size(SIZE, SIZE)
         .center();
@@ -223,15 +223,15 @@ fn customise(t: &ThemeTokens, ground: &Ground, w: f32, h: f32) -> El {
     };
     let button = ui::pressable(t, ui::rounded(t, button, 10.0), rest, true)
         .group_opacity(0.0, 1.0)
-        .group_focus_within(CUSTOMISE)
+        .group_focus_within(CUSTOMIZE)
         .on_press(on(|s: &mut State, tx: &mut Tx| {
-            favourites::show_menu(s, Menu::Page, None, tx);
+            favorites::show_menu(s, Menu::Page, None, tx);
         }))
         .child(ui::glyph(&icons::SLIDERS_HORIZONTAL, 16.0, ink.color));
-    ui::tooltip(t, button, "Customise".to_string(), None, Side::Left)
+    ui::tooltip(t, button, "Customize".to_string(), None, Side::Left)
 }
 
-pub(super) const CUSTOMISE: &str = "start-customise";
+pub(super) const CUSTOMIZE: &str = "start-customize";
 
 /// Says why the picture isn't there. The sky stands in for it.
 fn missing(t: &ThemeTokens, trouble: Trouble, w: f32) -> El {
@@ -260,7 +260,7 @@ fn missing(t: &ThemeTokens, trouble: Trouble, w: f32) -> El {
             "start-missing-choose",
             "Choose another",
             Tone::Normal,
-            favourites::choose_image,
+            favorites::choose_image,
         ));
     row()
         .absolute(0.0, 16.0)
@@ -274,7 +274,7 @@ pub(super) struct Layout {
     pub x: f32,
     pub y: f32,
     pub w: f32,
-    /// Top of the favourites, how many go in a row and how many rows show.
+    /// Top of the favorites, how many go in a row and how many rows show.
     pub tiles: f32,
     pub columns: usize,
     pub rows: usize,
@@ -286,7 +286,7 @@ impl Layout {
     pub(super) fn new(w: f32, h: f32, title: bool) -> Self {
         let wide = 580.0_f32.min(w - 48.0).max(200.0);
         let foot = if h < LOW { 74.0 } else { 118.0 };
-        // Low windows still need room for a row of favourites and the clock.
+        // Low windows still need room for a row of favorites and the clock.
         let gap = if h < LOW { 20.0 } else { 32.0 };
         let below = field::HEIGHT + gap;
         let y = (h * 0.36)

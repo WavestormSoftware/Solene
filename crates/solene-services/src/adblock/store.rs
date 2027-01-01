@@ -1,6 +1,6 @@
 //! Choices, downloaded lists and own rules on disk.
 
-use super::catalogue::{default_selection, find_list};
+use super::catalog::{default_selection, find_list};
 use super::download::{ListState, Refusal, Request, Response, count_rules, parse_header, validate};
 use super::rules::{RuleError, check_rules};
 use crate::url;
@@ -92,7 +92,7 @@ impl Store {
         write_atomic(&self.dir.join(STATE_FILE), text.as_bytes())
     }
 
-    /// Ids are catalogue names or hashes, so they are safe as file names.
+    /// Ids are catalog names or hashes, so they are safe as file names.
     fn list_path(&self, id: &str) -> PathBuf {
         self.dir.join(format!("{id}.txt"))
     }
@@ -108,9 +108,9 @@ impl Store {
         self.state.enabled.contains(id)
     }
 
-    /// Catalogue lists in their fixed order, then the user's own.
+    /// Catalog lists in their fixed order, then the user's own.
     pub fn entries(&self) -> Vec<Entry> {
-        let known = super::CATALOGUE.iter().map(|list| (list.id, list.name));
+        let known = super::CATALOG.iter().map(|list| (list.id, list.name));
         let custom = self
             .state
             .custom
@@ -169,7 +169,7 @@ impl Store {
                 "The address of a filter list must start with https://.",
             ));
         }
-        if let Some(known) = super::CATALOGUE.iter().find(|list| list.url == address) {
+        if let Some(known) = super::CATALOG.iter().find(|list| list.url == address) {
             self.set_enabled(known.id, true)?;
             return Ok(known.id.to_string());
         }

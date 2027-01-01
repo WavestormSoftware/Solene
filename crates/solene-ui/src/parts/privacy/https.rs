@@ -10,7 +10,7 @@ use solene_services::omnibox::{Intent, classify as classify_input, upgrade_https
 use crate::parts::page::{Problem, classify};
 use crate::state::{State, host_of_url, is_http_or_https, normalize_address_input};
 
-/// What the error page of the page part recognises.
+/// What the error page of the page part recognizes.
 const NO_SECURE_VERSION: &str = "HTTPS-only: no secure version of this site was found.";
 /// A site that sends an https page back to http this soon would go round in
 /// circles.

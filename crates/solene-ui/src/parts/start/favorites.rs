@@ -1,10 +1,10 @@
-//! What can be done with the favourites. How they look is in `tiles`.
+//! What can be done with the favorites. How they look is in `tiles`.
 
 use std::path::Path;
 
 use rune::{Drag, FileDialogOptions, FileDialogResult, Key, KeyEvent, Phase, TextEdit, Tx};
 use solene_services::omnibox::{Intent, classify, display_url};
-use solene_store::Favourite;
+use solene_store::Favorite;
 
 use crate::icons;
 use crate::shell::answer;
@@ -20,7 +20,7 @@ pub(crate) struct Tiles {
     pub menu: Option<(Menu, Option<[f32; 2]>)>,
     pub form: Option<Form>,
     pub drag: Option<Held>,
-    /// From the history, while there are no favourites. Name and address.
+    /// From the history, while there are no favorites. Name and address.
     pub offered: Vec<(String, String)>,
     /// Takes what a field still sends after its form closed.
     pub nowhere: TextEdit,
@@ -68,8 +68,8 @@ fn short_name(title: &str, url: &str) -> String {
 
 /// Look once when the page opens; the history can be long.
 pub(super) fn opened(s: &mut State) {
-    let none_yet = s.store.favourites().list().is_empty();
-    let offered = if none_yet && !s.private_window && s.config.on("start.favourites") {
+    let none_yet = s.store.favorites().list().is_empty();
+    let offered = if none_yet && !s.private_window && s.config.on("start.favorites") {
         let sites = s.store.history().top_sites(MOST_VISITED);
         sites
             .iter()
@@ -90,7 +90,7 @@ pub(super) fn add_offered(s: &mut State, at: usize, tx: &mut Tx) {
         return;
     }
     let (name, url) = tiles(s).offered.remove(at);
-    s.store.favourites().add(&name, &url, None);
+    s.store.favorites().add(&name, &url, None);
     tx.motion(s.motion().standard());
 }
 
@@ -110,8 +110,8 @@ pub(super) fn visit(s: &mut State, url: &str, tx: &mut Tx) {
     tx.focus("page-surface", false);
 }
 
-fn find(s: &State, id: i64) -> Option<Favourite> {
-    let mut list = s.store.favourites().list().into_iter();
+fn find(s: &State, id: i64) -> Option<Favorite> {
+    let mut list = s.store.favorites().list().into_iter();
     list.find(|entry| entry.id == id)
 }
 
@@ -149,9 +149,9 @@ pub(super) fn show_form(s: &mut State, id: Option<i64>, tx: &mut Tx) {
     });
     tx.focus(
         if id.is_some() {
-            "favourite-name"
+            "favorite-name"
         } else {
-            "favourite-address"
+            "favorite-address"
         },
         false,
     );
@@ -182,7 +182,7 @@ pub(super) fn save_form(s: &mut State, tx: &mut Tx) {
         if let Some(form) = &mut tiles(s).form {
             form.wrong = true;
         }
-        tx.focus("favourite-address", false);
+        tx.focus("favorite-address", false);
         return;
     };
     let title = if name.is_empty() {
@@ -192,10 +192,10 @@ pub(super) fn save_form(s: &mut State, tx: &mut Tx) {
     };
     match id.and_then(|id| find(s, id)) {
         Some(old) => {
-            s.store.favourites().edit(Favourite { title, url, ..old });
+            s.store.favorites().edit(Favorite { title, url, ..old });
         }
         None => {
-            s.store.favourites().add(&title, &url, None);
+            s.store.favorites().add(&title, &url, None);
         }
     }
     close_form(s, tx);
@@ -208,7 +208,7 @@ pub(super) fn dropped(s: &mut State, text: &str, tx: &mut Tx) {
         .map(str::trim)
         .find(|line| !line.starts_with('#'));
     let Some(url) = line.and_then(|line| address(s, line)) else {
-        s.notify(Notice::new("Only links can become favourites").icon(&icons::INFO));
+        s.notify(Notice::new("Only links can become favorites").icon(&icons::INFO));
         return;
     };
     let title = s
@@ -217,17 +217,17 @@ pub(super) fn dropped(s: &mut State, text: &str, tx: &mut Tx) {
         .page(&url)
         .map(|page| page.title.to_string());
     let name = short_name(title.as_deref().unwrap_or(""), &url);
-    s.store.favourites().add(&name, &url, None);
+    s.store.favorites().add(&name, &url, None);
     tx.motion(s.motion().standard());
 }
 
 pub(super) fn remove(s: &mut State, id: i64, tx: &mut Tx) {
-    let list = s.store.favourites().list();
+    let list = s.store.favorites().list();
     let Some(at) = list.iter().position(|entry| entry.id == id) else {
         return;
     };
     let entry = list[at].clone();
-    s.store.favourites().remove(id);
+    s.store.favorites().remove(id);
     // The keyboard stays in the row.
     match list
         .get(at + 1)
@@ -245,8 +245,8 @@ pub(super) fn remove(s: &mut State, id: i64, tx: &mut Tx) {
         Notice::new(format!("Removed {name}"))
             .icon(&icons::TRASH_2)
             .action("Undo", move |s, tx| {
-                let store = s.store.favourites();
-                let id = store.add(&entry.title, &entry.url, entry.colour.as_deref());
+                let store = s.store.favorites();
+                let id = store.add(&entry.title, &entry.url, entry.color.as_deref());
                 store.move_to(id, at);
                 tx.motion(s.motion().standard());
             }),
@@ -255,12 +255,12 @@ pub(super) fn remove(s: &mut State, id: i64, tx: &mut Tx) {
 }
 
 pub(super) fn shift(s: &mut State, id: i64, by: isize, tx: &mut Tx) {
-    let list = s.store.favourites().list();
+    let list = s.store.favorites().list();
     let Some(at) = list.iter().position(|entry| entry.id == id) else {
         return;
     };
     if let Some(to) = at.checked_add_signed(by).filter(|to| *to < list.len()) {
-        s.store.favourites().move_to(id, to);
+        s.store.favorites().move_to(id, to);
         tx.motion(s.motion().standard());
     }
 }
@@ -276,7 +276,7 @@ pub(super) fn set(
     if next.set(key, value) && !s.commit_config(next) {
         s.notify(Notice::new("The setting could not be saved").icon(&icons::INFO));
     }
-    if key == "start.favourites" {
+    if key == "start.favorites" {
         opened_keeps_menu(s);
     }
     tx.motion(s.motion().standard());
@@ -323,7 +323,7 @@ pub(crate) fn choose_image(s: &mut State, tx: &mut Tx) {
     );
 }
 
-/// Keys on a focused favourite.
+/// Keys on a focused favorite.
 pub(super) fn key(s: &mut State, id: i64, event: &KeyEvent, tx: &mut Tx) -> bool {
     match event.key {
         Key::Delete | Key::Backspace => remove(s, id, tx),
@@ -331,7 +331,7 @@ pub(super) fn key(s: &mut State, id: i64, event: &KeyEvent, tx: &mut Tx) -> bool
         Key::Right if event.mods.shift => shift(s, id, 1, tx),
         Key::Function(10) if event.mods.shift => {
             show_menu(s, Menu::Tile(id), None, tx);
-            tx.focus("favourite-open", true);
+            tx.focus("favorite-open", true);
         }
         _ => return false,
     }
@@ -346,10 +346,10 @@ pub(super) fn drag(
     drag: &mut Drag,
     tx: &mut Tx,
 ) {
-    let count = s.store.favourites().list().len();
+    let count = s.store.favorites().list().len();
     match drag.phase {
         Phase::Down => {
-            let list = s.store.favourites().list();
+            let list = s.store.favorites().list();
             if let Some(from) = list.iter().position(|entry| entry.id == id) {
                 tiles(s).drag = Some(Held {
                     id,
@@ -366,7 +366,7 @@ pub(super) fn drag(
                 return;
             };
             if held.moving && !drag.cancelled {
-                s.store.favourites().move_to(id, held.to);
+                s.store.favorites().move_to(id, held.to);
             } else if !held.moving && !drag.cancelled {
                 open(s, id, tx);
             }

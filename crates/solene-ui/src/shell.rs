@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::{Deref, DerefMut};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rune::{ClipboardContent, Cx, Drag, El, Ime, KeyEvent, TextEdit, Tx, Waker};
@@ -17,7 +18,7 @@ use solene_engine::{
 };
 use solene_store::SessionWindow;
 
-use crate::state::State;
+use crate::state::{ExtensionWindowRequestData, State, window_of_key};
 
 pub(crate) const MAIN: &str = "main";
 
@@ -87,7 +88,7 @@ impl Shell {
     }
 
     pub(crate) fn add(&mut self, key: String, state: State) {
-        let takes_over = !state.is_video_window();
+        let takes_over = state.has_tab_strip();
         self.windows.push((key, state));
         if takes_over {
             self.focused = self.windows.len() - 1;
@@ -96,7 +97,7 @@ impl Shell {
 
     /// Links from other apps and the like go to a window with tabs.
     fn has_tabs(&self, at: usize) -> bool {
-        !self.windows[at].1.is_video_window()
+        self.windows[at].1.has_tab_strip()
     }
 
     pub(crate) fn remove(&mut self, key: &str) -> Option<State> {
@@ -118,7 +119,8 @@ impl Shell {
 
     pub(crate) fn focus(&mut self, key: Option<&str>) {
         let at = self.index(key);
-        if self.has_tabs(at) {
+        // A popup has text fields, for its questions and the search in its page.
+        if !self.windows[at].1.is_video_window() {
             self.focused = at;
         }
     }
@@ -233,6 +235,7 @@ pub(crate) fn poll(shell: &mut Shell, t: f64, tx: &mut Tx) -> bool {
     let index = shell.index(key.as_deref());
     let mut changed = crate::state::poll_state(&mut shell.windows[index].1, t, tx);
     crate::parts::page::video::poll(&mut shell.windows[index].1, tx);
+    shell.windows[index].1.poll_popup(tx);
     for ask in std::mem::take(&mut shell.windows[index].1.asks) {
         shell.answer(index, ask, tx);
         changed = true;
@@ -240,7 +243,7 @@ pub(crate) fn poll(shell: &mut Shell, t: f64, tx: &mut Tx) -> bool {
     if shell.windows.len() > 1 || !shell.windows[index].1.other_windows.is_empty() {
         let others = shell.windows.iter().enumerate();
         shell.windows[index].1.other_windows = others
-            .filter(|(at, (_, state))| *at != index && !state.is_video_window())
+            .filter(|(at, (_, state))| *at != index && state.has_tab_strip())
             .map(|(_, (key, state))| {
                 let tab = state.browser.active_tab();
                 let title = tab.map_or_else(String::new, |tab| tab.title.clone());
@@ -322,6 +325,8 @@ pub(crate) enum Ask {
     Raise,
     /// Show the tab with this page, in whichever window it is.
     ShowPage(ViewId),
+    /// What an extension wants of the window, or of tabs in several.
+    Extension(Box<ExtensionWindowRequestData>),
 }
 
 /// What a new window starts with.
@@ -337,6 +342,16 @@ pub(crate) enum Open {
         owner: ViewId,
         size: (f32, f32),
     },
+    /// As an extension asked for.
+    Extension(Box<ExtensionWindowRequestData>),
+}
+
+/// The name of a window by its number.
+pub(crate) fn window_name(id: u32) -> String {
+    match id {
+        0 => MAIN.to_string(),
+        id => format!("window-{id}"),
+    }
 }
 
 impl Shell {
@@ -350,6 +365,7 @@ impl Shell {
                 let id = self.opened;
                 let mut state = self.windows[from].1.sibling(hub.port(id), id);
                 let mut video = None;
+                let mut asked = None;
                 match open {
                     Open::Empty => {}
                     Open::Tabs(tabs) => {
@@ -371,7 +387,12 @@ impl Shell {
                         }
                     }
                     Open::Url(url) => state.navigate_active(&url),
-                    Open::Session(window) => state.restore_window(window),
+                    Open::Session(window) => {
+                        state.extensions.comes_back = true;
+                        // Nothing else may ever tell it to report to extensions.
+                        state.start_extensions();
+                        state.restore_window(window);
+                    }
                     Open::Video { view, owner, size } => {
                         if !hub.has_view(view) {
                             // It ended before it had a window.
@@ -381,19 +402,46 @@ impl Shell {
                         state.adopt_video(view, owner, &hub);
                         video = Some(size);
                     }
+                    Open::Extension(request) => {
+                        let from = &mut self.windows[from].1;
+                        let tab = request.tab.and_then(|view| from.tab_for_view(view));
+                        let was_last = from.browser.tabs.len() == 1;
+                        let moved = tab.and_then(|tab| from.detach_tab(tab));
+                        if request.tab.is_some() && moved.is_none() {
+                            from.reply_extension_window_request(request.id, "Unknown tab", None);
+                            hub.close(id);
+                            return;
+                        }
+                        if moved.is_some() && was_last {
+                            tx.close_window();
+                        }
+                        state.open_for_extension(&request, moved, &hub);
+                        asked = Some(request);
+                    }
                 }
                 if let Some(waker) = &self.waker {
                     state.install_render_waker(waker.clone());
                 }
-                let key = format!("window-{id}");
+                let key = window_name(id);
+                let front = self.focused;
                 self.add(key.clone(), state);
                 if let Some(size) = video {
                     tx.open_shared_window(crate::app::video_spec(key, size));
                     return;
                 }
+                if let Some(request) = asked {
+                    self.focused = front;
+                    let state = &self.windows[self.windows.len() - 1].1;
+                    tx.open_shared_window(crate::app::extension_spec(key, state, &request));
+                    return;
+                }
                 let geometry = self.windows[self.focused].1.geometry;
                 tx.open_shared_window(crate::app::window_spec(key, geometry));
             }
+            Ask::Extension(request) if request.kind == "move" => {
+                self.move_for_extension(from, &request, tx);
+            }
+            Ask::Extension(request) => self.windows[from].1.change_for_extension(&request, tx),
             Ask::Raise => tx.focus_window(self.windows[from].0.clone()),
             Ask::ShowPage(view) => {
                 for (key, state) in &mut self.windows {
@@ -422,6 +470,43 @@ impl Shell {
         }
     }
 
+    /// Move tabs to other windows, each to its place there.
+    fn move_for_extension(
+        &mut self,
+        from: usize,
+        request: &ExtensionWindowRequestData,
+        tx: &mut Tx,
+    ) {
+        let name = self.windows[from].0.clone();
+        let mut left = self.windows[from].1.browser.tabs.len();
+        let mut problem = "";
+        for step in &request.moves {
+            let to = window_name(window_of_key(step.window));
+            let is_target = |(key, state): &(String, State)| *key == to && state.has_tab_strip();
+            if !self.windows.iter().any(is_target) {
+                problem = "Tabs can only be moved between normal windows";
+                continue;
+            }
+            let source = &self.windows[from].1;
+            let tab = step.tab.and_then(|view| source.tab_for_view(view));
+            let moved = tab.and_then(|tab| self.move_tab(&name, &to, tab));
+            let Some(tab) = moved else {
+                problem = "Unknown tab";
+                continue;
+            };
+            left -= 1;
+            let target = self.window_mut(Some(&to));
+            target.browser.move_tab(tab, step.index);
+            target.extensions.pending_moved_view = step.tab;
+            target.force_extension_window_report();
+        }
+        let source = &mut self.windows[from].1;
+        source.reply_extension_window_request(request.id, problem, None);
+        if left == 0 {
+            tx.close_window();
+        }
+    }
+
     /// Save everything and stop the engine. Runs on every way out.
     fn leave(&mut self) {
         for (_, state) in &mut self.windows {
@@ -429,7 +514,7 @@ impl Shell {
             state.save_session_on_exit();
             state.save_theme();
         }
-        if let Some((_, state)) = self.windows.iter_mut().find(|(_, s)| !s.is_video_window()) {
+        if let Some((_, state)) = self.windows.iter_mut().find(|(_, s)| s.has_tab_strip()) {
             crate::parts::privacy::on_exit(state);
         }
         for (_, state) in &mut self.windows {
@@ -462,6 +547,8 @@ pub(crate) struct Hub {
     routes: Mutex<Routes>,
     /// What each open window would restore.
     sessions: Mutex<BTreeMap<u32, SessionWindow>>,
+    /// Windows of the last session that extensions don't know yet.
+    coming_back: AtomicUsize,
 }
 
 impl Hub {
@@ -470,6 +557,7 @@ impl Hub {
             engine,
             routes: Mutex::default(),
             sessions: Mutex::default(),
+            coming_back: AtomicUsize::new(0),
         })
     }
 
@@ -479,6 +567,23 @@ impl Hub {
             hub: Arc::clone(self),
             window,
         })
+    }
+
+    /// So many more windows of the last session open now.
+    pub(crate) fn expect_windows(&self, count: usize) {
+        self.coming_back.fetch_add(count, Ordering::Relaxed);
+    }
+
+    pub(crate) fn expected_window_came(&self) {
+        let _ = self
+            .coming_back
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                count.checked_sub(1)
+            });
+    }
+
+    pub(crate) fn expects_windows(&self) -> bool {
+        self.coming_back.load(Ordering::Relaxed) > 0
     }
 
     pub(crate) fn close(&self, window: u32) {
@@ -495,6 +600,11 @@ impl Hub {
     /// Leave a window out of what concerns every window.
     pub(crate) fn hear_only_own_views(&self, window: u32) {
         self.routes().quiet.insert(window);
+    }
+
+    /// The window with tabs that the user was in last.
+    pub(crate) fn front_window(&self) -> Option<u32> {
+        self.routes().front()
     }
 
     pub(crate) fn came_to_front(&self, window: u32) {
@@ -542,8 +652,7 @@ impl Routes {
         let moved = request.moves.iter().find_map(|step| step.tab);
         let tab = request.tab.or(moved);
         let shown_in = tab.and_then(|view| self.views.get(&view).copied());
-        let named =
-            (request.window != 0).then_some((request.window >> EXTENSION_WINDOW_SHIFT) as u32);
+        let named = (request.window != 0).then_some(window_of_key(request.window));
         shown_in.or(named)
     }
 

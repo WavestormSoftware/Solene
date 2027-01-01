@@ -7,7 +7,7 @@ use std::f64::consts::PI;
 
 pub(super) const DAY: i64 = 86_400;
 
-/// Sun centre at rise and set: refraction plus half the disc.
+/// Sun center at rise and set: refraction plus half the disc.
 pub(super) const HORIZON: f64 = -0.833;
 pub(super) const CIVIL: f64 = -6.0;
 
@@ -36,7 +36,7 @@ fn wrap(angle: f64) -> f64 {
     (angle + PI).rem_euclid(2.0 * PI) - PI
 }
 
-/// Height of the sun's centre in degrees, without refraction.
+/// Height of the sun's center in degrees, without refraction.
 pub(super) fn elevation(unix: i64, place: &Place) -> f64 {
     let sun = sun_at(unix as f64);
     let latitude = place.latitude.to_radians();

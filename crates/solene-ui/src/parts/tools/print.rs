@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 
 use rune::{El, FileDialogOptions, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, row};
-use solene_engine::{EngineCommand, EngineError, PrintOptions};
+use solene_core::ViewId;
+use solene_engine::{EngineCommand, EngineError, EngineEvent, PrintOptions};
 use solene_services::pdf::{self, Headers, page_ranges};
 use solene_services::sun::{Zone, date_text};
 
@@ -14,7 +15,7 @@ use crate::state::{Notice, State};
 use crate::theme::ThemeTokens;
 use crate::ui::{self, Field, Slide, Tone};
 
-/// Name, the name CUPS uses, and millimetres.
+/// Name, the name CUPS uses, and millimeters.
 const PAPERS: [(&str, &str, &str, f32, f32); 6] = [
     ("a4", "A4", "A4", 210.0, 297.0),
     ("a3", "A3", "A3", 297.0, 420.0),
@@ -27,6 +28,8 @@ const MARGINS: [(&str, &str); 3] = [("normal", "Normal"), ("small", "Small"), ("
 
 pub(super) struct Print {
     open: bool,
+    /// The page that asked for it with `window.print()`.
+    asked: Option<ViewId>,
     paper: String,
     landscape: bool,
     margin: &'static str,
@@ -41,6 +44,7 @@ impl Default for Print {
     fn default() -> Self {
         Self {
             open: false,
+            asked: None,
             paper: usual_paper(&calendar::system_locale()).into(),
             landscape: false,
             margin: "normal",
@@ -95,7 +99,7 @@ impl Print {
             .unwrap_or(&PAPERS[0])
     }
 
-    /// In millimetres.
+    /// In millimeters.
     fn margin(&self) -> f32 {
         match self.margin {
             "none" => 0.0,
@@ -124,6 +128,25 @@ impl Print {
 
 pub(super) fn is_open(s: &State) -> bool {
     s.parts.tools.print.open
+}
+
+pub(super) fn event(s: &mut State, event: &EngineEvent) -> bool {
+    let EngineEvent::PrintRequested { view_id } = event else {
+        return false;
+    };
+    // Only the page in front may open a dialog, and not over one that is open.
+    let wanted = shown_view(s) == Some(*view_id) && !is_open(s);
+    if wanted {
+        s.parts.tools.print.asked = Some(*view_id);
+    }
+    wanted
+}
+
+pub(super) fn poll(s: &mut State, tx: &mut Tx) {
+    let asked = s.parts.tools.print.asked.take();
+    if asked.is_some() && asked == shown_view(s) && !is_open(s) {
+        start(s, tx);
+    }
 }
 
 pub(super) fn start(s: &mut State, tx: &mut Tx) {
@@ -371,12 +394,12 @@ pub(super) fn overlay(s: &State, t: &ThemeTokens) -> Option<El> {
     ));
     rows.push(ui::setting_row(
         t,
-        "Background colours and images",
+        "Background colors and images",
         "",
         ui::switch(
             t,
             "print-backgrounds",
-            "Background colours and images",
+            "Background colors and images",
             print.backgrounds,
             |s, on, _| s.parts.tools.print.backgrounds = on,
         ),
@@ -518,6 +541,18 @@ mod tests {
     }
 
     #[test]
+    fn the_page_in_front_can_ask_to_be_printed() {
+        let mut rt = Rt::with_page(5);
+        for (view, opens) in [(6, false), (5, true)] {
+            let view_id = ViewId::new(view);
+            rt.tell(EngineEvent::PrintRequested { view_id });
+            rt.change(poll);
+            rt.wait();
+            assert_eq!(rt.shows("print-dialog"), opens);
+        }
+    }
+
+    #[test]
     fn a_page_is_saved_under_its_title() {
         let mut rt = Rt::with_page(5);
         rt.act("page.print");
@@ -585,7 +620,7 @@ mod tests {
     }
 
     #[test]
-    fn a_printer_gets_a_file_that_is_gone_afterwards() {
+    fn a_printer_gets_a_file_that_is_gone_afterward() {
         let mut rt = Rt::with_page(5);
         rt.act("page.print");
         rt.wait();

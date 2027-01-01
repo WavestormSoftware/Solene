@@ -572,7 +572,6 @@ pub(super) fn scene(s: &mut State, example: Example) {
         }),
         selected_text: text.then(|| "the first graphical web browser".to_string()),
         image_can_be_copied: matches!(example, Example::Image),
-        image_mime_type: None,
         has_media: matches!(example, Example::Media),
         extension_menus_json: matches!(example, Example::Page).then(|| {
             r#"[{"extension_name":"Dark Reader","items":[

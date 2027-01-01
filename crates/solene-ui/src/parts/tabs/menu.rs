@@ -250,19 +250,19 @@ fn tab_menu<'t>(s: &State, t: &'t ThemeTokens, id: TabId) -> Option<Menu<'t>> {
 
 fn group_menu<'t>(s: &State, t: &'t ThemeTokens, id: i64) -> Menu<'t> {
     let group = s.groups_here().into_iter().find(|group| group.id == id);
-    let current = group.map_or(String::new(), |group| group.colour);
+    let current = group.map_or(String::new(), |group| group.color);
     let mut swatches = rune::row()
-        .key("group-colours")
+        .key("group-colors")
         .role("radiogroup")
-        .label("Colour")
+        .label("Color")
         .h(36.0)
         .px(ui::sp(t, 6.0))
         .gap(4.0)
         .center_y()
         .focus_group();
-    for (name, label, _) in groups::COLOURS {
+    for (name, label, _) in groups::COLORS {
         let chosen = name == current;
-        let ink = groups::colour(t, name);
+        let ink = groups::color(t, name);
         let mut dot = rune::el()
             .size(16.0, 16.0)
             .center()
@@ -272,7 +272,7 @@ fn group_menu<'t>(s: &State, t: &'t ThemeTokens, id: i64) -> Menu<'t> {
             dot = dot.child(ui::glyph(&icons::CHECK, 11.0, t.raised));
         }
         let cell = rune::el()
-            .key(format!("group-colour-{name}"))
+            .key(format!("group-color-{name}"))
             .role("radio")
             .label(label)
             .checked(chosen)
@@ -285,7 +285,7 @@ fn group_menu<'t>(s: &State, t: &'t ThemeTokens, id: i64) -> Menu<'t> {
             true,
         )
         .on_press(on(move |s, tx| {
-            s.change_group(id, |group| group.colour = name.to_string());
+            s.change_group(id, |group| group.color = name.to_string());
             tx.motion(s.motion().quick());
         }))
         .child(dot);

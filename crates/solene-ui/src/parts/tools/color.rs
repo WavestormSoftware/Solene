@@ -1,4 +1,4 @@
-//! The colour picker of a page.
+//! The color picker of a page.
 
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row};
 use solene_engine::EngineCommand;
@@ -37,7 +37,7 @@ impl Open {
         let rgb = self.now.rgb();
         let [square, hues] = ui::spectrum(t, [KEY, "color-hue"], self.now, change, done);
         let wrong = parse_hex(&self.field.text).is_none();
-        let field = Field::new("color-hex", "Hex colour", &self.field)
+        let field = Field::new("color-hex", "Hex color", &self.field)
             .hint("#rrggbb")
             .build(t, slot, |s, _| typed(s), field_key);
         let swatch = el()
@@ -46,7 +46,7 @@ impl Open {
             .border(1.0, t.divider);
         let mut body = col()
             .role("dialog")
-            .label("Choose a colour")
+            .label("Choose a color")
             .padding(sp(t, 12.0))
             .gap(sp(t, 12.0))
             .child(square)
@@ -101,7 +101,7 @@ impl Open {
     }
 }
 
-/// Another colour, shown on the page at once.
+/// Another color, shown on the page at once.
 fn change(s: &mut State, to: &dyn Fn(Hsv) -> Hsv, _tx: &mut Tx) {
     let Some((_, Picker::Color(open))) = picker::open_mut(s) else {
         return;

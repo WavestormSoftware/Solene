@@ -3,11 +3,13 @@
 
 mod autoscroll;
 mod card;
+pub(crate) mod colors;
 mod frameless;
 mod fullscreen;
 mod layout;
 mod link;
 mod loading;
+pub(crate) mod popup;
 mod problems;
 mod scenes;
 mod split;
@@ -16,7 +18,7 @@ mod tests;
 pub(crate) mod video;
 
 use rune::{Cx, El, Tx};
-use solene_core::{TabId, Value};
+use solene_core::{TabId, Value, ViewId};
 use solene_engine::EngineEvent;
 
 use crate::shell::Shell;
@@ -32,6 +34,7 @@ pub(crate) use problems::{Problem, classify};
 #[derive(Default)]
 pub(crate) struct Ui {
     layout: layout::Layout,
+    colors: colors::Colors,
     split: split::Split,
     lines: loading::Lines,
     problems: problems::Problems,
@@ -41,6 +44,17 @@ pub(crate) struct Ui {
     frameless: frameless::Frameless,
     /// The page under the pointer. Keys go to the active one.
     pub(crate) pointed: Option<TabId>,
+}
+
+impl Ui {
+    /// The user pressed something in this page, which can change its colors.
+    pub(crate) fn clicked(&mut self, view: ViewId) {
+        self.colors.clicked(view);
+    }
+
+    pub(crate) fn forget_colors(&mut self) {
+        self.colors.forget();
+    }
 }
 
 pub(crate) const SCENES: &[SceneEntry] = scenes::SCENES;
@@ -70,6 +84,7 @@ pub(crate) fn action(s: &mut State, action: &str, tx: &mut Tx) -> bool {
 
 pub(crate) fn event(s: &mut State, event: &EngineEvent) -> bool {
     problems::event(s, event);
+    colors::event(s, event);
     false
 }
 
@@ -86,6 +101,7 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     changed |= shown;
     changed |= frameless::poll(s, t, tx);
+    changed |= colors::poll(s, t, tx);
     changed
 }
 

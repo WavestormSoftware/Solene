@@ -14,7 +14,6 @@ fn request(kind: ContextMenuKind) -> ContextMenuRequested {
         page_url: Some("https://example.com/article".into()),
         selected_text: None,
         image_can_be_copied: false,
-        image_mime_type: None,
         has_media: false,
         extension_menus_json: None,
     }

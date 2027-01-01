@@ -18,7 +18,7 @@ const LIST: &str = "start-suggestions";
 /// Solid enough for the text at any hour, thin enough to feel the sky.
 pub(super) fn ground(t: &ThemeTokens) -> Color {
     if t.square {
-        // Theme files can give fields a see-through colour.
+        // Theme files can give fields a see-through color.
         crate::theme::blend(t.address_bg, t.page_card_bg).alpha(0.94)
     } else if t.dark {
         super::light::hex(0x171922).alpha(0.74)

@@ -18,7 +18,7 @@ const UNDO_STEPS: usize = 200;
 const SAVE_AFTER: f64 = 0.25;
 const LONGEST_NAME: usize = 60;
 
-/// A colour somebody can choose.
+/// A color somebody can choose.
 struct Paint {
     field: &'static str,
     name: &'static str,
@@ -101,7 +101,7 @@ const CORNERS: [(&str, &str, i64); 5] = [
     ("radius_button", "Buttons and fields", 16),
 ];
 
-/// The colour that is being chosen.
+/// The color that is being chosen.
 struct Choice {
     field: &'static str,
     glass: bool,
@@ -161,7 +161,7 @@ pub(super) struct Editor {
 const TEXTS: [&str; 3] = ["theme-name", "theme-font-sans", "theme-font-mono"];
 
 pub(super) fn finds(query: &str) -> bool {
-    "theme creator your own themes colours colors corners radius rounded fonts grid capitals custom"
+    "theme creator your own themes colors colors corners radius rounded fonts grid capitals custom"
         .contains(query)
 }
 
@@ -244,7 +244,7 @@ pub(super) fn set_color(s: &mut State, field: &'static str, color: String) {
     });
 }
 
-/// A dark page needs the colours of a dark theme around it, and the other way
+/// A dark page needs the colors of a dark theme around it, and the other way
 /// round.
 fn match_ground(file: &mut ThemeFileConfig) {
     let page = file.colors.get("page_card_bg");
@@ -263,7 +263,7 @@ fn pinned(file: &ThemeFileConfig) -> Option<bool> {
     file.dark.or(dark_base)
 }
 
-/// Another colour in the open chooser, shown everywhere at once.
+/// Another color in the open chooser, shown everywhere at once.
 fn choose(s: &mut State, to: impl FnOnce(&mut Choice)) {
     let Some(choice) = &mut s.parts.settings.creator.choice else {
         return;
@@ -277,14 +277,14 @@ fn recolor(s: &mut State, to: &dyn Fn(Hsv) -> Hsv, _: &mut Tx) {
     choose(s, |choice| {
         choice.now = to(choice.now);
         choice.hex = TextEdit::new(ui::hex(choice.now.rgb()));
-        // A colour nobody can see is no answer to choosing one.
+        // A color nobody can see is no answer to choosing one.
         if choice.opacity == 0 {
             choice.opacity = 100;
         }
     });
 }
 
-/// Move faint text towards black or white until it can be read.
+/// Move faint text toward black or white until it can be read.
 fn make_readable(s: &mut State, dark: bool, tx: &mut Tx) {
     let Some(mut next) = file(s).cloned() else {
         return;
@@ -586,13 +586,9 @@ fn editor(s: &State, t: &ThemeTokens, file: &ThemeFileConfig) -> Vec<El> {
     main.extend(paints(MAIN));
     let mut all = vec![super::rows::titled(t, "This theme", vec![name_row(s, t)])];
     all.extend(warning(s, t, &look, file));
-    all.push(super::rows::titled(t, "Colours", main));
+    all.push(super::rows::titled(t, "Colors", main));
     let more = s.parts.settings.creator.more;
-    let title = if more {
-        "Fewer colours"
-    } else {
-        "More colours"
-    };
+    let title = if more { "Fewer colors" } else { "More colors" };
     all.push(
         row().child(
             ui::button(t, "theme-more", title, Tone::Normal, |s, tx| {
@@ -741,7 +737,7 @@ fn ground(t: &ThemeTokens, file: &ThemeFileConfig) -> El {
             });
         },
     );
-    let note = "Fills in the colours you don't choose. Auto follows your system.";
+    let note = "Fills in the colors you don't choose. Auto follows your system.";
     ui::setting_row(t, "Starts from", note, control)
 }
 
@@ -846,7 +842,7 @@ fn chooser(t: &ThemeTokens, choice: &Choice, name: &str) -> El {
     let keys = ["theme-picker-square", "theme-picker-hue"];
     let spectrum = ui::spectrum(t, keys, choice.now, recolor, |s, tx| s.close_popover(tx));
     let wrong = ui::parse_hex(&choice.hex.text).is_none();
-    let field = Field::new("theme-picker-hex", "Hex colour", &choice.hex)
+    let field = Field::new("theme-picker-hex", "Hex color", &choice.hex)
         .hint("#rrggbb")
         .error(wrong.then_some("Six letters or digits, such as #ff8a5c"))
         .build(

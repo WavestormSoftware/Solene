@@ -28,12 +28,12 @@ fn sidebar_width_clamps_drags_and_snaps() {
     assert_eq!(state.effective_sidebar_width(), 200.0);
 
     // The layout, and with it the page, changes once: when the grip is let go.
-    let drag = |state: &mut State, dx: f32, cancelled: bool| {
+    let drag = |state: &mut State, dx: f32, canceled: bool| {
         let before = state.effective_sidebar_width();
         state.sidebar_drag_start();
         state.sidebar_drag_to(dx);
         assert_eq!(state.effective_sidebar_width(), before);
-        state.sidebar_drag_end(cancelled, &mut Tx::default());
+        state.sidebar_drag_end(canceled, &mut Tx::default());
         state.effective_sidebar_width()
     };
     assert_eq!(drag(&mut state, 100.0, false), 300.0);

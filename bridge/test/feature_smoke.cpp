@@ -58,6 +58,35 @@ char const* const FEATURES_PAGE = R"html(<!doctype html><title>Features</title>
 <button style="top:250px" onclick="onbeforeunload=e=>e.preventDefault(); document.title='guarded'">guard</button>
 <script>document.onfullscreenchange=()=>document.title='fullscreen:'+!!document.fullscreenElement</script>)html";
 
+// Each frame is of another site than the page, so it has a process of its own.
+char const* const PICKERS_PAGE = R"html(<!doctype html><title>Pickers</title>
+<style>body{margin:0} iframe{position:fixed;left:0;width:300px;height:100px;border:0}</style>
+<iframe id=first style="top:0"></iframe><iframe id=second style="top:200px"></iframe>
+<script>let loaded = 0;
+for (const frame of document.querySelectorAll('iframe')) {
+  frame.onload = () => { if (++loaded == 2) document.title = 'ready'; };
+  frame.src = 'http://localhost:' + location.port + '/asks-file';
+}
+onmessage = event => event.data == 'open' ? first.remove() : document.title = event.data;</script>)html";
+
+char const* const FILE_PAGE = R"html(<!doctype html><style>body{margin:0} input{width:300px;height:100px}</style>
+<input type=file onchange="parent.postMessage('files:' + files.length, '*')">
+<script>onclick = () => setTimeout(() => parent.postMessage('open', '*'), 300)</script>)html";
+
+// An answer for a page that is gone must not hand the files to the next page that asks.
+void check_withdrawn_pickers(Host& host, Server& server)
+{
+    auto view = host.open(server.url("/pickers"));
+    host.title(view, "ready");
+    host.click(view, 50, 50);
+    auto picker = host.expect<events::FilePickerRequested>("the file picker").value;
+    host.expect<events::FilePickerWithdrawn>("the end of the file picker", [&](auto const& event) { return event.view_id == view; });
+    Vector<String> paths;
+    paths.append("/etc/hostname"_string);
+    host.run_invalid("files for a page that is gone", commands::AnswerFilePicker { .picker_id = picker.picker_id, .paths = paths });
+    host.run_ok("close", commands::CloseView { .view_id = view });
+}
+
 char const* const DATA_PAGE = R"html(<!doctype html><title>Data</title><script>
 document.title = 'had:' + document.cookie + ':' + localStorage.getItem('k');
 document.cookie = 'a=1; path=/; max-age=9999'; localStorage.setItem('k', 'v');</script>)html";
@@ -356,6 +385,14 @@ void check_with_a_profile(Host& host, Server& server)
         host.expect<events::ExternalLinkRequested>(link.second, [&](auto const& event) { return event.view_id == view && to_std(event.url) == link.second; });
     }
 
+    host.go(view, server.url("/prints"));
+    host.expect<events::PrintRequested>("the page that prints itself", [&](auto const& event) { return event.view_id == view; });
+
+    // A name that no file system takes ends the download, not the browser.
+    host.run_ok("saving", commands::DownloadUrl { .view_id = view, .url = text(server.url("/prints")), .prompt_for_path = true });
+    auto path = host.expect<events::DownloadPathRequested>("the question where to save").path_id;
+    host.run_ok("a name that is too long", commands::AnswerDownloadPath { .path_id = path, .path = text("/tmp/" + std::string(300, 'a')) });
+
     host.go(view, server.url("/store"));
     host.title(view, "stored");
     // The engine writes to its database a moment later.
@@ -400,6 +437,9 @@ int main(int argc, char** argv)
     // Lives until the end: its threads never stop.
     static Server server { {
         { "/features", { .headers = "Cache-Control: max-age=600\r\n", .body = FEATURES_PAGE } },
+        { "/prints", { .body = "<!doctype html><script>onload = () => print()</script>" } },
+        { "/pickers", { .body = PICKERS_PAGE } },
+        { "/asks-file", { .body = FILE_PAGE } },
         { "/other", Response { .body = "<!doctype html><title>Other</title><p>text" } },
         { "/data", Response { .body = DATA_PAGE } },
         { "/notify", Response { .body = NOTIFY_PAGE } },
@@ -450,6 +490,7 @@ int main(int argc, char** argv)
     } else {
         run("failures", [&] { check_failures(host, server); });
         run("page features", [&] { check_page_features(host, server); });
+        run("withdrawn pickers", [&] { check_withdrawn_pickers(host, server); });
         run("page contents", [&] { check_page_contents(host, server, directory.string()); });
         run("sites", [&] { check_sites(host, server); });
         run("preferences and blocking", [&] { check_preferences_and_blocking(host, server); });

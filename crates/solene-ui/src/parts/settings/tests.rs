@@ -339,7 +339,7 @@ fn the_transparency_setting_makes_the_window_see_through() {
     assert_eq!(page.rt.state.tokens(true).shell_alpha, 1.0);
 }
 
-/// A colour as the whole window uses it.
+/// A color as the whole window uses it.
 fn used(page: &Page, field: &str) -> rune::Color {
     *page.rt.state.tokens(true).color_mut(field).unwrap()
 }
@@ -393,7 +393,7 @@ fn a_theme_is_made_from_nothing() {
 }
 
 #[test]
-fn every_colour_can_be_chosen_and_taken_back() {
+fn every_color_can_be_chosen_and_taken_back() {
     let dir = Dir::new("[appearance]\ntheme = \"one\"\n");
     dir.theme("one", "# keep me\ndark = true\n");
     let mut page = Page::new(&dir, "themes", LONG);
@@ -412,7 +412,7 @@ fn every_colour_can_be_chosen_and_taken_back() {
         page.click(&format!("theme-color-{field}-reset"));
         assert!(!dir.theme_text("one").contains(field));
     }
-    // A see-through colour stays see-through.
+    // A see-through color stays see-through.
     page.click("theme-color-divider");
     write_color(&mut page, "#ff0000");
     page.press(Key::Escape, false);

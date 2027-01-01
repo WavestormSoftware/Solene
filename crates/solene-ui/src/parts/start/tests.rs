@@ -32,7 +32,7 @@ fn moments() -> impl Iterator<Item = (Spot, i64)> {
 }
 
 #[test]
-fn colours_follow_the_time_without_jumps() {
+fn colors_follow_the_time_without_jumps() {
     for (spot, now) in moments() {
         // At the edge of a polar day the arc of the sun starts over.
         if spot.latitude > 60.0 {
@@ -303,7 +303,7 @@ mod keys {
     }
 }
 
-mod favourites {
+mod favorites {
     use super::keys::Page;
     use super::*;
     use rune::{Key, Mods};
@@ -311,21 +311,21 @@ mod favourites {
     fn with_three() -> Page {
         Page::new(|s| {
             for (name, url) in &NAMES[..3] {
-                s.store.favourites().add(name, url, None);
+                s.store.favorites().add(name, url, None);
             }
         })
     }
 
     fn names(page: &mut Page) -> Vec<String> {
-        let list = page.state().store.favourites().list();
+        let list = page.state().store.favorites().list();
         list.into_iter().map(|entry| entry.title).collect()
     }
 
     fn id(page: &mut Page, at: usize) -> i64 {
-        page.state().store.favourites().list()[at].id
+        page.state().store.favorites().list()[at].id
     }
 
-    fn centre(page: &Page, key: &str) -> (f32, f32) {
+    fn center(page: &Page, key: &str) -> (f32, f32) {
         let mut all = page.rt.elements().into_iter();
         let found = all.find(|e| e.key.as_deref() == Some(key));
         let [x, y, w, h] = found.unwrap_or_else(|| panic!("no {key}")).rect;
@@ -337,8 +337,8 @@ mod favourites {
         let mut page = with_three();
         let first = tiles::key(id(&mut page, 0));
         let third = tiles::key(id(&mut page, 2));
-        let (x, y) = centre(&page, &first);
-        let (to, _) = centre(&page, &third);
+        let (x, y) = center(&page, &first);
+        let (to, _) = center(&page, &third);
         page.rt.pointer_move(x, y);
         page.rt.pointer_down(x, y);
         for step in 1..=8 {
@@ -351,7 +351,7 @@ mod favourites {
         assert_eq!(names(&mut page), ["Forge", "Northern News", "Almanac"]);
         assert!(page.state().browser.active_tab().unwrap().is_new_tab());
 
-        let (x, y) = centre(&page, &first);
+        let (x, y) = center(&page, &first);
         page.rt.pointer_move(x, y);
         page.rt.pointer_down(x, y);
         page.rt.pointer_up(x, y);
@@ -406,12 +406,12 @@ mod favourites {
     fn the_form_adds_checks_and_edits() {
         let mut page = with_three();
         let tile = tiles::key(id(&mut page, 0));
-        let (x, y) = centre(&page, &tile);
+        let (x, y) = center(&page, &tile);
         page.rt.pointer_move(x, y);
         page.run(0.4);
-        page.rt.click("favourite-add");
+        page.rt.click("favorite-add");
         page.run(0.5);
-        assert_eq!(page.focused().as_deref(), Some("favourite-address"));
+        assert_eq!(page.focused().as_deref(), Some("favorite-address"));
         page.write("not an address");
         page.press(Key::Enter);
         assert_eq!(names(&mut page).len(), 3);
@@ -422,7 +422,7 @@ mod favourites {
         page.write("example.org/deep");
         page.press(Key::Enter);
         assert!(page.state().parts.start.tiles.form.is_none());
-        let added = page.state().store.favourites().list().pop().unwrap();
+        let added = page.state().store.favorites().list().pop().unwrap();
         assert_eq!(added.url, "https://example.org/deep");
         assert_eq!(added.title, "example.org");
     }
@@ -432,7 +432,7 @@ mod favourites {
         let mut page = Page::new(|_| {});
         let offered = page.state().parts.start.tiles.offered.len();
         assert!((2..=4).contains(&offered), "{offered}");
-        page.rt.click("favourite-offer-0-add");
+        page.rt.click("favorite-offer-0-add");
         page.run(0.1);
         assert_eq!(names(&mut page).len(), 1);
         assert_eq!(page.state().parts.start.tiles.offered.len(), offered - 1);
@@ -546,7 +546,7 @@ mod page {
         let mut page = Page::new(|s| {
             s.set_private_window(true);
             s.store
-                .favourites()
+                .favorites()
                 .add("Almanac", "https://almanac.example/", None);
         });
         let keys: Vec<_> = page
@@ -556,14 +556,14 @@ mod page {
             .filter_map(|e| e.key)
             .collect();
         assert!(keys.iter().any(|key| key == "start-private"));
-        assert!(!keys.iter().any(|key| key.starts_with("favourite-")));
+        assert!(!keys.iter().any(|key| key.starts_with("favorite-")));
         assert!(page.state().parts.start.tiles.offered.is_empty());
     }
 
     #[test]
     fn the_menu_changes_the_page_and_keeps_it() {
         let mut page = Page::new(|_| {});
-        page.rt.click(frame::CUSTOMISE);
+        page.rt.click(frame::CUSTOMIZE);
         page.run(0.4);
         page.rt.click("start.clock");
         page.run(0.2);

@@ -6,7 +6,7 @@
 //! UI callback when a scheduled event becomes due. The thread is stopped and
 //! joined by [`Engine::shutdown`] and by dropping the engine.
 //!
-//! # Fake page behaviour
+//! # Fake page behavior
 //!
 //! * `solene://newtab` (and an empty URL) resolves immediately to the new tab
 //!   state: `UrlChanged` with `solene://newtab`, `HistoryChanged`,
@@ -27,7 +27,7 @@
 //!   and the URL `https://example.com/popup`.
 //!
 //! Frames are generated BGRA8888 premultiplied buffers with an opaque
-//! background, a coloured header and a few content blocks. Their dimensions
+//! background, a colored header and a few content blocks. Their dimensions
 //! follow the view's viewport (640×400 when the viewport is zero), capped at
 //! 1280×800. `Resize` updates the viewport and regenerates any frame that is
 //! still queued.
