@@ -506,3 +506,69 @@ fn bars_slide_over_a_frameless_page_without_resizing_it() {
     assert_eq!(window.rect("page-half-0"), before);
     assert!(window.resizes().is_empty());
 }
+
+/// How far everything that scrolls is from its start.
+fn offsets(rt: &Runtime<Shell>) -> Vec<(String, f64)> {
+    let view = rt.core().semantic_view();
+    rt.tree
+        .iter_nodes()
+        .filter_map(|node| {
+            let key = node.key.as_deref()?.to_string();
+            Some((key, view.scroll_state(node.id)?.offset))
+        })
+        .collect()
+}
+
+#[test]
+fn the_wheel_scrolls_every_page_of_solene() {
+    for name in [
+        "settings-appearance",
+        "history",
+        "bookmarks",
+        "downloads",
+        "passwords",
+        "extensions-manager",
+        "tasks",
+        "diagnostics",
+        "source",
+    ] {
+        let scenes = crate::state::scenes();
+        let (_, scene) = scenes.iter().find(|(one, _)| *one == name).expect(name);
+        let mut window = Window::new(1);
+        window.rt.update(|shell, _| scene(shell));
+        window.resize((1000.0, 260.0));
+        window.run(0.5);
+        let before = offsets(&window.rt);
+        for y in [150.0, 220.0] {
+            window.rt.pointer_move(700.0, y);
+            window
+                .rt
+                .wheel_event(rune::WheelEvent::new(0.0, -120.0).at(700.0, y));
+            window.run(0.5);
+        }
+        assert_ne!(before, offsets(&window.rt), "{name}");
+    }
+}
+
+#[test]
+fn the_wheel_scrolls_an_error_and_not_the_page_that_failed() {
+    let mut window = Window::with(1, |s| {
+        let tab = s.browser.active_tab_id().unwrap();
+        s.browser.tab_mut(tab).unwrap().navigation.load = LoadState::Failed {
+            message: "no such host".into(),
+        };
+    });
+    window.resize((1000.0, 200.0));
+    window.run(0.5);
+    let before = offsets(&window.rt);
+    window.sent();
+    window.rt.pointer_move(700.0, 130.0);
+    window
+        .rt
+        .wheel_event(rune::WheelEvent::new(0.0, -120.0).at(700.0, 130.0));
+    window.run(0.5);
+    assert_ne!(before, offsets(&window.rt));
+    let sent = window.sent();
+    let mouse = |one: &EngineCommand| matches!(one, EngineCommand::MouseInput { .. });
+    assert!(!sent.iter().any(mouse));
+}

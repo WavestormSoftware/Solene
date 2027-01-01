@@ -509,3 +509,40 @@ fn a_dark_page_makes_a_dark_theme() {
     let t = page.rt.state.tokens(false);
     assert!(t.dark && crate::theme::faint(&t).is_empty());
 }
+
+/// How far the element that scrolls is from its top.
+fn scrolled(page: &Page, key: &str) -> f64 {
+    let node = page
+        .rt
+        .tree
+        .iter_nodes()
+        .find(|node| node.key.as_deref() == Some(key));
+    let id = node.unwrap_or_else(|| panic!("no {key}")).id;
+    page.rt
+        .core()
+        .semantic_view()
+        .scroll_state(id)
+        .unwrap()
+        .offset
+}
+
+#[test]
+fn the_wheel_scrolls_settings_and_not_the_web_page_behind_them() {
+    let dir = Dir::new("");
+    for with_view in [false, true] {
+        for section in ["appearance", "themes", "privacy", "shortcuts"] {
+            let mut page = Page::new(&dir, section, (1000.0, 400.0));
+            let s = &mut *page.rt.state;
+            let tab = s.browser.active_tab_id().unwrap();
+            s.browser.tab_mut(tab).unwrap().view = with_view.then(|| solene_core::ViewId::new(7));
+            page.run();
+            page.rt.pointer_move(700.0, 250.0);
+            page.rt
+                .wheel_event(rune::WheelEvent::new(0.0, -120.0).at(700.0, 250.0));
+            page.run();
+            let key = format!("settings-scroll-{section}");
+            assert!(scrolled(&page, &key) > 0.0, "{section} {with_view}");
+            assert_eq!(page.rt.state.active_page_view(), None);
+        }
+    }
+}

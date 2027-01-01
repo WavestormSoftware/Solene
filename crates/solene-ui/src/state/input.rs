@@ -71,16 +71,18 @@ impl State {
 
     /// The view of a tab, when it can take input.
     fn page_view(&self, tab: TabId) -> Option<ViewId> {
-        if !self.window_visible {
-            return None;
-        }
+        self.web_view(tab).filter(|_| self.window_visible)
+    }
+
+    /// The web page that a tab shows. Not one that waits behind an error or one
+    /// of Solene's own pages.
+    fn web_view(&self, tab: TabId) -> Option<ViewId> {
         let tab = self.browser.tab(tab)?;
-        let view_id = tab.view?;
-        matches!(
+        let shows = matches!(
             tab.navigation.load,
             LoadState::Loading { .. } | LoadState::Loaded
-        )
-        .then_some(view_id)
+        );
+        tab.shown_view().filter(|_| shows)
     }
 
     pub(crate) fn is_window_visible(&self) -> bool {
@@ -200,15 +202,14 @@ impl State {
     }
 
     pub(crate) fn pointed_view(&self) -> Option<ViewId> {
-        let tab = self
-            .parts
-            .page
-            .pointed
-            .filter(|tab| self.split_half(*tab).is_some());
-        match tab {
-            Some(tab) => self.page_view(tab),
-            None => self.active_page_view(),
-        }
+        self.page_view(self.pointed_tab()?)
+    }
+
+    fn pointed_tab(&self) -> Option<TabId> {
+        let pointed = self.parts.page.pointed;
+        pointed
+            .filter(|tab| self.split_half(*tab).is_some())
+            .or_else(|| self.browser.active_tab_id())
     }
 
     /// A button is down on a page, as while selecting text.
@@ -464,6 +465,11 @@ impl State {
         self.page_pointer = (ev.x, ev.y);
         if let Some(tab_id) = self.browser.active_tab_id() {
             self.user_action_at.remove(&tab_id);
+        }
+        let shown = self.pointed_tab().and_then(|tab| self.web_view(tab));
+        if shown.is_none() {
+            // Solene's own pages scroll by themselves.
+            return false;
         }
         if self.pointed_view().is_some() {
             let event =
