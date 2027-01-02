@@ -1,6 +1,6 @@
 # Solene status
 
-Last updated: 1 January 2027, version 0.1.0. Older detail: `docs/history.md`.
+Last updated: 2 January 2027, version 0.1.0. Older detail: `docs/history.md`.
 
 ## Pins
 
@@ -8,6 +8,7 @@ Last updated: 1 January 2027, version 0.1.0. Older detail: `docs/history.md`.
 |---|---|
 | Ladybird | `2026.53.1`, `bfaa25584bf46c235452176ab9225e4927d68e03`, thirteen patches |
 | Engine key | `79642883464a3d36907533b5aab587e8fc4edca03b9ceaa41b353b9857dea298`, built on this computer with `engine/build-sdk.sh`, in the pinned image |
+| Engine key, Windows | `b81a59b8cbff97c1bd4b11a5d236cdee8959d4b2806458a7d8f439145f054d96`, built by the `engine-windows` workflow |
 | Rune | `dev`, `46d482a99c575cacd11a435662526dd2b35d618f` |
 
 ## Where we are
@@ -37,6 +38,9 @@ done. `docs/building.md` tells how to make and publish a release.
 
 ## Known weak points
 
+- **Windows.** Printing, notifications, media keys and sleeping tabs when memory runs
+  low are not built. Tried on Windows Server 2025 at GitHub only, without a graphics
+  card or sound, never on a computer of a person. The installer is not signed.
 - **Memory.** 442 MB for one article on the first start, 261 MB before. About
   150 MB of it is left over from preparing the ad block lists. The next start
   uses the prepared copy, and the main process drops from 269 to 161 MB.

@@ -76,6 +76,7 @@ keyboard in the running browser with the real engine, in a private desktop.
 | Updates by themselves, only told, or off | works | real | A package leaves it to the system |
 | Links and files from other apps open in the Solene that runs | works | real |  |
 | Install script, `.deb`, `.rpm`, `PKGBUILD` | works | real, in containers |  |
+| Windows installer, without a connection or an administrator | works | real, at GitHub | Not signed. Printing, notifications and media keys are missing on Windows |
 
 ## Library
 
