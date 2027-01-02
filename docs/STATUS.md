@@ -158,6 +158,11 @@ On Linux, with the files of the release:
   a file from this computer, switching tabs during a load, a killed page process, and
   quitting with six pages open. No process stays behind.
 
+On Windows Server 2025 at GitHub (`dist/windows/test/start.sh` does it again, in about
+seven minutes): install without a question, pages, typing, a video, a download, a local
+file, links into the running window, uBlock Origin and Bitwarden, a second installer, an
+update from 0.1.0 to 0.1.1 with the tabs kept, and uninstall. No process stays behind.
+
 ## Notes for the next session
 
 - Colors from websites: a page counts once it has painted something, and a change between light
