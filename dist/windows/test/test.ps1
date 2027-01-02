@@ -60,22 +60,24 @@ Start-Solene 'https://www.rust-lang.org/'
 Start-Sleep 15
 Picture 'rust'
 
-# A video, and a download that starts by itself.
+# A video, and a download that starts once the video runs.
 Set-Content out\video.html @'
 <title>Video</title>
 <video id=v src="https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.webm" autoplay muted loop width=480></video>
 <a id=a download="solene-test.txt">file</a>
 <script>
 a.href = URL.createObjectURL(new Blob(["downloaded"]));
-setTimeout(() => a.click(), 1500);
-v.ontimeupdate = () => document.title = v.currentTime > 2 ? "Video plays" : document.title;
+v.ontimeupdate = () => { if (v.currentTime > 2) { v.ontimeupdate = null; document.title = "Video plays"; a.click(); } };
 </script>
 '@
 Start-Solene "`"$PWD\out\video.html`""
 Start-Sleep 12
 Picture 'video'
-Check 'a video plays' ((Main).MainWindowTitle -like '*Video plays*')
-Check 'a download arrives' (Test-Path "$HOME\Downloads\solene-test.txt")
+Check 'a video plays and a download arrives' (Test-Path "$HOME\Downloads\solene-test.txt")
+
+[System.Windows.Forms.SendKeys]::SendWait('^t')
+Start-Sleep 3
+Picture 'start'
 
 # Not while Solene runs, and not twice at once.
 $setup = Start-Process files\solene-windows-x86_64-setup.exe /S -PassThru
