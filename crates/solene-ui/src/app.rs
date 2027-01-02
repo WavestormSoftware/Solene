@@ -113,6 +113,8 @@ pub(crate) fn build_app(state: State, initial_scheme: ColorScheme) -> App<Shell>
         if (geometry.x, geometry.y) != (0, 0) {
             app = app.logical_position((geometry.x.into(), geometry.y.into()));
         }
+    } else if screen_is_small() {
+        app = app.maximized(true);
     }
     app.on_placement(shell::placement)
         .titlebar(titlebar())
@@ -126,6 +128,16 @@ pub(crate) fn build_app(state: State, initial_scheme: ColorScheme) -> App<Shell>
         .on_visibility(shell::visibility)
         .on_ime(shell::ime)
         .on_clipboard_change(shell::clipboard)
+}
+
+/// Windows lets a first window reach past the edges of the screen. Wayland and X11
+/// window managers keep it inside.
+fn screen_is_small() -> bool {
+    #[cfg(windows)]
+    return solene_windows::free_screen()
+        .is_some_and(|(w, h)| w < DEFAULT_WINDOW_WIDTH + 40.0 || h < DEFAULT_WINDOW_HEIGHT + 40.0);
+    #[cfg(not(windows))]
+    false
 }
 
 /// The size from last time, within sane limits.

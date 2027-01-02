@@ -4,6 +4,7 @@
 #include "bridge_internal.h"
 
 #include <AK/AllOf.h>
+#include <AK/LexicalPath.h>
 #include <LibCore/File.h>
 #include <LibFileSystem/FileSystem.h>
 #include <LibGfx/ImageFormats/PNGWriter.h>
@@ -77,7 +78,7 @@ void BridgeEngine::handle(commands::PrintToPdf const& command)
     if (!view)
         return;
     auto const& options = command.options;
-    if (!options.path.starts_with('/')) {
+    if (!LexicalPath { options.path.to_byte_string() }.is_absolute()) {
         reply_error(command, Failure::InvalidRequest, "the PDF needs an absolute path"sv);
         return;
     }

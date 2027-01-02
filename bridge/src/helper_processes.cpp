@@ -2,12 +2,26 @@
 
 #ifdef _WIN32
 
+#    include <AK/Windows.h>
+
 // LibCore puts every child in a job that ends with this process (LibCore/ProcessWindows.cpp), and Windows has no zygote.
 namespace solene {
 
 std::vector<HelperProcess> collect_helper_processes() { return {}; }
 
 void reap_helper_processes(std::vector<HelperProcess>) { }
+
+void prepare_process()
+{
+    // What windows_init() of AK/Windows.h does for programs with LibMain, without the code page of the console.
+    // Windows ends the use of sockets with the process, so there is no counterpart.
+    static bool const once = [] {
+        initiate_wsa();
+        override_crt_invalid_parameter_handler();
+        return true;
+    }();
+    (void)once;
+}
 
 }
 
@@ -33,6 +47,8 @@ void reap_helper_processes(std::vector<HelperProcess>) { }
 #    include <unistd.h>
 
 namespace solene {
+
+void prepare_process() { }
 
 namespace {
 

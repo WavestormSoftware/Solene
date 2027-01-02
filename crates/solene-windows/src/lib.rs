@@ -86,3 +86,24 @@ mod tests {
         assert!(unseal(b"not sealed").is_none());
     }
 }
+
+/// The size of the main screen without the taskbar, in points.
+pub fn free_screen() -> Option<(f32, f32)> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETWORKAREA, SystemParametersInfoW};
+    let mut area = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // SAFETY: SPI_GETWORKAREA writes one RECT, which `area` is for the whole call.
+    let worked =
+        unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut area).cast(), 0) } != 0;
+    // SAFETY: takes nothing and only reads. It answers in the same unit as the call
+    // above: 96 when Windows scales for this process, the real value when it doesn't.
+    let dpi = unsafe { GetDpiForSystem() };
+    let points = |from: i32, to: i32| (to - from) as f32 * 96.0 / dpi as f32;
+    (worked && dpi > 0).then(|| (points(area.left, area.right), points(area.top, area.bottom)))
+}

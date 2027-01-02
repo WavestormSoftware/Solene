@@ -109,6 +109,7 @@ void BridgeEngine::wake_engine_thread()
 
 void BridgeEngine::run()
 {
+    prepare_process();
     Core::EventLoop event_loop;
     m_event_loop = &event_loop;
 

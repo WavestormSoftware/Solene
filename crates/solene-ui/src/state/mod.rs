@@ -311,6 +311,32 @@ pub(crate) fn app_clipboard_change_hook(s: &mut State, tx: &mut Tx) {
     s.sync_clipboard_from_system(tx);
 }
 
+/// `C:\folder` for that path and for `\\?\C:\folder`, which is the same one.
+#[cfg(any(windows, test))]
+fn drive_path(path: &str) -> Option<String> {
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let mut start = path.chars();
+    let is_drive = start.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && start.next() == Some(':')
+        && matches!(start.next(), Some('\\' | '/'));
+    is_drive.then(|| path.to_string())
+}
+
+#[test]
+fn only_paths_with_a_drive_reach_the_engine_on_windows() {
+    assert_eq!(drive_path(r"C:\a b").as_deref(), Some(r"C:\a b"));
+    assert_eq!(drive_path(r"\\?\D:\x").as_deref(), Some(r"D:\x"));
+    for path in [
+        r"\\server\share\x",
+        r"\\?\UNC\server\share",
+        "C:x",
+        "",
+        "/x",
+    ] {
+        assert_eq!(drive_path(path), None, "{path}");
+    }
+}
+
 impl State {
     #[cfg(test)]
     pub(crate) fn new(engine: Box<dyn Engine>, config_store: ConfigStore) -> Self {
@@ -659,7 +685,37 @@ impl State {
     }
 
     pub(crate) fn send_untracked(&mut self, command: EngineCommand) {
+        #[cfg(windows)]
+        let command = self.with_paths_of_windows(command);
         let _ = self.engine.send(command);
+    }
+
+    /// The engine knows only paths with a drive letter on Windows. Without this it
+    /// would refuse the whole answer, and the page would wait for one forever.
+    #[cfg(windows)]
+    fn with_paths_of_windows(&mut self, mut command: EngineCommand) -> EngineCommand {
+        let given = match &command {
+            EngineCommand::AnswerFilePicker { paths, .. } => paths.len(),
+            EngineCommand::AnswerDownloadPath { path, .. } => usize::from(path.is_some()),
+            _ => return command,
+        };
+        let kept = match &mut command {
+            EngineCommand::AnswerFilePicker { paths, .. } => {
+                *paths = paths.iter().filter_map(|path| drive_path(path)).collect();
+                paths.len()
+            }
+            EngineCommand::AnswerDownloadPath { path, .. } => {
+                *path = path.as_deref().and_then(drive_path);
+                usize::from(path.is_some())
+            }
+            _ => given,
+        };
+        if kept < given {
+            self.notify(Notice::new(
+                "Solene can't use a network folder yet. Give it a drive letter first.",
+            ));
+        }
+        command
     }
 
     fn command_failed(&mut self, tab: TabId, kind: PendingKind, error: EngineError) {

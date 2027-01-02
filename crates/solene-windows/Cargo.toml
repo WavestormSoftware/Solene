@@ -7,4 +7,4 @@ publish = false
 description = "Windows functions that no safe crate offers."
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }

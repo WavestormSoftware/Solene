@@ -5,6 +5,7 @@
 
 #include <AK/Array.h>
 #include <AK/Error.h>
+#include <AK/LexicalPath.h>
 #include <AK/Optional.h>
 #include <AK/Span.h>
 #include <AK/String.h>
@@ -353,7 +354,7 @@ inline bool has_no_nul(auto const& value)
 
 inline bool is_absolute(auto const& value)
 {
-    return every_text(value, [](StringView text) { return text.starts_with('/'); });
+    return every_text(value, [](StringView text) { return LexicalPath { text }.is_absolute(); });
 }
 
 }

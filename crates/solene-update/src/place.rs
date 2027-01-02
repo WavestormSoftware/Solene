@@ -26,7 +26,13 @@ pub struct Installed {
 impl Installed {
     pub fn find() -> Option<Self> {
         let program = std::env::current_exe().ok()?;
-        Self::around(&program.canonicalize().unwrap_or(program))
+        // Links lead here only on Linux. On Windows this would give a `\\?\` path,
+        // in which the engine's forward slashes don't work.
+        let program = match program.canonicalize() {
+            Ok(real) if cfg!(not(windows)) => real,
+            _ => program,
+        };
+        Self::around(&program)
     }
 
     pub(crate) fn around(program: &Path) -> Option<Self> {
